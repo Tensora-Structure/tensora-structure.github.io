@@ -8,6 +8,7 @@ const base = repo.endsWith('.github.io') || !repo ? '/' : `/${repo}/`;
 
 export default defineConfig(() => {
   return {
+    base,
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

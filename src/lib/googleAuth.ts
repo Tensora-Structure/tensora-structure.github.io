@@ -46,7 +46,10 @@ function decodeJwt(token: string): Record<string, unknown> | null {
   try {
     const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padding = payload.length % 4 === 0 ? '' : '='.repeat(4 - (payload.length % 4));
-    return JSON.parse(atob(payload + padding));
+    const binary = atob(payload + padding);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const json = new TextDecoder().decode(bytes);
+    return JSON.parse(json);
   } catch {
     return null;
   }
@@ -77,7 +80,10 @@ function loadGsiScript(): Promise<void> {
     script.src = 'https://accounts.google.com/gsi/client';
     script.async = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load Google Sign-In script'));
+    script.onerror = () => {
+      gsiScriptPromise = null;
+      reject(new Error('Failed to load Google Sign-In script'));
+    };
     document.head.appendChild(script);
   });
   return gsiScriptPromise;
@@ -143,7 +149,7 @@ export async function sendLoginToSheet(user: AuthUser): Promise<boolean> {
       body: JSON.stringify({
         name: user.name,
         email: user.email,
-        source: 'tensora-structure.github.io',
+        source: typeof window !== 'undefined' ? window.location.hostname || 'tensora-structure' : 'tensora-structure',
       }),
     });
     const text = await response.text();

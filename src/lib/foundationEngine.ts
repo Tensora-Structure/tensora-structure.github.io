@@ -1,4 +1,5 @@
-import { Joint, Frame, AnalysisResults } from '../types';
+import { AnalysisResults, Frame, Joint, Section } from '../types';
+import { getIS456TauC } from './designEngine';
 
 export interface FootingDesign {
   jointId: string;
@@ -9,13 +10,16 @@ export interface FootingDesign {
   A_req: number; // m²
   sideRounded: number; // m
   area: number; // m²
-  actualPressure: number; // kN/m²
+  actualPressure: number; // kN/m² (including 10% self-weight surcharge)
   sbcStatus: 'PASS' | 'FAIL';
-  astRequired: number; // mm²
+  astRequired: number; // mm²/m
   spacingRounded: number; // mm
   punchingStress: number; // MPa
+  punchingLimit: number; // MPa
+  oneWayShearStress: number; // MPa
   concreteVol: number; // m³
   steelWeight: number; // kg
+  colSizeM: number; // m
 }
 
 export interface StripFootingDesign {
@@ -33,7 +37,7 @@ export interface StripFootingDesign {
   d_eff_mm: number; // mm
   astTransverse: number; // mm²/m
   spacingTransverse: number; // mm
-  punchingStress: number; // MPa
+  punchingStress: number; // MPa (one-way critical shear)
   concreteVol: number; // m³
   steelWeight: number; // kg
 }
@@ -77,11 +81,26 @@ export interface FoundationReport {
   };
 }
 
+function getSupportColumnDims(jointId: string, frames: Frame[], sections?: Section[]): { b: number; h: number } {
+  if (!sections || sections.length === 0) return { b: 0.30, h: 0.30 };
+  const connectedCol = frames.find(
+    (f) => f.type === 'Column' && (f.nodeI === jointId || f.nodeJ === jointId)
+  ) || frames.find((f) => f.nodeI === jointId || f.nodeJ === jointId);
+
+  if (!connectedCol) return { b: 0.30, h: 0.30 };
+  const sec = sections.find((s) => s.id === connectedCol.sectionId);
+  if (!sec) return { b: 0.30, h: 0.30 };
+  return {
+    b: Math.max(0.15, sec.width || 0.30),
+    h: Math.max(0.15, sec.depth || 0.30),
+  };
+}
+
 export function calculateFoundationDesign(
   joints: Joint[],
   frames: Frame[],
   results: AnalysisResults,
-  footingP: number, // column axial load default fallback
+  footingP: number, // column axial load default fallback (kN)
   footingSbc: number, // Soil Bearing Capacity in kN/m²
   footingConcreteGrade: number, // fck (e.g. 25 for M25)
   footingRebarDia: number, // mm
@@ -90,95 +109,111 @@ export function calculateFoundationDesign(
   isolatedWidthManual?: number,
   stripWidthManual?: number,
   raftLengthManual?: number,
-  raftWidthManual?: number
+  raftWidthManual?: number,
+  sections?: Section[],
+  steelGrade: number = 500
 ): FoundationReport {
-  
-  // 1. Identify support joints (bases)
   const supportJoints = joints.filter((j) => j.support && j.support !== 'Free');
-  const numSupports = Math.max(1, supportJoints.length);
+  const fck = Math.max(15, footingConcreteGrade || 25);
+  const fy = Math.max(250, steelGrade || 500);
+  const sbc = Math.max(10, footingSbc || 150);
+  const depthMm = Math.max(150, footingDepth || 350);
+  const rebarDia = Math.max(8, footingRebarDia || 12);
 
-  // 2. Determine loads at each support
-  // Map each support joint to its reaction or estimate
+  // 1. Determine vertical load at each support
   const individualLoads: Record<string, number> = {};
   supportJoints.forEach((j) => {
     let P = footingP;
     if (results.isAnalyzed && results.reactions[j.id]) {
       P = Math.max(25.0, Math.abs(results.reactions[j.id].fy));
     } else {
-      // Estimate load based on tributary location if not analyzed
       const xs = supportJoints.map((s) => s.x);
       const zs = supportJoints.map((s) => s.z || 0);
       if (xs.length > 1) {
         const minX = Math.min(...xs), maxX = Math.max(...xs);
         const minZ = Math.min(...zs), maxZ = Math.max(...zs);
+        const spanZ = maxZ - minZ;
         const isMinX = Math.abs(j.x - minX) < 0.05;
         const isMaxX = Math.abs(j.x - maxX) < 0.05;
         const isMinZ = Math.abs((j.z || 0) - minZ) < 0.05;
         const isMaxZ = Math.abs((j.z || 0) - maxZ) < 0.05;
 
-        const isCorner = (isMinX || isMaxX) && (isMinZ || isMaxZ);
-        const isEdge = (isMinX || isMaxX || isMinZ || isMaxZ) && !isCorner;
-
-        if (isCorner) {
-          P = footingP * 0.5;
-        } else if (isEdge) {
-          P = footingP * 1.0;
+        if (spanZ < 0.05) {
+          // 2D line of columns
+          P = (isMinX || isMaxX) ? footingP * 0.75 : footingP * 1.25;
         } else {
-          P = footingP * 1.5;
+          const isCorner = (isMinX || isMaxX) && (isMinZ || isMaxZ);
+          const isEdge = (isMinX || isMaxX || isMinZ || isMaxZ) && !isCorner;
+          if (isCorner) P = footingP * 0.5;
+          else if (isEdge) P = footingP * 1.0;
+          else P = footingP * 1.5;
         }
       }
     }
     individualLoads[j.id] = P;
   });
 
-  // Calculate isolated footing for each support
+  // 2. Isolated Footing Design (IS 456 Cl. 34)
+  const minRatio = fy <= 250 ? 0.0015 : 0.0012;
+  const minAst = minRatio * 1000 * depthMm;
+  const barArea = (Math.PI * rebarDia * rebarDia) / 4;
+  const barWeightPerM = (rebarDia * rebarDia) / 162.2;
+
   const isolatedDesigns: FootingDesign[] = supportJoints.map((j) => {
     const P = individualLoads[j.id] || footingP;
     const Pu = 1.5 * P;
-    const A_req = (1.1 * P) / footingSbc; // include 10% self-weight
-    let side = Math.sqrt(A_req);
-    let sideRounded = (isolatedWidthManual && isolatedWidthManual > 0)
+    const A_req = (1.10 * P) / sbc; // including 10% self-weight surcharge
+    const side = Math.sqrt(A_req);
+    const sideRounded = (isolatedWidthManual && isolatedWidthManual > 0)
       ? isolatedWidthManual
-      : Math.max(1.0, Math.ceil(side * 10) / 10); // multiple of 100mm, min 1.0m
+      : Math.max(1.0, Math.ceil(side * 10) / 10);
     const area = sideRounded * sideRounded;
-    const actualPressure = P / area;
-    const sbcStatus = actualPressure <= footingSbc ? 'PASS' : 'FAIL';
 
-    // Bending design at column face (assumed column size 0.23m)
-    const fck = footingConcreteGrade;
-    const fy = 500;
-    const qu = Pu / area;
-    const projection = (sideRounded - 0.23) / 2;
-    const Mu = (qu * projection * projection) / 2; // kNm per meter strip
+    // Gross soil pressure including 10% self-weight surcharge, consistent with A_req
+    const actualPressure = (1.10 * P) / area;
+    const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
 
-    const b = 1000; // 1m strip
-    const d_eff = footingDepth - 56; // 50mm clear cover + 6mm bar radius
-    let astRequired = 0;
+    const colDims = getSupportColumnDims(j.id, frames, sections);
+    const colSize = Math.max(colDims.b, colDims.h);
+    const betaC = Math.min(colDims.b, colDims.h) / Math.max(colDims.b, colDims.h);
+    const ks = Math.min(1.0, 0.5 + betaC);
+    const punchingLimit = ks * 0.25 * Math.sqrt(fck);
+
+    const qu = Pu / area; // Net upward factored pressure from column load
+    const projection = Math.max(0, (sideRounded - Math.min(colDims.b, colDims.h)) / 2);
+    const Mu = (qu * projection * projection) / 2; // kNm/m
+
+    const b = 1000;
+    const d_eff = Math.max(80, depthMm - 50 - rebarDia / 2);
+    let astRequired = minAst;
     const term = 1 - (4.6 * Mu * 1e6) / (fck * b * d_eff * d_eff);
     if (term > 0) {
-      astRequired = (0.5 * fck * b * d_eff / fy) * (1 - Math.sqrt(term));
+      astRequired = Math.max(minAst, ((0.5 * fck * b * d_eff) / fy) * (1 - Math.sqrt(term)));
+    } else {
+      // Depth insufficient for flexure alone — flag via high required steel
+      astRequired = Math.max(minAst, (Mu * 1e6) / (0.87 * fy * 0.8 * d_eff));
     }
-    const minAst = 0.0012 * b * footingDepth; // 0.12% gross area (IS 456)
-    if (astRequired < minAst) {
-      astRequired = minAst;
-    }
 
-    // Two-way Punching shear check at d/2 from column face
-    const colSize = 0.23; // 230mm x 230mm
-    const critSide = colSize + d_eff / 1000;
-    const criticalArea = critSide * critSide;
-    const punchingForce = Pu * (1 - (area > 0 ? (criticalArea / area) : 0));
-    const punchingPerimeter = 4 * critSide * 1000; // mm
-    const punchingStress = (punchingForce * 1000) / (punchingPerimeter * d_eff); // MPa
+    // Two-way punching shear at d/2 from column face (IS 456 Cl. 31.6.3)
+    const critSideB = colDims.b + d_eff / 1000;
+    const critSideH = colDims.h + d_eff / 1000;
+    const criticalArea = critSideB * critSideH;
+    const punchingForce = Pu * Math.max(0, 1 - criticalArea / area);
+    const punchingPerimeter = 2 * (critSideB + critSideH) * 1000; // mm
+    const punchingStress = (punchingForce * 1000) / (punchingPerimeter * d_eff);
 
-    const barArea = (Math.PI * footingRebarDia * footingRebarDia) / 4;
-    const spacingCalculated = (barArea * 1000) / (astRequired / sideRounded); // spacing based on total ast across footing
-    const spacingRounded = Math.min(300, Math.max(100, Math.floor((barArea * 1000 / astRequired) / 25) * 25));
+    // One-way beam shear at d from column face (IS 456 Cl. 34.2.4.1a)
+    const oneWayArm = Math.max(0, projection - d_eff / 1000);
+    const oneWayShearForce = qu * oneWayArm; // kN/m
+    const oneWayShearStress = (oneWayShearForce * 1000) / (b * d_eff);
 
-    // Steel Weight: two-way bottom reinforcement mesh
+    const spacingRounded = Math.min(
+      300,
+      Math.max(75, Math.floor(((barArea * 1000) / astRequired) / 25) * 25)
+    );
+
     const numBars = Math.ceil((sideRounded * 1000) / spacingRounded) + 1;
-    const lenBar = sideRounded - 0.1 + 0.3; // length - cover + hooks
-    const barWeightPerM = (footingRebarDia * footingRebarDia) / 162.2;
+    const lenBar = Math.max(0.5, sideRounded - 0.1 + 0.3); // width - 2*50mm cover + end hooks
     const steelWeight = 2 * numBars * lenBar * barWeightPerM;
 
     return {
@@ -195,13 +230,15 @@ export function calculateFoundationDesign(
       astRequired,
       spacingRounded,
       punchingStress,
-      concreteVol: area * (footingDepth / 1000),
+      punchingLimit,
+      oneWayShearStress,
+      concreteVol: area * (depthMm / 1000),
       steelWeight,
+      colSizeM: colSize,
     };
   });
 
-  // Critical design (one with maximum load)
-  const criticalDesign = isolatedDesigns.length > 0 
+  const criticalDesign: FootingDesign = isolatedDesigns.length > 0
     ? [...isolatedDesigns].sort((a, b) => b.P - a.P)[0]
     : {
         jointId: 'J1',
@@ -209,86 +246,88 @@ export function calculateFoundationDesign(
         z: 0,
         P: footingP,
         Pu: 1.5 * footingP,
-        A_req: (1.1 * footingP) / footingSbc,
-        sideRounded: 1.5,
-        area: 2.25,
-        actualPressure: footingP / 2.25,
-        sbcStatus: 'PASS' as const,
-        astRequired: 0.0012 * 1000 * footingDepth,
+        A_req: (1.10 * footingP) / sbc,
+        sideRounded: Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10),
+        area: Math.pow(Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10), 2),
+        actualPressure: (1.10 * footingP) / Math.pow(Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10), 2),
+        sbcStatus: 'PASS',
+        astRequired: minAst,
         spacingRounded: 150,
         punchingStress: 0.1,
-        concreteVol: 2.25 * (footingDepth / 1000),
+        punchingLimit: 0.25 * Math.sqrt(fck),
+        oneWayShearStress: 0.05,
+        concreteVol: 1.5 * 1.5 * (depthMm / 1000),
         steelWeight: 15,
+        colSizeM: 0.30,
       };
 
   const totalIsolatedConcreteVol = isolatedDesigns.reduce((sum, fd) => sum + fd.concreteVol, 0);
   const totalIsolatedSteelWeight = isolatedDesigns.reduce((sum, fd) => sum + fd.steelWeight, 0);
 
-  // --- 2. STRIP FOOTING DESIGN ---
-  // In Strip Footing, adjacent columns are connected continuously.
-  // Let's group support joints by their alignment line.
-  // For simplicity, we can group supports along the Z line (if X is similar) or X line (if Z is similar).
-  // Let's identify lines of columns. We'll group them if they share close X coordinates (diff < 0.2m).
+  // 3. Strip Footing Design — pick orientation (X-lines or Z-lines) that links columns best
   const xGroups: Record<string, Joint[]> = {};
+  const zGroups: Record<string, Joint[]> = {};
   supportJoints.forEach((j) => {
-    const roundedX = Math.round(j.x * 5) / 5; // group by 200mm bin
-    const key = `X_${roundedX.toFixed(1)}`;
-    if (!xGroups[key]) xGroups[key] = [];
-    xGroups[key].push(j);
+    const rx = (Math.round(j.x * 5) / 5).toFixed(1);
+    const rz = (Math.round((j.z || 0) * 5) / 5).toFixed(1);
+    if (!xGroups[`X_${rx}`]) xGroups[`X_${rx}`] = [];
+    xGroups[`X_${rx}`].push(j);
+    if (!zGroups[`Z_${rz}`]) zGroups[`Z_${rz}`] = [];
+    zGroups[`Z_${rz}`].push(j);
   });
 
-  const stripDesigns: StripFootingDesign[] = Object.keys(xGroups).map((key, idx) => {
-    const group = xGroups[key];
-    const zs = group.map((j) => j.z || 0);
-    const minZ = Math.min(...zs);
-    const maxZ = Math.max(...zs);
-    const length = Math.max(1.5, (maxZ - minZ) + 1.0); // column spacing plus 0.5m offset on both sides
+  const useZAligned = Object.keys(xGroups).length <= Object.keys(zGroups).length;
+  const chosenGroups = useZAligned ? Object.values(xGroups) : Object.values(zGroups);
+
+  const stripDesigns: StripFootingDesign[] = chosenGroups.map((group, idx) => {
+    const coords = group.map((j) => (useZAligned ? (j.z || 0) : j.x));
+    const minC = Math.min(...coords);
+    const maxC = Math.max(...coords);
+    const length = Math.max(1.5, (maxC - minC) + 1.0);
 
     const P_total = group.reduce((sum, j) => sum + (individualLoads[j.id] || footingP), 0);
     const Pu_total = 1.5 * P_total;
 
-    // Required width of strip footing
-    const widthRequired = (1.1 * P_total) / (length * footingSbc);
+    const widthRequired = (1.10 * P_total) / (length * sbc);
     const widthProvided = (stripWidthManual && stripWidthManual > 0)
       ? stripWidthManual
       : Math.max(1.0, Math.ceil(widthRequired * 10) / 10);
     const area = length * widthProvided;
-    const actualPressure = P_total / area;
-    const sbcStatus = actualPressure <= footingSbc ? 'PASS' : 'FAIL';
+    const actualPressure = (1.10 * P_total) / area;
+    const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
 
-    // Transverse bending (cantilever strip)
+    const avgColSize = group.reduce((s, j) => s + getSupportColumnDims(j.id, frames, sections).b, 0) / Math.max(1, group.length);
     const qu = Pu_total / area;
-    const projection = (widthProvided - 0.23) / 2;
-    const Mu_trans = (qu * projection * projection) / 2; // kNm per meter strip length
+    const projection = Math.max(0, (widthProvided - avgColSize) / 2);
+    const Mu_trans = (qu * projection * projection) / 2;
 
-    const b = 1000; // 1m design width
-    const d_eff = footingDepth - 56;
-    const fck = footingConcreteGrade;
-    const fy = 500;
-    let astTransverse = 0;
+    const b = 1000;
+    const d_eff = Math.max(80, depthMm - 50 - rebarDia / 2);
+    let astTransverse = minAst;
     const term = 1 - (4.6 * Mu_trans * 1e6) / (fck * b * d_eff * d_eff);
     if (term > 0) {
-      astTransverse = (0.5 * fck * b * d_eff / fy) * (1 - Math.sqrt(term));
-    }
-    const minAst = 0.0012 * b * footingDepth;
-    if (astTransverse < minAst) {
-      astTransverse = minAst;
+      astTransverse = Math.max(minAst, ((0.5 * fck * b * d_eff) / fy) * (1 - Math.sqrt(term)));
+    } else {
+      astTransverse = Math.max(minAst, (Mu_trans * 1e6) / (0.87 * fy * 0.8 * d_eff));
     }
 
-    const barArea = (Math.PI * footingRebarDia * footingRebarDia) / 4;
-    const spacingTransverse = Math.min(300, Math.max(100, Math.floor((barArea * 1000 / astTransverse) / 25) * 25));
+    const spacingTransverse = Math.min(
+      300,
+      Math.max(75, Math.floor(((barArea * 1000) / astTransverse) / 25) * 25)
+    );
 
-    // Punching shear for strip is typically one-way shear (critical section at d)
-    // One-way shear force: V_u = qu * (projection - d_eff/1000)
-    const oneWayShearForce = qu * Math.max(0.1, projection - d_eff / 1000); // kN/m
-    const punchingStress = (oneWayShearForce * 1000) / (b * d_eff); // MPa (acting as shear stress indicator)
+    // One-way critical shear at distance d from column face (IS 456 Cl. 34.2.4.1a)
+    const oneWayShearForce = qu * Math.max(0, projection - d_eff / 1000);
+    const punchingStress = (oneWayShearForce * 1000) / (b * d_eff);
 
-    const concreteVol = area * (footingDepth / 1000);
-    // Steel Weight: Transverse bars + longitudinal distribution bars (assume 6 lines of T12)
+    const concreteVol = area * (depthMm / 1000);
     const numTransverseBars = Math.ceil((length * 1000) / spacingTransverse) + 1;
-    const barWeightPerM = (footingRebarDia * footingRebarDia) / 162.2;
-    const transSteel = numTransverseBars * (widthProvided - 0.1 + 0.3) * barWeightPerM;
-    const longSteel = 6 * (length - 0.1 + 0.3) * barWeightPerM;
+    const transSteel = numTransverseBars * Math.max(0.5, widthProvided - 0.1 + 0.3) * barWeightPerM;
+
+    // Longitudinal distribution steel (Ø10 @ 200mm c/c across strip width)
+    const numLongBars = Math.ceil((widthProvided * 1000) / 200) + 1;
+    const longBarWtPerM = (10 * 10) / 162.2;
+    const longSteel = numLongBars * Math.max(0.5, length - 0.1 + 0.3) * longBarWtPerM;
     const steelWeight = transSteel + longSteel;
 
     return {
@@ -302,7 +341,7 @@ export function calculateFoundationDesign(
       area,
       actualPressure,
       sbcStatus,
-      D_mm: footingDepth,
+      D_mm: depthMm,
       d_eff_mm: d_eff,
       astTransverse,
       spacingTransverse,
@@ -315,61 +354,60 @@ export function calculateFoundationDesign(
   const totalStripConcreteVol = stripDesigns.reduce((sum, sd) => sum + sd.concreteVol, 0);
   const totalStripSteelWeight = stripDesigns.reduce((sum, sd) => sum + sd.steelWeight, 0);
 
-  // --- 3. RAFT FOUNDATION DESIGN ---
-  // Raft covers the entire footprint enclosing all support joints
+  // 4. Raft Foundation Design (IS 1904 / IS 2950)
   const xs = supportJoints.map((j) => j.x);
   const zs = supportJoints.map((j) => j.z || 0);
-  const minX = Math.min(...xs, 0);
-  const maxX = Math.max(...xs, 3.0);
-  const minZ = Math.min(...zs, 0);
-  const maxZ = Math.max(...zs, 3.0);
+  const minX = xs.length > 0 ? Math.min(...xs) : 0;
+  const maxX = xs.length > 0 ? Math.max(...xs) : 3.0;
+  const minZ = zs.length > 0 ? Math.min(...zs) : 0;
+  const maxZ = zs.length > 0 ? Math.max(...zs) : 3.0;
 
   const raftLength = (raftLengthManual && raftLengthManual > 0)
     ? raftLengthManual
-    : (maxX - minX) + 1.2; // 0.6m offset on both sides
+    : Math.max(2.0, (maxX - minX) + 1.2);
   const raftWidth = (raftWidthManual && raftWidthManual > 0)
     ? raftWidthManual
-    : (maxZ - minZ) + 1.2;
+    : Math.max(2.0, (maxZ - minZ) + 1.2);
   const raftArea = raftLength * raftWidth;
 
   const P_total_raft = supportJoints.reduce((sum, j) => sum + (individualLoads[j.id] || footingP), 0);
   const Pu_total_raft = 1.5 * P_total_raft;
-  const raftPressure = P_total_raft / raftArea;
-  const raftSbcStatus = raftPressure <= footingSbc ? 'PASS' : 'FAIL';
+  const raftD_mm = Math.max(450, depthMm + 100);
+  const raftSelfWeightPressure = (raftD_mm / 1000) * 25.0;
+  const raftPressure = (P_total_raft / raftArea) + raftSelfWeightPressure;
+  const raftSbcStatus = raftPressure <= sbc ? 'PASS' : 'FAIL';
 
-  // Raft thickness typically larger for punching shear resistance
-  const raftD_mm = Math.max(450, footingDepth + 100); // thicker for mat
-  const raft_d_eff = raftD_mm - 60; // 50mm clear cover + 10mm bar radius (usually larger bars T16 or T12)
-  const fck_raft = footingConcreteGrade;
-  
-  // Design as two-way slab under soil pressure
+  const raftBarDia = Math.max(12, rebarDia);
+  const raft_d_eff = Math.max(100, raftD_mm - 50 - raftBarDia / 2);
+
   const qu_raft = Pu_total_raft / raftArea;
-  // Bending moment approximation in strip: M_u = qu * L_span^2 / 10 (span around 3.5m)
   const span_est = Math.max(2.5, Math.min(raftLength, raftWidth) / 2);
-  const Mu_raft = (qu_raft * span_est * span_est) / 10; // kNm/m
+  const Mu_raft = (qu_raft * span_est * span_est) / 10;
 
   const b_raft = 1000;
-  const fy = 500;
-  let astRequiredRaft = 0;
-  const raftTerm = 1 - (4.6 * Mu_raft * 1e6) / (fck_raft * b_raft * raft_d_eff * raft_d_eff);
+  const minAstRaft = minRatio * b_raft * raftD_mm;
+  let astRequiredRaft = minAstRaft;
+  const raftTerm = 1 - (4.6 * Mu_raft * 1e6) / (fck * b_raft * raft_d_eff * raft_d_eff);
   if (raftTerm > 0) {
-    astRequiredRaft = (0.5 * fck_raft * b_raft * raft_d_eff / fy) * (1 - Math.sqrt(raftTerm));
+    astRequiredRaft = Math.max(minAstRaft, ((0.5 * fck * b_raft * raft_d_eff) / fy) * (1 - Math.sqrt(raftTerm)));
+  } else {
+    astRequiredRaft = Math.max(minAstRaft, (Mu_raft * 1e6) / (0.87 * fy * 0.8 * raft_d_eff));
   }
-  const minAstRaft = 0.0012 * b_raft * raftD_mm; // 0.12% gross area
-  const finalAstRaft = Math.max(astRequiredRaft, minAstRaft);
 
-  // Spacing
-  const raftBarDia = Math.max(12, footingRebarDia);
   const raftBarArea = (Math.PI * raftBarDia * raftBarDia) / 4;
-  const spacingRaft = Math.min(300, Math.max(100, Math.floor((raftBarArea * 1000 / finalAstRaft) / 25) * 25));
+  const spacingRaft = Math.min(
+    300,
+    Math.max(75, Math.floor(((raftBarArea * 1000) / astRequiredRaft) / 25) * 25)
+  );
 
   const raftConcreteVol = raftArea * (raftD_mm / 1000);
-  // Steel Weight: Dual meshes (Top and Bottom) in both directions
   const numBarsDir1 = Math.ceil((raftWidth * 1000) / spacingRaft) + 1;
   const numBarsDir2 = Math.ceil((raftLength * 1000) / spacingRaft) + 1;
   const raftBarWt = (raftBarDia * raftBarDia) / 162.2;
-  const singleMeshWt = (numBarsDir1 * raftLength * raftBarWt) + (numBarsDir2 * raftWidth * raftBarWt);
-  const raftSteelWeight = 2 * singleMeshWt; // top + bottom mesh
+  const lenBarX = Math.max(0.5, raftLength - 0.1 + 0.3);
+  const lenBarZ = Math.max(0.5, raftWidth - 0.1 + 0.3);
+  const singleMeshWt = numBarsDir1 * lenBarX * raftBarWt + numBarsDir2 * lenBarZ * raftBarWt;
+  const raftSteelWeight = 2 * singleMeshWt; // top + bottom dual mesh
 
   const raftDesign: RaftFootingDesign = {
     length: raftLength,
@@ -381,59 +419,59 @@ export function calculateFoundationDesign(
     sbcStatus: raftSbcStatus,
     D_mm: raftD_mm,
     d_eff_mm: raft_d_eff,
-    astRequiredDir1: finalAstRaft,
-    astRequiredDir2: finalAstRaft,
+    astRequiredDir1: astRequiredRaft,
+    astRequiredDir2: astRequiredRaft,
     spacingDir1: spacingRaft,
     spacingDir2: spacingRaft,
     concreteVol: raftConcreteVol,
     steelWeight: raftSteelWeight,
   };
 
-  // --- 4. AUTO-DETERMINATION SELECTION ALGORITHM ---
-  // We check candidates in order of preference: Isolated -> Strip -> Raft -> Pile
+  // 5. Auto-Selection Decision Algorithm
   let autoSelectedType: 'Isolated' | 'Strip' | 'Raft' | 'Pile' = 'Isolated';
   let reasoning = '';
 
-  // Calculate sum of required isolated footing widths to check for crowding
   const totalIsolatedAreaRequired = isolatedDesigns.reduce((sum, d) => sum + d.A_req, 0);
   const footprintArea = raftLength * raftWidth;
-  const areaRatio = totalIsolatedAreaRequired / footprintArea;
+  const areaRatio = footprintArea > 0 ? totalIsolatedAreaRequired / footprintArea : 0;
 
-  // Spacing check: check if any adjacent support columns are closer than 2.8 meters
   let columnsVeryClose = false;
-  if (supportJoints.length > 1) {
-    for (let i = 0; i < supportJoints.length; i++) {
-      for (let j = i + 1; j < supportJoints.length; j++) {
-        const j1 = supportJoints[i];
-        const j2 = supportJoints[j];
-        const dist = Math.sqrt(Math.pow(j1.x - j2.x, 2) + Math.pow((j1.z || 0) - (j2.z || 0), 2));
-        if (dist > 0.05 && dist < 2.5) {
-          columnsVeryClose = true;
-          break;
-        }
+  for (let i = 0; i < supportJoints.length; i++) {
+    for (let j = i + 1; j < supportJoints.length; j++) {
+      const j1 = supportJoints[i];
+      const j2 = supportJoints[j];
+      const dist = Math.hypot(j1.x - j2.x, (j1.z || 0) - (j2.z || 0));
+      if (dist > 0.05 && dist < 2.5) {
+        columnsVeryClose = true;
+        break;
       }
     }
+    if (columnsVeryClose) break;
   }
 
-  if (footingSbc < 75) {
+  const anyPunchingFail = isolatedDesigns.some((d) => d.punchingStress > d.punchingLimit);
+  const anyOneWayShearFail = isolatedDesigns.some(
+    (d) => d.oneWayShearStress > getIS456TauC(fck, (d.astRequired / (1000 * Math.max(80, depthMm - 50 - rebarDia / 2))) * 100)
+  );
+
+  if (sbc < 75) {
     autoSelectedType = 'Pile';
-    reasoning = `Selected Pile Foundation under IS 2911 as Soil SBC is very poor (${footingSbc} kN/m² < 75 kN/m²), which cannot safely support shallow footing without extreme settlement risks.`;
-  } else if (footingSbc < 100 || areaRatio > 0.65) {
+    reasoning = `Selected Pile Foundation under IS 2911 as Soil SBC is very poor (${sbc} kN/m² < 75 kN/m²), which cannot safely support shallow footings without excessive settlement.`;
+  } else if (sbc < 100 || areaRatio > 0.65) {
     autoSelectedType = 'Raft';
-    reasoning = `Selected Raft (Mat) Foundation under IS 1904. Soil safe bearing capacity is poor (${footingSbc} kN/m²) and/or total required isolated footing area covers ${Math.round(areaRatio * 100)}% (> 65%) of the building plan area, making isolated bases overlap extensively.`;
-  } else if (columnsVeryClose || areaRatio > 0.40 || footingSbc < 125) {
+    reasoning = `Selected Raft (Mat) Foundation under IS 1904 / IS 2950. Soil SBC is low (${sbc} kN/m²) and/or isolated footing area covers ${Math.round(areaRatio * 100)}% (> 65%) of the plan footprint.`;
+  } else if (columnsVeryClose || areaRatio > 0.40 || sbc < 125) {
     autoSelectedType = 'Strip';
-    reasoning = `Selected Continuous Strip Footing under IS 456 Cl. 34. Individual footings would overlap because column spacing is tight (< 2.5m) and/or total required footing area is ${Math.round(areaRatio * 100)}% of plan area. Continuous strip ties columns together, providing superior differential settlement resistance.`;
+    reasoning = `Selected Continuous Strip Footing under IS 456 Cl. 34. Footings would crowd/overlap because column spacing is tight (< 2.5m) or required footing area is ${Math.round(areaRatio * 100)}% of plan area.`;
   } else {
     autoSelectedType = 'Isolated';
-    reasoning = `Selected Isolated Column Footings under IS 456. Soil safe bearing capacity is good (${footingSbc} kN/m² >= 120 kN/m²) and column loads are moderate. Total required footing footprint is only ${Math.round(areaRatio * 100)}% (< 40%) of plan area. This is the most economical solution.`;
+    reasoning = `Selected Isolated Column Footings under IS 456. Soil SBC is adequate (${sbc} kN/m² >= 125 kN/m²) and footing footprint is ${Math.round(areaRatio * 100)}% (< 40%) of plan area.${anyPunchingFail || anyOneWayShearFail ? ' Note: increase footing thickness D to satisfy shear check.' : ''}`;
   }
 
-  // Set the final selected type based on user override
-  let finalSelectedType = autoSelectedType;
-  if (forcedType !== 'Auto') {
-    finalSelectedType = forcedType as any;
-  }
+  const validTypes = ['Isolated', 'Strip', 'Raft', 'Pile'] as const;
+  const finalSelectedType = forcedType !== 'Auto' && (validTypes as readonly string[]).includes(forcedType)
+    ? (forcedType as 'Isolated' | 'Strip' | 'Raft' | 'Pile')
+    : autoSelectedType;
 
   return {
     selectedType: finalSelectedType,
@@ -452,7 +490,7 @@ export function calculateFoundationDesign(
     },
     raft: raftDesign,
     pile: {
-      message: `Deep Pile Foundation is chosen based on soil/design criteria. Bored cast-in-situ reinforced concrete piles conforming to IS 2911 (Part 1/Sec 2) are recommended. Piles should be driven to reach hard bedrock or compact bearing stratum to transfer structural axial load ${footingP} kN per column. Pile caps shall be provided at the column bases to tie piles together. No shallow settlement calculations are provided.`,
+      message: `Deep Pile Foundation recommended per IS 2911 (Part 1/Sec 2). Bored cast-in-situ RC piles should extend to competent bearing strata to carry service load ~${criticalDesign.P.toFixed(0)} kN per column with pile caps.`,
     },
   };
 }

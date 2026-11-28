@@ -11,7 +11,9 @@ import {
   AnalysisResults,
 } from '../types';
 import { calculateFoundationDesign } from '../lib/foundationEngine';
-import { 
+import { designSlabIS456 } from '../lib/designEngine';
+import { generateProjectTakeoff } from '../lib/projectReportEngine';
+import {
   Settings,
   Hammer,
   Database,
@@ -22,8 +24,11 @@ import {
   Trash2,
   Calculator,
   IndianRupee,
-  Activity, Square } from 'lucide-react';
+  Activity,
+  Square,
+} from 'lucide-react';
 import ResultsPanel from './ResultsPanel';
+import { Slab } from '../types';
 
 interface PropertyPanelProps {
   joints: Joint[];
@@ -41,8 +46,8 @@ interface PropertyPanelProps {
   onUpdateFrame: (frame: Frame) => void;
   selectedSlabId?: string | null;
   setSelectedSlabId?: (id: string | null) => void;
-  slabs?: any[];
-  onUpdateSlab?: (slab: any) => void;
+  slabs?: Slab[];
+  onUpdateSlab?: (slab: Slab) => void;
   onAddSection: (section: Section) => void;
   onDeleteSection: (id: string) => void;
   onAddMaterial: (material: Material) => void;
@@ -241,10 +246,12 @@ export default function PropertyPanel({
 
   // Sidebar load editing states for selected frame member
   const [sidebarFrameLoadType, setSidebarFrameLoadType] = useState<'UDL' | 'Point'>('UDL');
-  const [sidebarFrameLoadDir, setSidebarFrameLoadDir] = useState<'GlobalY' | 'LocalY' | 'GlobalX'>('GlobalY');
+  const [sidebarFrameLoadDir, setSidebarFrameLoadDir] = useState<'GlobalY' | 'LocalY' | 'GlobalX' | 'GlobalZ' | 'LocalZ'>('GlobalY');
   const [sidebarFrameLoadVal, setSidebarFrameLoadVal] = useState('15');
   const [sidebarFrameLoadOffset, setSidebarFrameLoadOffset] = useState('0.5');
   const [sidebarFrameCaseId, setSidebarFrameCaseId] = useState(loadCases[0]?.id || 'LC1');
+  const [sidebarSlabLoadVal, setSidebarSlabLoadVal] = useState('2.0');
+  const [sidebarSlabCaseId, setSidebarSlabCaseId] = useState(loadCases[1]?.id || loadCases[0]?.id || 'LC2');
 
   const handleDeleteJointLoad = (caseId: string) => {
     if (selectedJoint) {
@@ -318,7 +325,7 @@ export default function PropertyPanel({
     }
   };
 
-  const handleJointCoordinateChange = (field: 'x' | 'y', val: number) => {
+  const handleJointCoordinateChange = (field: 'x' | 'y' | 'z', val: number) => {
     if (selectedJoint) {
       onUpdateJoint({
         ...selectedJoint,
@@ -543,6 +550,56 @@ export default function PropertyPanel({
                       <div className="text-[10px] text-slate-400 text-center py-1">No loads applied</div>
                     )}
                   </div>
+
+                  {onUpdateSlab && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const val = parseFloat(sidebarSlabLoadVal) || 0;
+                        const filtered = selectedSlab.loads.filter((sl) => sl.loadCaseId !== sidebarSlabCaseId);
+                        onUpdateSlab({
+                          ...selectedSlab,
+                          loads: [
+                            ...filtered,
+                            {
+                              id: `SL_${selectedSlab.id}_${sidebarSlabCaseId}_${Date.now()}`,
+                              type: 'UDL',
+                              value: val,
+                              loadCaseId: sidebarSlabCaseId,
+                            },
+                          ],
+                        });
+                      }}
+                      className="bg-teal-50/60 border border-teal-200 rounded p-2 space-y-1.5"
+                    >
+                      <span className="text-[9px] font-bold text-teal-800 uppercase block">Add / Update Area Load</span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={sidebarSlabCaseId}
+                          onChange={(e) => setSidebarSlabCaseId(e.target.value)}
+                          className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[10px]"
+                        >
+                          {loadCases.map((lc) => (
+                            <option key={lc.id} value={lc.id}>{lc.name}</option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={sidebarSlabLoadVal}
+                          onChange={(e) => setSidebarSlabLoadVal(e.target.value)}
+                          placeholder="kN/m²"
+                          className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[10px] font-mono"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="w-full py-1 bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-bold rounded-sm cursor-pointer"
+                      >
+                        Assign Area Load (kN/m²)
+                      </button>
+                    </form>
+                  )}
                 </div>
               </div>
             )}
@@ -561,9 +618,9 @@ export default function PropertyPanel({
                   <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider block border-b border-[#EAEAEA] pb-0.5">
                     Coordinates (meters)
                   </span>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <div>
-                      <label className="text-[10px] text-slate-500 block mb-0.5">X Coordinate (m)</label>
+                      <label className="text-[10px] text-slate-500 block mb-0.5">X (m)</label>
                       <input
                         id="prop-joint-x"
                         type="number"
@@ -574,13 +631,24 @@ export default function PropertyPanel({
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] text-slate-500 block mb-0.5">Y Coordinate (m)</label>
+                      <label className="text-[10px] text-slate-500 block mb-0.5">Y (m)</label>
                       <input
                         id="prop-joint-y"
                         type="number"
                         step="0.5"
                         value={selectedJoint.y}
                         onChange={(e) => handleJointCoordinateChange('y', parseFloat(e.target.value) || 0)}
+                        className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 block mb-0.5">Z (m)</label>
+                      <input
+                        id="prop-joint-z"
+                        type="number"
+                        step="0.5"
+                        value={selectedJoint.z || 0}
+                        onChange={(e) => handleJointCoordinateChange('z', parseFloat(e.target.value) || 0)}
                         className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                       />
                     </div>
@@ -599,9 +667,10 @@ export default function PropertyPanel({
                     className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1.5 text-xs text-slate-800 font-semibold"
                   >
                     <option value="Free">Free Joint (floating)</option>
-                    <option value="Pinned">Pinned Support (DX, DY fixed)</option>
-                    <option value="Fixed">Fixed Support (DX, DY, RZ fixed)</option>
-                    <option value="RollerX">Roller Support (DY fixed)</option>
+                    <option value="Pinned">Pinned Support (DX, DY, DZ fixed)</option>
+                    <option value="Fixed">Fixed Support (All 6 DOFs fixed)</option>
+                    <option value="RollerX">Roller Support (DY fixed, X/Z free)</option>
+                    <option value="RollerY">Vertical Roller (DX fixed, Y free)</option>
                   </select>
                 </div>
 
@@ -844,8 +913,10 @@ export default function PropertyPanel({
                             className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[11px] text-slate-800 font-medium"
                           >
                             <option value="GlobalY">Gravity (-Y)</option>
-                            <option value="LocalY">Perpendicular</option>
+                            <option value="LocalY">Perpendicular (Local Y)</option>
                             <option value="GlobalX">Wind (+X)</option>
+                            <option value="GlobalZ">Lateral (+Z)</option>
+                            <option value="LocalZ">Out-of-Plane (Local Z)</option>
                           </select>
                         </div>
                         <div>
@@ -1524,97 +1595,66 @@ export default function PropertyPanel({
                 </div>
               </div>
 
-              {/* Design Calculations for Slab */}
+              {/* Design Calculations for Slab (Shared IS 456 Annex D Engine) */}
               {(() => {
-                const selfWeight = (slabThickness / 1000) * 25.0; // concrete self-weight
-                const totalWorkingLoad = selfWeight + slabLiveLoad + slabFF;
-                const totalFactoredLoad = 1.5 * totalWorkingLoad;
-                const r = slabLy / slabLx;
-                const isTwoWay = r < 2.0;
-                
-                // Effective depth d
-                const d = slabThickness - 20; // 15mm cover + 5mm bar center approx
-                
-                // Bending moments
-                let Mux = 0;
-                let alpha_x = 0;
-
-                if (!isTwoWay) {
-                  // One-way slab (Simply supported)
-                  Mux = (totalFactoredLoad * slabLx * slabLx) / 8;
-                } else {
-                  // Two-way slab (Rankine-Grashoff or IS 456 coefficients)
-                  const r4 = Math.pow(r, 4);
-                  alpha_x = r4 / (8 * (1 + r4));
-                  Mux = alpha_x * totalFactoredLoad * slabLx * slabLx;
-                }
-
-                // Required Steel Ast (mm²/m)
-                const fck = 25; // M25 Concrete
-                const fy = 500; // Fe 500 Rebar
-                const b = 1000; // 1 meter strip
-
-                const term = 1 - (4.6 * Mux * 1e6) / (fck * b * d * d);
-                let astRequired = 0;
-                let hasFails = false;
-                let failMessage = '';
-
-                if (term < 0) {
-                  hasFails = true;
-                  failMessage = "Slab is too thin for bending moment! Increase depth.";
-                } else {
-                  astRequired = (0.5 * fck * b * d / fy) * (1 - Math.sqrt(term));
-                }
-
-                // Minimum Steel (0.12% of total cross-sectional area per IS 456)
-                const astMin = 0.0012 * b * slabThickness;
-                if (astRequired < astMin) {
-                  astRequired = astMin;
-                }
-
-                // Spacing
-                const singleBarArea = (Math.PI * slabRebarDia * slabRebarDia) / 4;
-                const spacing = (singleBarArea * 1000) / astRequired;
-                const roundedSpacing = Math.min(300, Math.floor(spacing / 25) * 25); // round down to multiple of 25mm, max 300mm
-
-                // L/d deflection check (Allowable simply supported = 20)
-                const actualL_d = (slabLx * 1000) / d;
-                const limitL_d = isTwoWay ? 24 : 20;
-                const deflectionPass = actualL_d <= limitL_d;
+                const sd = designSlabIS456({
+                  lx: slabLx,
+                  ly: slabLy,
+                  liveLoad: slabLiveLoad,
+                  floorFinish: slabFF,
+                  thicknessMm: slabThickness,
+                  rebarDia: slabRebarDia,
+                  concreteGrade: rcConcreteGrade,
+                  steelGrade: rcSteelGrade,
+                });
 
                 return (
                   <div className="p-2 bg-sky-50 rounded border border-sky-200 mt-2 text-[10px] space-y-1">
                     <div className="flex justify-between font-bold text-slate-700">
                       <span>Slab Type:</span>
-                      <span className="text-sky-800">{isTwoWay ? 'Two-Way Slab' : 'One-Way Slab'} (r = {r.toFixed(2)})</span>
+                      <span className="text-sky-800">{sd.isTwoWay ? 'Two-Way Slab' : 'One-Way Slab'} (r = {sd.r.toFixed(2)})</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Grade:</span>
+                      <span className="font-mono">M{rcConcreteGrade} / Fe{rcSteelGrade}</span>
                     </div>
                     <div className="flex justify-between">
                       <span>Total Factored Load:</span>
-                      <span className="font-mono">{totalFactoredLoad.toFixed(2)} kN/m²</span>
+                      <span className="font-mono">{sd.totalFactoredLoad.toFixed(2)} kN/m²</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Bending Moment Mux:</span>
-                      <span className="font-mono">{Mux.toFixed(2)} kNm/m</span>
+                      <span>Moment Mux{sd.isTwoWay ? ' / Muy' : ''}:</span>
+                      <span className="font-mono">
+                        {sd.Mux.toFixed(2)}{sd.isTwoWay ? ` / ${sd.Muy.toFixed(2)}` : ''} kNm/m
+                      </span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Ast Steel Required:</span>
-                      <span className="font-mono">{astRequired.toFixed(1)} mm²/m</span>
+                      <span>Ast Req (Short{sd.isTwoWay ? '/Long' : ''}):</span>
+                      <span className="font-mono">
+                        {sd.astMainX.toFixed(0)}{sd.isTwoWay ? ` / ${sd.astMainY.toFixed(0)}` : ''} mm²/m
+                      </span>
                     </div>
                     <div className="flex justify-between items-center text-xs font-bold pt-1 border-t border-sky-100">
-                      <span>Spacing Required:</span>
+                      <span>Short Span Steel:</span>
                       <span className="text-sky-700 font-mono">
-                        {hasFails ? 'FAIL' : `T${slabRebarDia} @ ${roundedSpacing}mm C/C`}
+                        {sd.designFail ? 'FAIL' : `T${slabRebarDia} @ ${sd.spacingMainX}mm C/C`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-[10px] text-slate-700">
+                      <span>{sd.isTwoWay ? 'Long Span Steel:' : 'Distribution Steel:'}</span>
+                      <span className="font-mono font-semibold">
+                        T{sd.distBarDia} @ {sd.spacingMainY}mm C/C
                       </span>
                     </div>
                     <div className="flex justify-between items-center text-[9px] pt-0.5">
                       <span>Deflection Check (L/d):</span>
-                      <span className={`font-semibold ${deflectionPass ? 'text-green-600' : 'text-amber-600'}`}>
-                        {deflectionPass ? `PASS (L/d = ${actualL_d.toFixed(1)} < ${limitL_d})` : `FAIL (L/d = ${actualL_d.toFixed(1)} > ${limitL_d})`}
+                      <span className={`font-semibold ${sd.deflectionPass ? 'text-green-600' : 'text-amber-600'}`}>
+                        {sd.deflectionPass ? `PASS (L/d = ${sd.actualL_d.toFixed(1)} ≤ ${sd.limitL_d})` : `FAIL (L/d = ${sd.actualL_d.toFixed(1)} > ${sd.limitL_d})`}
                       </span>
                     </div>
-                    {hasFails && (
+                    {sd.designFail && (
                       <div className="text-red-600 font-bold text-[9px] uppercase mt-1 leading-tight">
-                        ⚠️ {failMessage}
+                        ⚠️ {sd.failMessage}
                       </div>
                     )}
                   </div>
@@ -1675,9 +1715,9 @@ export default function PropertyPanel({
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 <div className="space-y-1">
-                  <label className="text-[9px] font-semibold text-slate-500 block">Concrete Grade</label>
+                  <label className="text-[9px] font-semibold text-slate-500 block">Concrete</label>
                   <select
                     value={footingConcreteGrade}
                     onChange={(e) => setFootingConcreteGrade(parseInt(e.target.value))}
@@ -1689,7 +1729,20 @@ export default function PropertyPanel({
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[9px] font-semibold text-slate-500 block">Thickness D (mm)</label>
+                  <label className="text-[9px] font-semibold text-slate-500 block">Rebar Dia</label>
+                  <select
+                    value={footingRebarDia}
+                    onChange={(e) => setFootingRebarDia(parseInt(e.target.value))}
+                    className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[11px] text-slate-800"
+                  >
+                    <option value={10}>10 mm</option>
+                    <option value={12}>12 mm</option>
+                    <option value={16}>16 mm</option>
+                    <option value={20}>20 mm</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[9px] font-semibold text-slate-500 block">Depth D (mm)</label>
                   <input
                     type="number"
                     value={footingDepth}
@@ -1714,7 +1767,9 @@ export default function PropertyPanel({
                   isolatedWidthManual,
                   stripWidthManual,
                   raftLengthManual,
-                  raftWidthManual
+                  raftWidthManual,
+                  sections,
+                  rcSteelGrade
                 );
 
                 const showAutoIndicator = foundationType === 'Auto';
@@ -1841,9 +1896,9 @@ export default function PropertyPanel({
                     {/* Rendering Calculation details for active selection */}
                     {report.selectedType === 'Isolated' && (() => {
                       const cd = report.isolated.criticalDesign;
-                      const allowablePunching = 0.25 * Math.sqrt(footingConcreteGrade);
-                      const punchingFail = cd.punchingStress > allowablePunching;
-                      const sizeStatus = cd.sbcStatus === 'PASS';
+                      const allowablePunching = cd.punchingLimit;
+                      const sizeStatus = cd.sbcStatus === 'PASS' && cd.punchingStress <= allowablePunching;
+                      const dEffActual = Math.max(80, footingDepth - 50 - footingRebarDia / 2);
 
                       return (
                         <div className="p-2.5 bg-sky-50 rounded border border-sky-200 text-[10px] space-y-1.5 text-slate-800">
@@ -1852,9 +1907,9 @@ export default function PropertyPanel({
                             <span>{cd.jointId} (Max Load)</span>
                           </div>
                           <div className="flex justify-between font-medium">
-                            <span>Soil Status:</span>
+                            <span>Design Status:</span>
                             <span className={sizeStatus ? 'text-green-700 font-bold' : 'text-red-700 font-bold'}>
-                              {sizeStatus ? 'PASS' : 'FAIL (Increase Footing)'}
+                              {sizeStatus ? 'PASS' : cd.sbcStatus === 'FAIL' ? 'FAIL (Increase Width)' : 'FAIL (Increase Depth)'}
                             </span>
                           </div>
                           <div className="flex justify-between">
@@ -1862,16 +1917,16 @@ export default function PropertyPanel({
                             <span className="font-bold font-mono text-slate-900">{cd.sideRounded.toFixed(1)}m × {cd.sideRounded.toFixed(1)}m</span>
                           </div>
                           <div className="flex justify-between">
-                            <span>SBC / Actual Pres:</span>
+                            <span>SBC / Gross Pres:</span>
                             <span className="font-mono">{footingSbc} / {cd.actualPressure.toFixed(1)} kN/m²</span>
                           </div>
                           <div className="flex justify-between">
                             <span>Two-Way Punching:</span>
-                            <span className="font-mono">{cd.punchingStress.toFixed(2)} MPa</span>
+                            <span className={`font-mono ${cd.punchingStress <= allowablePunching ? '' : 'text-red-700 font-bold'}`}>{cd.punchingStress.toFixed(2)} MPa</span>
                           </div>
                           <div className="flex justify-between">
                             <span>Punching Limit:</span>
-                            <span className="font-mono">{(allowablePunching).toFixed(2)} MPa</span>
+                            <span className="font-mono">{allowablePunching.toFixed(2)} MPa</span>
                           </div>
                           <div className="flex justify-between font-bold border-t border-sky-200 pt-1.5 text-slate-700">
                             <span>Recommended Bars:</span>
@@ -1879,7 +1934,7 @@ export default function PropertyPanel({
                           </div>
                           <div className="flex justify-between items-center text-[9px] pt-0.5">
                             <span>Thickness D:</span>
-                            <span className="font-mono text-slate-600 font-bold">{footingDepth}mm (d={footingDepth - 56}mm)</span>
+                            <span className="font-mono text-slate-600 font-bold">{footingDepth}mm (d={dEffActual.toFixed(0)}mm)</span>
                           </div>
                         </div>
                       );
@@ -2034,68 +2089,47 @@ export default function PropertyPanel({
               </div>
             </div>
 
-            {/* Live Model Scan Calculations */}
+            {/* Unified Live Project Takeoff (matches Structural Report) */}
             {(() => {
-              let concreteVolumeM20 = 0;
-              let concreteVolumeM25 = 0;
-              let concreteVolumeM30 = 0;
-              let totalConcreteVolume = 0;
-              let estimatedRebarWeightKg = 0;
-              let totalStructuralSteelWeightKg = 0;
+              const takeoff = generateProjectTakeoff({
+                joints,
+                frames,
+                slabs: slabs || [],
+                materials,
+                sections,
+                results,
+                rcDesignSpecs: {
+                  concreteGrade: rcConcreteGrade,
+                  steelGrade: rcSteelGrade,
+                  clearCoverBeam: rcClearCoverBeam,
+                  clearCoverColumn: rcClearCoverColumn,
+                  mainBarDiaBeam: rcMainBarDiaBeam,
+                  mainBarDiaColumn: rcMainBarDiaColumn,
+                  stirrupDia: rcStirrupDia,
+                  stirrupLegs: rcStirrupLegs,
+                },
+                slabLx,
+                slabLy,
+                slabLiveLoad,
+                slabFF,
+                slabThickness,
+                slabRebarDia,
+                footingP,
+                footingSbc,
+                footingConcreteGrade,
+                footingRebarDia,
+                footingDepth,
+                foundationType,
+                isolatedWidthManual,
+                stripWidthManual,
+                raftLengthManual,
+                raftWidthManual,
+                concreteRate,
+                rebarRate,
+                structuralSteelRate,
+              });
 
-              for (const frame of frames) {
-                const nodeI = joints.find((j) => j.id === frame.nodeI);
-                const nodeJ = joints.find((j) => j.id === frame.nodeJ);
-                if (!nodeI || !nodeJ) continue;
-
-                const dx = nodeJ.x - nodeI.x;
-                const dy = nodeJ.y - nodeI.y;
-                const L = Math.sqrt(dx * dx + dy * dy);
-
-                const section = sections.find((s) => s.id === frame.sectionId);
-                if (!section) continue;
-
-                const material = materials.find((m) => m.id === section.materialId);
-                if (!material) continue;
-
-                let area = 0;
-                if (section.shape === 'Rectangular') {
-                  area = (section.width || 0.23) * (section.depth || 0.45);
-                } else if (section.shape === 'Circular') {
-                  const d_circle = section.depth || 0.3;
-                  area = (Math.PI * d_circle * d_circle) / 4;
-                } else if (section.shape === 'I-Shape') {
-                  const b = section.width || 0.14;
-                  const h = section.depth || 0.3;
-                  const tw = section.webThickness || 0.0075;
-                  const tf = section.flangeThickness || 0.0124;
-                  area = 2 * b * tf + (h - 2 * tf) * tw;
-                }
-
-                const volume = area * L;
-
-                if (material.type === 'Concrete') {
-                  totalConcreteVolume += volume;
-                  if (material.id === 'M2') {
-                    concreteVolumeM25 += volume;
-                  } else if (material.id === 'M3') {
-                    concreteVolumeM20 += volume;
-                  } else {
-                    concreteVolumeM30 += volume;
-                  }
-
-                  const isColumn = section.name.toLowerCase().includes('column') || frame.id.toLowerCase().includes('c');
-                  const steelRatio = isColumn ? 0.018 : 0.012;
-                  estimatedRebarWeightKg += volume * steelRatio * 7850;
-                } else if (material.type === 'Steel') {
-                  totalStructuralSteelWeightKg += volume * 7850;
-                }
-              }
-
-              const concreteCost = totalConcreteVolume * concreteRate;
-              const rebarCost = estimatedRebarWeightKg * rebarRate;
-              const structuralSteelCost = totalStructuralSteelWeightKg * structuralSteelRate;
-              const totalCost = concreteCost + rebarCost + structuralSteelCost;
+              const gradeEntries = Object.entries(takeoff.concreteByGrade).sort((a, b) => Number(a[0]) - Number(b[0]));
 
               return (
                 <div className="space-y-3">
@@ -2105,71 +2139,110 @@ export default function PropertyPanel({
                     </span>
 
                     <div className="space-y-1.5 text-xs">
-                      {totalConcreteVolume > 0 && (
-                        <div className="space-y-1">
-                          <div className="flex justify-between items-center font-semibold text-slate-800">
-                            <span>Total Concrete:</span>
-                            <span className="font-mono font-bold text-slate-950">{totalConcreteVolume.toFixed(2)} m³</span>
-                          </div>
-                          {concreteVolumeM25 > 0 && (
-                            <div className="flex justify-between text-[10px] text-slate-500 pl-3">
-                              <span>• M25 Concrete:</span>
-                              <span className="font-mono">{concreteVolumeM25.toFixed(2)} m³</span>
-                            </div>
-                          )}
-                          {concreteVolumeM20 > 0 && (
-                            <div className="flex justify-between text-[10px] text-slate-500 pl-3">
-                              <span>• M20 Concrete:</span>
-                              <span className="font-mono">{concreteVolumeM20.toFixed(2)} m³</span>
-                            </div>
-                          )}
-                          {estimatedRebarWeightKg > 0 && (
-                            <div className="flex justify-between items-center font-semibold text-slate-800 pt-1 border-t border-slate-100">
-                              <span>Est. Rebar Weight:</span>
-                              <span className="font-mono font-bold text-slate-950">{estimatedRebarWeightKg.toFixed(0)} kg</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {totalStructuralSteelWeightKg > 0 && (
-                        <div className="flex justify-between items-center font-semibold text-slate-800 pt-1 border-t border-slate-100">
-                          <span>Structural Steel (ISMB):</span>
-                          <span className="font-mono font-bold text-slate-950">{totalStructuralSteelWeightKg.toFixed(0)} kg</span>
-                        </div>
-                      )}
-
-                      {totalConcreteVolume === 0 && totalStructuralSteelWeightKg === 0 && (
+                      {frames.length === 0 ? (
                         <div className="text-center py-6 text-slate-400 italic text-[11px]">
-                          No members found in the current structural model. Generate a model via the Wizard first.
+                          No members found in the current structural model. Generate a model via the Wizard or Demo Models first.
                         </div>
+                      ) : (
+                        <>
+                          {takeoff.totalConcreteVolOverall > 0 && (
+                            <div className="space-y-1">
+                              <div className="flex justify-between items-center font-semibold text-slate-800">
+                                <span>Total Concrete (All Elements):</span>
+                                <span className="font-mono font-bold text-slate-950">{takeoff.totalConcreteVolOverall.toFixed(2)} m³</span>
+                              </div>
+                              {takeoff.rccColumnVol > 0 && (
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                  <span>• Columns:</span>
+                                  <span className="font-mono">{takeoff.rccColumnVol.toFixed(2)} m³</span>
+                                </div>
+                              )}
+                              {takeoff.rccBeamVol > 0 && (
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                  <span>• Beams:</span>
+                                  <span className="font-mono">{takeoff.rccBeamVol.toFixed(2)} m³</span>
+                                </div>
+                              )}
+                              {takeoff.rccSlabVol > 0 && (
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                  <span>• Slabs ({takeoff.numSlabPanels} panels):</span>
+                                  <span className="font-mono">{takeoff.rccSlabVol.toFixed(2)} m³</span>
+                                </div>
+                              )}
+                              {takeoff.rccFootingVol > 0 && (
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                  <span>• Foundations ({takeoff.fdnReport.selectedType}):</span>
+                                  <span className="font-mono">{takeoff.rccFootingVol.toFixed(2)} m³</span>
+                                </div>
+                              )}
+                              {gradeEntries.length > 0 && (
+                                <div className="text-[9px] text-slate-400 pl-3 pt-0.5">
+                                  Frame Grades: {gradeEntries.map(([g, v]) => `M${g}: ${v.toFixed(2)}m³`).join(', ')}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {takeoff.totalBbsRebarWeight > 0 && (
+                            <div className="flex justify-between items-center font-semibold text-slate-800 pt-1 border-t border-slate-100">
+                              <span>Total BBS Rebar Steel:</span>
+                              <span className="font-mono font-bold text-slate-950">{takeoff.totalBbsRebarWeight.toFixed(0)} kg</span>
+                            </div>
+                          )}
+
+                          {takeoff.totalStructuralSteelWeight > 0 && (
+                            <div className="flex justify-between items-center font-semibold text-slate-800 pt-1 border-t border-slate-100">
+                              <span>Structural Steel (Sections):</span>
+                              <span className="font-mono font-bold text-slate-950">{takeoff.totalStructuralSteelWeight.toFixed(0)} kg</span>
+                            </div>
+                          )}
+
+                          {takeoff.totalFormworkArea > 0 && (
+                            <div className="flex justify-between items-center text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                              <span>Formwork / Shuttering:</span>
+                              <span className="font-mono font-semibold">{takeoff.totalFormworkArea.toFixed(1)} m²</span>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
 
-                  {totalCost > 0 && (
+                  {takeoff.costs.grandTotal > 0 && (
                     <div className="border border-slate-200 rounded p-3 bg-gradient-to-br from-slate-50 to-[#F0F5FA] space-y-2">
                       <span className="text-[10px] font-bold text-slate-700 uppercase tracking-wider block border-b border-blue-100 pb-0.5">
-                        Structural Estimate Summary
+                        Structural Estimate Summary (IS 1200)
                       </span>
 
                       <div className="space-y-1 text-slate-600 text-[11px]">
-                        {totalConcreteVolume > 0 && (
+                        {takeoff.costs.concreteOverall > 0 && (
                           <div className="flex justify-between">
                             <span>Concrete Cost:</span>
-                            <span className="font-mono">₹{concreteCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                            <span className="font-mono">₹{takeoff.costs.concreteOverall.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
                           </div>
                         )}
-                        {estimatedRebarWeightKg > 0 && (
+                        {takeoff.costs.rebar > 0 && (
                           <div className="flex justify-between">
                             <span>Rebar Steel Cost:</span>
-                            <span className="font-mono">₹{rebarCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                            <span className="font-mono">₹{takeoff.costs.rebar.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
                           </div>
                         )}
-                        {totalStructuralSteelWeightKg > 0 && (
+                        {takeoff.costs.structuralSteel > 0 && (
                           <div className="flex justify-between">
                             <span>Structural Steel Cost:</span>
-                            <span className="font-mono">₹{structuralSteelCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                            <span className="font-mono">₹{takeoff.costs.structuralSteel.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                          </div>
+                        )}
+                        {takeoff.costs.formworkOverall > 0 && (
+                          <div className="flex justify-between">
+                            <span>Formwork Cost:</span>
+                            <span className="font-mono">₹{takeoff.costs.formworkOverall.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                          </div>
+                        )}
+                        {takeoff.costs.excavation > 0 && (
+                          <div className="flex justify-between">
+                            <span>Excavation Cost:</span>
+                            <span className="font-mono">₹{takeoff.costs.excavation.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
                           </div>
                         )}
 
@@ -2179,7 +2252,7 @@ export default function PropertyPanel({
                             <span>Total Estimated Cost:</span>
                           </span>
                           <span className="text-sm font-mono text-blue-800 font-extrabold">
-                            ₹{totalCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                            ₹{takeoff.costs.grandTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                           </span>
                         </div>
                       </div>

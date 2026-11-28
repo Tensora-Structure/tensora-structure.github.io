@@ -3,6 +3,9 @@ export type SupportType = 'Free' | 'Pinned' | 'Fixed' | 'RollerX' | 'RollerY';
 export interface JointLoad {
   fx: number; // kN
   fy: number; // kN
+  fz?: number; // kN (3D lateral Z)
+  mx?: number; // kNm
+  my?: number; // kNm
   mz: number; // kNm
   loadCaseId: string;
 }
@@ -21,8 +24,8 @@ export type FrameType = 'Beam' | 'Column' | 'Brace';
 export interface FrameLoad {
   id: string;
   type: 'UDL' | 'Point'; // Uniformly Distributed Load (kN/m) or Point Load (kN)
-  direction: 'GlobalY' | 'LocalY' | 'GlobalX';
-  value: number; // positive is downwards for Y, rightwards for X
+  direction: 'GlobalY' | 'LocalY' | 'GlobalX' | 'GlobalZ' | 'LocalZ';
+  value: number; // positive is downwards for Y, positive-axis direction for X/Z
   offset?: number; // relative position along member [0, 1] for point load
   loadCaseId: string;
 }
@@ -88,10 +91,14 @@ export interface LoadCombination {
 
 export interface FrameStationResult {
   x: number; // position from nodeI along member length (m)
-  axial: number; // kN
-  shear: number; // kN
-  moment: number; // kNm
-  deflection: number; // mm (local perpendicular deflection)
+  axial: number; // kN (positive = tension, negative = compression)
+  shear: number; // kN (major shear V2 / local Y)
+  shearZ?: number; // kN (minor shear V3 / local Z)
+  torsion?: number; // kNm (T1 / local X)
+  moment: number; // kNm (major moment M3 / about local Z)
+  momentY?: number; // kNm (minor moment M2 / about local Y)
+  deflection: number; // mm (local Y perpendicular deflection)
+  deflectionZ?: number; // mm (local Z perpendicular deflection)
 }
 
 export interface FrameDesignResult {
@@ -106,8 +113,8 @@ export interface FrameDesignResult {
   astRequired?: number; // mm² tension steel required
   ptProvided?: number; // % tension steel provided
   astProvided?: number; // mm² tension steel provided
-  mainBarsText?: string; // e.g., "3-16Φ"
-  shearStirrupsText?: string; // e.g., "2-leg 8Φ @ 150 c/c"
+  mainBarsText?: string; // e.g., "3-T16 (603 mm² provided)"
+  shearStirrupsText?: string; // e.g., "2L-T8 @ 150 c/c"
   isConcrete?: boolean;
   sectionClass?: string; // "Singly Reinforced", "Doubly Reinforced", "Over Reinforced (Fails Limit State)"
 
@@ -120,14 +127,31 @@ export interface FrameDesignResult {
   astBotRight?: number;
   
   astTotal?: number; // For columns
+
+  // Exact detailing parameters for synchronized BBS / DXF / Drawings
+  mainBarDia?: number; // mm
+  mainBarsCount?: number; // total bars (columns) or max flexural bars
+  topBarDia?: number; // mm (beams)
+  topBarsCount?: number; // bars at top (beams)
+  botBarDia?: number; // mm (beams)
+  botBarsCount?: number; // bars at bottom (beams)
+  stirrupDia?: number; // mm
+  stirrupLegs?: number;
+  stirrupSpacingMm?: number; // mm
+  clearCoverMm?: number; // mm
 }
 
 export interface FrameForcesResult {
   frameId: string;
   stations: FrameStationResult[];
-  maxAxial: number;
+  maxAxial: number; // max absolute axial force (kN)
+  minAxial?: number; // signed minimum axial force (kN, negative = compression)
+  maxTension?: number; // max tensile axial force (kN, positive)
   maxShear: number;
+  maxShearZ?: number;
   maxMoment: number;
+  maxMomentY?: number;
+  maxTorsion?: number;
   maxDeflection: number;
   design?: FrameDesignResult;
 }
@@ -135,22 +159,45 @@ export interface FrameForcesResult {
 export interface JointDisplacementResult {
   dx: number; // mm
   dy: number; // mm
+  dz?: number; // mm
+  rx?: number; // rad
+  ry?: number; // rad
   rz: number; // rad
 }
 
 export interface JointReactionResult {
   fx: number; // kN
   fy: number; // kN
+  fz?: number; // kN
+  mx?: number; // kNm
+  my?: number; // kNm
   mz: number; // kNm
 }
 
 export interface AnalysisResults {
   isAnalyzed: boolean;
+  is3D?: boolean;
+  pDeltaActive?: boolean;
+  pDeltaIterations?: number;
   selectedCombinationId: string;
   displacements: Record<string, JointDisplacementResult>; // jointId -> displacements
   reactions: Record<string, JointReactionResult>; // jointId -> reactions
   frameForces: Record<string, FrameForcesResult>; // frameId -> internal force stations
   error?: string;
+}
+
+export interface SolverOptions {
+  pDelta?: boolean;
+  tolerance?: number;
+  maxIterations?: number;
+  analysisPlane?: 'XY' | 'XZ' | 'ZY' | '3D';
+}
+
+export interface DesignSafetyFactors {
+  steelGammaM0?: number;
+  steelGammaM1?: number;
+  concreteGammaC?: number;
+  concreteGammaS?: number;
 }
 
 export type DrawingMode =

@@ -1,5 +1,5 @@
 import { StructuralDetailing } from './components/StructuralDetailing';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Joint,
   Frame,
@@ -13,9 +13,13 @@ import {
   AnalysisResults,
   SupportType,
   SteelCode,
-  ConcreteCode, Slab, SlabLoad } from './types';
+  ConcreteCode,
+  Slab,
+  RCDesignSpecs,
+} from './types';
 import { solveStructure } from './solver';
-import { calculateFoundationDesign } from './lib/foundationEngine';
+import { getSectionProperties3D } from './lib/designEngine';
+import { generateProjectTakeoff } from './lib/projectReportEngine';
 import ExcelJS from 'exceljs';
 import { shapeToPngBase64 } from './utils/shapeToPng';
 import { AuthUser } from './lib/googleAuth';
@@ -29,20 +33,7 @@ import { BbsShapeSketch } from './components/BbsShapeSketch';
 
 // Icons
 import {
-  Eye,
-  FileCode2,
-  GitBranch,
-  Settings,
-  HelpCircle,
   FileText,
-  Activity,
-  Code2,
-  Info,
-
-  Calculator,
-  Coins,
-  Hammer,
-  Layers,
   Sparkles,
   FileSpreadsheet,
 } from 'lucide-react';
@@ -145,7 +136,7 @@ const INITIAL_LOAD_CASES: LoadCase[] = [
     id: 'LC1',
     name: 'Dead Load (D)',
     type: 'Dead',
-    selfWeightMultiplier: 0.0, // Set to 0 so we don't double count since we apply it manually
+    selfWeightMultiplier: 1.0, // Automatically includes structural self-weight of beams, columns, braces & slabs
   },
   {
     id: 'LC2',
@@ -172,92 +163,47 @@ const INITIAL_COMBINATIONS: LoadCombination[] = [
   {
     id: 'COMBO_IS_LIMIT_STATE1',
     name: 'IS Limit State: 1.5D + 1.5L',
-    factors: {
-      LC1: 1.5,
-      LC2: 1.5,
-      LC3: 0.0,
-      LC4: 0.0,
-    },
+    factors: { LC1: 1.5, LC2: 1.5, LC3: 0.0, LC4: 0.0 },
+  },
+  {
+    id: 'COMBO_IS_LIMIT_STATE_DL',
+    name: 'IS Limit State: 1.5D',
+    factors: { LC1: 1.5, LC2: 0.0, LC3: 0.0, LC4: 0.0 },
   },
   {
     id: 'COMBO_IS_LIMIT_STATE2',
     name: 'IS Limit State: 1.2D + 1.2L + 1.2W',
-    factors: {
-      LC1: 1.2,
-      LC2: 1.2,
-      LC3: 1.2,
-      LC4: 0.0,
-    },
+    factors: { LC1: 1.2, LC2: 1.2, LC3: 1.2, LC4: 0.0 },
   },
   {
     id: 'COMBO_IS_LIMIT_STATE3',
-    name: 'IS Limit State: 1.2D + 1.2L + 1.2E',
-    factors: {
-      LC1: 1.2,
-      LC2: 1.2,
-      LC3: 0.0,
-      LC4: 1.2,
-    },
+    name: 'IS Limit State: 1.2D + 1.2L + 1.2Eq',
+    factors: { LC1: 1.2, LC2: 1.2, LC3: 0.0, LC4: 1.2 },
   },
   {
     id: 'COMBO_IS_LIMIT_STATE4',
     name: 'IS Limit State: 1.5D + 1.5W',
-    factors: {
-      LC1: 1.5,
-      LC2: 0.0,
-      LC3: 1.5,
-      LC4: 0.0,
-    },
+    factors: { LC1: 1.5, LC2: 0.0, LC3: 1.5, LC4: 0.0 },
   },
   {
     id: 'COMBO_IS_LIMIT_STATE5',
-    name: 'IS Limit State: 1.5D + 1.5E',
-    factors: {
-      LC1: 1.5,
-      LC2: 0.0,
-      LC3: 0.0,
-      LC4: 1.5,
-    },
+    name: 'IS Limit State: 1.5D + 1.5Eq',
+    factors: { LC1: 1.5, LC2: 0.0, LC3: 0.0, LC4: 1.5 },
+  },
+  {
+    id: 'COMBO_IS_UPLIFT_W',
+    name: 'IS Stability: 0.9D + 1.5W',
+    factors: { LC1: 0.9, LC2: 0.0, LC3: 1.5, LC4: 0.0 },
+  },
+  {
+    id: 'COMBO_IS_UPLIFT_EQ',
+    name: 'IS Stability: 0.9D + 1.5Eq',
+    factors: { LC1: 0.9, LC2: 0.0, LC3: 0.0, LC4: 1.5 },
   },
   {
     id: 'COMBO_IS_SERVICE1',
     name: 'IS Serviceability: 1.0D + 1.0L',
-    factors: {
-      LC1: 1.0,
-      LC2: 1.0,
-      LC3: 0.0,
-      LC4: 0.0,
-    },
-  },
-  {
-    id: 'COMBO_IS_LIMIT_STATE_WIND',
-    name: 'IS Limit State: 1.5D + 1.5W',
-    factors: {
-      LC1: 1.5,
-      LC2: 0.0,
-      LC3: 1.5,
-      LC4: 0.0,
-    },
-  },
-  {
-    id: 'COMBO_IS_LIMIT_STATE_EQ',
-    name: 'IS Limit State: 1.5D + 1.5Eq',
-    factors: {
-      LC1: 1.5,
-      LC2: 0.0,
-      LC3: 0.0,
-      LC4: 1.5,
-    },
-  },
-  {
-    id: 'COMBO_IS_LIMIT_STATE_COMB',
-    name: 'IS Limit State: 1.2D + 1.2L + 1.2Eq',
-    factors: {
-      LC1: 1.2,
-      LC2: 1.2,
-      LC3: 0.0,
-      LC4: 1.2,
-    },
+    factors: { LC1: 1.0, LC2: 1.0, LC3: 0.0, LC4: 0.0 },
   },
 ];
 
@@ -404,6 +350,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [windVb, setWindVb] = useState(39); // Basic speed m/s
   const [windK1, setWindK1] = useState(1.0); // risk factor
   const [windK2, setWindK2] = useState(1.0); // height terrain factor
+  const [windAutoK2, setWindAutoK2] = useState(true); // auto compute k2 by story height
   const [windK3, setWindK3] = useState(1.0); // topography factor
   const [windK4, setWindK4] = useState(1.0); // cyclonic factor
   const [windCf, setWindCf] = useState(1.2); // force coefficient
@@ -417,6 +364,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   // 3. Replicate Parameters
   const [repDx, setRepDx] = useState('0.0');
   const [repDy, setRepDy] = useState('3.2');
+  const [repDz, setRepDz] = useState('0.0');
   const [repNum, setRepNum] = useState(1);
 
   // 4. Solver Settings
@@ -453,7 +401,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
   const [reportTab, setReportTab] = useState<'summary' | 'analysis' | 'slab' | 'boq' | 'bbs' | 'detailing'>('summary');
 
-  // Auto solve trigger when joints, frames or codes change to keep outputs consistent
+  // Reset stale analysis & design outputs whenever model, codes, or solver settings change
   useEffect(() => {
     setResults((prev) => ({
       ...prev,
@@ -463,6 +411,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   }, [
     joints,
     frames,
+    slabs,
+    materials,
+    sections,
+    loadCases,
+    combinations,
     activeComboId,
     steelCode,
     concreteCode,
@@ -473,143 +426,36 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     rcMainBarDiaBeam,
     rcMainBarDiaColumn,
     rcStirrupDia,
-    rcStirrupLegs
+    rcStirrupLegs,
+    solverPDelta,
+    solverTol,
+    steelGammaM0,
+    steelGammaM1,
+    concreteGammaC,
+    concreteGammaS,
   ]);
 
-  // Helper: Calculate individual footing design for a support joint
-  const getFootingLoadAndDesign = (joint: Joint) => {
-    let P = footingP; // default baseline if no results
-    
-    // If analyzed, use exact absolute vertical reaction (Ry)
-    if (results.isAnalyzed && results.reactions[joint.id]) {
-      P = Math.max(25.0, Math.abs(results.reactions[joint.id].fy));
-    } else {
-      // Estimate based on location (tributary area)
-      const supportJointsList = joints.filter(j => j.support && j.support !== 'Free');
-      const xs = supportJointsList.map(j => j.x);
-      const zs = supportJointsList.map(j => j.z || 0);
-      
-      if (xs.length > 0) {
-        const minX = Math.min(...xs), maxX = Math.max(...xs);
-        const minZ = Math.min(...zs), maxZ = Math.max(...zs);
-        
-        const isMinX = Math.abs(joint.x - minX) < 1e-3;
-        const isMaxX = Math.abs(joint.x - maxX) < 1e-3;
-        const isMinZ = Math.abs((joint.z || 0) - minZ) < 1e-3;
-        const isMaxZ = Math.abs((joint.z || 0) - maxZ) < 1e-3;
-        
-        const isCorner = (isMinX || isMaxX) && (isMinZ || isMaxZ);
-        const isEdge = (isMinX || isMaxX || isMinZ || isMaxZ) && !isCorner;
-        
-        if (isCorner) {
-          P = footingP * 0.5;
-        } else if (isEdge) {
-          P = footingP * 1.0;
-        } else {
-          P = footingP * 1.5;
-        }
-      }
-    }
-    
-    const A_req = (1.1 * P) / footingSbc;
-    const side = Math.sqrt(A_req);
-    const sideRounded = Math.max(1.0, Math.ceil(side * 10) / 10); // step of 100mm, min 1.0m
-    const area = sideRounded * sideRounded;
-    
-    const actualPressure = P / area;
-    const sbcStatus = actualPressure <= footingSbc ? 'PASS' : 'FAIL';
-    
-    const Pu = 1.5 * P;
-    const fck = footingConcreteGrade;
-    const fy = 500;
-    
-    const qu = Pu / area;
-    const projection = (sideRounded - 0.3) / 2;
-    const Mu = (qu * projection * projection) / 2;
-    
-    const b = 1000;
-    const d_eff = footingDepth - 56;
-    const d_req_bending = Math.sqrt((Mu * 1e6) / (0.138 * fck * b));
-    
-    let astRequired = 0;
-    const term = 1 - (4.6 * Mu * 1e6) / (fck * b * d_eff * d_eff);
-    if (term > 0) {
-      astRequired = (0.5 * fck * b * d_eff / fy) * (1 - Math.sqrt(term));
-    }
-    
-    const minAst = 0.0012 * b * footingDepth;
-    if (astRequired < minAst) {
-      astRequired = minAst;
-    }
-    
-    const colSize = 0.3;
-    const critSide = colSize + d_eff / 1000;
-    const criticalArea = critSide * critSide;
-    const punchingForce = Pu * (1 - (area > 0 ? (criticalArea / area) : 0));
-    const punchingPerimeter = 4 * critSide * 1000;
-    const punchingStress = (punchingForce * 1000) / (punchingPerimeter * d_eff);
-    
-    const barArea = (Math.PI * footingRebarDia * footingRebarDia) / 4;
-    const spacingCalculated = (barArea * 1000) / astRequired;
-    const spacingRounded = Math.min(300, Math.max(100, Math.floor(spacingCalculated / 25) * 25));
-    
-    return {
-      jointId: joint.id,
-      x: joint.x,
-      z: joint.z || 0,
-      P,
-      Pu,
-      A_req,
-      sideRounded,
-      area,
-      actualPressure,
-      sbcStatus,
-      astRequired,
-      spacingRounded,
-      punchingStress,
-      concreteVol: area * (footingDepth / 1000),
-      steelWeight: 2 * (Math.ceil((sideRounded * 1000) / spacingRounded) + 1) * (sideRounded - 0.1 + 0.3) * (footingRebarDia * footingRebarDia / 162.2),
-    };
+  // Shared active RC Design Specifications object
+  const rcDesignSpecs: RCDesignSpecs = {
+    concreteGrade: rcConcreteGrade,
+    steelGrade: rcSteelGrade,
+    clearCoverBeam: rcClearCoverBeam,
+    clearCoverColumn: rcClearCoverColumn,
+    mainBarDiaBeam: rcMainBarDiaBeam,
+    mainBarDiaColumn: rcMainBarDiaColumn,
+    stirrupDia: rcStirrupDia,
+    stirrupLegs: rcStirrupLegs,
   };
 
-  // CAD Action: Run stiffness analysis solver!
-    const handleRunAnalysis = () => {
+  // CAD Action: Run 3D / 2D stiffness analysis solver
+  const handleRunAnalysis = () => {
     if (joints.length === 0) {
       alert("Error: Cannot run analysis. The model is empty. Please add joints and frames, or select 'demo models' from the top menu to load a pre-built structure.");
       return;
     }
     try {
-      // Map 3D joints to 2D based on current active analysis plane
-      const solverJoints = joints.map((j) => {
-        let mappedX = j.x;
-        let mappedY = j.y;
-        if (analysisPlane === 'XZ') {
-          mappedX = j.x;
-          mappedY = j.z || 0;
-        } else if (analysisPlane === 'ZY') {
-          mappedX = j.z || 0;
-          mappedY = j.y;
-        }
-        return {
-          ...j,
-          x: mappedX,
-          y: mappedY,
-        };
-      });
-
-      const rcDesignSpecs = {
-        concreteGrade: rcConcreteGrade,
-        steelGrade: rcSteelGrade,
-        clearCoverBeam: rcClearCoverBeam,
-        clearCoverColumn: rcClearCoverColumn,
-        mainBarDiaBeam: rcMainBarDiaBeam,
-        mainBarDiaColumn: rcMainBarDiaColumn,
-        stirrupDia: rcStirrupDia,
-        stirrupLegs: rcStirrupLegs,
-      };
-
       const solverResults = solveStructure(
-        solverJoints,
+        joints,
         frames,
         slabs,
         materials,
@@ -619,7 +465,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         activeComboId,
         steelCode,
         concreteCode,
-        rcDesignSpecs
+        rcDesignSpecs,
+        {
+          pDelta: solverPDelta,
+          tolerance: solverTol,
+          analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
+        },
+        {
+          steelGammaM0,
+          steelGammaM1,
+          concreteGammaC,
+          concreteGammaS,
+        }
       );
       if (solverResults.error) {
         alert(`Solver failed: ${solverResults.error}`);
@@ -628,80 +485,46 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       setResults(solverResults);
       setPropertyTab('results');
       setViewMode('Deflection');
-    } catch (e: any) {
-      alert(`Solver failed: ${e?.message || 'Check structural stability'}`);
+    } catch (e: unknown) {
+      alert(`Solver failed: ${(e as Error)?.message || 'Check structural stability'}`);
     }
   };
 
-  // IS 875 Auto-Assignment of Loads (Wall Load on Beams)
+  // IS 875 Auto-Assignment of Masonry Wall Loads on Beams
+  // Structural beam self-weight is automatically applied by the solver via LC1 (selfWeightMultiplier = 1.0).
   const handleAutoAssignIS875Loads = (params: {
     wallThickness: number;
     storeyHeight: number;
     masonryDensity: number;
   }) => {
-    // 1. Calculate loads as per IS 875 (Dead Load only, based on user instruction)
-    const wallLoad = (params.wallThickness / 1000) * params.masonryDensity * params.storeyHeight;
+    const wallLoad = Number(((params.wallThickness / 1000) * params.masonryDensity * params.storeyHeight).toFixed(2));
 
-    // 2. Map through frames and update those with type === 'Beam'
     let assignedCount = 0;
     const updatedFrames = frames.map((frame) => {
       if (frame.type !== 'Beam') return frame;
-
       assignedCount++;
 
-      // Find section & material to calculate b x d x unit weight of the structural material
-      const section = sections.find((s) => s.id === frame.sectionId);
-      const material = section ? materials.find((m) => m.id === section.materialId) : undefined;
-
-      let beamSelfWeight = 0;
-      let b = 0.23; // default width (m)
-      let d = 0.45; // default depth (m)
-      let unitWeight = 25; // default unit weight for concrete (M25)
-
-      if (section) {
-        b = section.width;
-        d = section.depth;
-        if (material) {
-          if (material.type === 'Steel') {
-            unitWeight = 78.5; // kN/m³ (density of steel is ~7850 kg/m³, 7850 * 9.81 / 1000 ≈ 77-78.5)
-          } else {
-            // Concrete: grade determines the unit weight as specified by user:
-            // "so dead load is 'bxdxunit weight of the structural material' (25 for M25, 30 for M30 & so on)"
-            unitWeight = material.f_yield_or_c || 25;
-          }
-        }
-        beamSelfWeight = b * d * unitWeight;
-      }
-
-      // Total dead load for this specific beam = wall load + beamSelfWeight
-      const totalDeadLoadUDL = Number((beamSelfWeight + wallLoad).toFixed(2));
-
-      // Filter out existing Dead Load (LC1) or Live Load (LC2) UDLs to avoid duplication
-      const otherLoads = frame.loads.filter(
-        (load) => !(load.loadCaseId === 'LC1' && load.type === 'UDL') &&
-                  !(load.loadCaseId === 'LC2' && load.type === 'UDL')
-      );
-
-      // Append new dead load UDL (LC1). Beams do NOT undergo Live Load directly as per user request.
-      const newDeadLoad = {
-        id: `IS875_DL_${frame.id}_${Date.now()}`,
+      // Remove only prior auto-assigned IS875 wall loads so existing user live/dead loads are preserved
+      const otherLoads = frame.loads.filter((load) => !load.id.startsWith('IS875_WALL_'));
+      const newWallLoad = {
+        id: `IS875_WALL_${frame.id}_${Date.now()}`,
         type: 'UDL' as const,
         direction: 'GlobalY' as const,
-        value: totalDeadLoadUDL, // downward load is positive in this solver
+        value: wallLoad,
         loadCaseId: 'LC1',
       };
 
       return {
         ...frame,
-        loads: [...otherLoads, newDeadLoad],
+        loads: [...otherLoads, newWallLoad],
       };
     });
 
     setFrames(updatedFrames);
-    alert(`Auto-assigned IS 875 Wall Load (${wallLoad.toFixed(2)} kN/m) + Self-Weight to ${assignedCount} beams.`);
+    alert(`Auto-assigned IS 875 Masonry Wall Load (${wallLoad.toFixed(2)} kN/m) in LC1 to ${assignedCount} beams.\n(Beam self-weight is automatically included via Dead Load multiplier.)`);
   };
 
-  // CAD Action: Perform international code member design checking (IS 800 / IS 456)
+  // CAD Action: Perform code member design checking (IS 800 / IS 456)
   const handleRunDesignChecks = () => {
     if (!results.isAnalyzed) {
       alert("Error: Structural Finite Element analysis must be run first.\n\nPlease click 'run analysis' in the top toolbar first before running member design checks.");
@@ -716,8 +539,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleClearAll = () => {
     setJoints([]);
     setFrames([]);
+    setSlabs([]);
     setSelectedJointId(null);
     setSelectedFrameId(null);
+    setSelectedSlabId(null);
     setIsDesigned(false);
     setResults({
       isAnalyzed: false,
@@ -732,6 +557,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleLoadDemo = (type: 'portal' | 'multiStory' | 'bridge') => {
     setSelectedJointId(null);
     setSelectedFrameId(null);
+    setSelectedSlabId(null);
+    setSlabs([]);
+    setIsDesigned(false);
 
     if (type === 'portal') {
       setJoints(INITIAL_JOINTS);
@@ -924,23 +752,27 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               loads: [],
             };
 
-            // Wind and Seismic lateral loads (applied at exterior nodes)
+            // Wind lateral loads (applied at exterior windward nodes)
             if (story > 0) {
-              const tribY = story === wizardStories ? ySpacings[0] / 2 : ySpacings[0];
-              const tribX = (bay === 0 || bay === wizardBays) ? xSpacings[0] / 2 : xSpacings[0];
-              const tribZ = (zBay === 0 || zBay === wizardZBays) ? zSpacings[0] / 2 : zSpacings[0];
+              const tribY = story === wizardStories
+                ? ySpacings[story - 1] / 2
+                : (ySpacings[story - 1] + ySpacings[story]) / 2;
+              const tribX = bay === 0
+                ? xSpacings[0] / 2
+                : bay === wizardBays
+                  ? xSpacings[wizardBays - 1] / 2
+                  : (xSpacings[bay - 1] + xSpacings[bay]) / 2;
+              const tribZ = zBay === 0
+                ? zSpacings[0] / 2
+                : zBay === wizardZBays
+                  ? zSpacings[wizardZBays - 1] / 2
+                  : (zSpacings[zBay - 1] + zSpacings[zBay]) / 2;
 
-              // Wind pressure ~ 1.2 kN/m2
-              if (bay === 0) {
-                // Wind in +X direction on the left face
-                const windFx = 1.2 * tribZ * tribY;
-                newJoint.loads.push({ fx: windFx, fy: 0, mz: 0, loadCaseId: 'LC3' });
-              }
-              if (zBay === 0) {
-                // Wind in +Z direction on the front face (For 3D if we supported fz. But we only do 2D planar loads mostly, let's keep it simple and just do fx for 3D analysis)
-                const windFz = 1.2 * tribX * tribY;
-                // Our structural solver supports fx, fy, mz. We will ignore Z forces for now as this is a 2D engine.
-                // We'll just leave it empty or map it to something else if needed.
+              // Wind pressure ~ 1.2 kN/m2 per IS 875 Part 3 (distributed to windward X & Z faces)
+              const windFx = bay === 0 ? 1.2 * tribZ * tribY : 0;
+              const windFz = zBay === 0 ? 1.2 * tribX * tribY : 0;
+              if (windFx > 0 || windFz > 0) {
+                newJoint.loads.push({ fx: windFx, fy: 0, fz: windFz, mz: 0, loadCaseId: 'LC3' });
               }
             }
 
@@ -968,31 +800,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               loads: [],
             });
 
-            // Calculate loads for beams
-
+            // Superimposed masonry wall DL on beams (beam SW is added automatically via LC1 selfWeightMultiplier = 1.0)
+            const wallHeight = story === wizardStories ? 1.0 : ySpacings[story - 1]; // Parapet on roof, full wall below
+            const wallLoadWizard = 0.23 * 19.0 * wallHeight;
 
             // Beams in X direction
             if (bay > 0) {
               const idNodePrev = `Node_S${story}_X${bay - 1}_Z${zBay}`;
-              
-              const section = INITIAL_SECTIONS.find(s => s.id === 'S2');
-              const material = INITIAL_MATERIALS.find(m => m.id === section?.materialId);
-              
-              const b = section?.width || 0.23;
-              const d = section?.depth || 0.30;
-              const gamma = material?.unitWeight ?? 25.0; // 25 kN/m3
-              
-              const wallLoadWizard = 0.23 * 19.0 * ySpacings[0];
-              const totalDL = (b * d * gamma) + wallLoadWizard;
+              const bNum = beamCount++;
 
               newFrames.push({
-                id: `Beam_X_B${beamCount++}`,
+                id: `Beam_X_B${bNum}`,
                 nodeI: idNodePrev,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
                 sectionId: 'S2',
                 loads: [
-                  { id: `L_BX${beamCount}_D`, type: 'UDL', direction: 'GlobalY', value: Number(totalDL.toFixed(2)), loadCaseId: 'LC1' }
+                  { id: `L_BX${bNum}_D`, type: 'UDL', direction: 'GlobalY', value: Number(wallLoadWizard.toFixed(2)), loadCaseId: 'LC1' }
                 ],
               });
             }
@@ -1000,25 +824,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             // Beams in Z direction
             if (zBay > 0) {
               const idNodePrevZ = `Node_S${story}_X${bay}_Z${zBay - 1}`;
-              
-              const section = INITIAL_SECTIONS.find(s => s.id === 'S2');
-              const material = INITIAL_MATERIALS.find(m => m.id === section?.materialId);
-              
-              const b = section?.width || 0.23;
-              const d = section?.depth || 0.30;
-              const gamma = material?.unitWeight ?? 25.0; // 25 kN/m3
-              
-              const wallLoadWizard = 0.23 * 19.0 * ySpacings[0];
-              const totalDL = (b * d * gamma) + wallLoadWizard;
+              const bNum = beamCount++;
 
               newFrames.push({
-                id: `Beam_Z_B${beamCount++}`,
+                id: `Beam_Z_B${bNum}`,
                 nodeI: idNodePrevZ,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
                 sectionId: 'S2',
                 loads: [
-                  { id: `L_BZ${beamCount}_D`, type: 'UDL', direction: 'GlobalY', value: Number(totalDL.toFixed(2)), loadCaseId: 'LC1' }
+                  { id: `L_BZ${bNum}_D`, type: 'UDL', direction: 'GlobalY', value: Number(wallLoadWizard.toFixed(2)), loadCaseId: 'LC1' }
                 ],
               });
               if (bay > 0 && zBay > 0) {
@@ -1030,9 +845,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     `Node_S${story}_X${bay}_Z${zBay}`,
                     `Node_S${story}_X${bay - 1}_Z${zBay}`
                   ],
-                  sectionId: 'S_SLAB1', // Assuming S4 is a slab section, we should add it if it doesn't exist
+                  sectionId: 'S_SLAB1',
                   loads: [
-                    { id: `L_Slab${story}${bay}${zBay}_D`, type: 'UDL', value: 3.125, loadCaseId: 'LC1' }, // Dead Load (125mm concrete)
+                    { id: `L_Slab${story}${bay}${zBay}_D`, type: 'UDL', value: 1.0, loadCaseId: 'LC1' }, // Floor finish DL (slab self-weight is automatic via LC1)
                     { id: `L_Slab${story}${bay}${zBay}_L`, type: 'UDL', value: 2.0, loadCaseId: 'LC2' } // Live Load
                   ]
                 });
@@ -1043,34 +858,68 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         }
       }
       
-      // Calculate Total Seismic Weight and Distribute
-      let totalSeismicWeight = 0;
+      // Calculate Total Seismic Weight (including beams, columns, slabs self-weight + DL + 25% LL per IS 1893)
+      const jointMap = new Map<string, Joint>(newJoints.map(j => [j.id, j]));
       const storyWeights = new Array(wizardStories + 1).fill(0);
       newFrames.forEach(f => {
+        const jI = jointMap.get(f.nodeI);
+        const jJ = jointMap.get(f.nodeJ);
+        if (!jI || !jJ) return;
+        const length = Math.hypot(jJ.x - jI.x, jJ.y - jI.y, jJ.z - jI.z);
+        const sec = sections.find(s => s.id === f.sectionId);
+        const mat = materials.find(m => m.id === sec?.materialId);
+        const area = sec ? getSectionProperties3D(sec).A : 0.069;
+        const swPerM = area * (mat?.unitWeight ?? 25.0);
         if (f.type === 'Beam') {
           const loadDL = f.loads.find(l => l.loadCaseId === 'LC1')?.value || 0;
           const loadLL = f.loads.find(l => l.loadCaseId === 'LC2')?.value || 0;
-          const effLoad = loadDL + 0.25 * loadLL; // Seismic weight includes 25% LL
-          const length = f.id.includes('Beam_X') ? xSpacings[0] : zSpacings[0];
-          const storyIndex = parseInt(f.nodeI.split('_')[1].replace('S', ''));
-          storyWeights[storyIndex] += effLoad * length;
-          totalSeismicWeight += effLoad * length;
+          const effLoad = swPerM + loadDL + 0.25 * loadLL;
+          const storyIndex = parseInt(f.nodeI.split('_')[1].replace('S', ''), 10);
+          if (storyIndex >= 1 && storyIndex <= wizardStories) {
+            storyWeights[storyIndex] += effLoad * length;
+          }
+        } else if (f.type === 'Column') {
+          const storyLow = parseInt(f.nodeI.split('_')[1].replace('S', ''), 10);
+          const storyHigh = parseInt(f.nodeJ.split('_')[1].replace('S', ''), 10);
+          const colW = swPerM * length;
+          if (storyLow >= 1 && storyLow <= wizardStories) storyWeights[storyLow] += 0.5 * colW;
+          if (storyHigh >= 1 && storyHigh <= wizardStories) storyWeights[storyHigh] += 0.5 * colW;
+        }
+      });
+      newSlabs.forEach(slab => {
+        const pts = slab.nodeIds.map(nid => jointMap.get(nid)).filter((j): j is Joint => Boolean(j));
+        if (pts.length < 3) return;
+        const xs = pts.map(p => p.x);
+        const zs = pts.map(p => p.z);
+        const slabArea = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+        const sec = sections.find(s => s.id === slab.sectionId);
+        const mat = materials.find(m => m.id === sec?.materialId);
+        const slabSw = (sec?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0);
+        const slabDL = slab.loads.filter(l => l.loadCaseId === 'LC1').reduce((s, l) => s + l.value, 0);
+        const slabLL = slab.loads.filter(l => l.loadCaseId === 'LC2').reduce((s, l) => s + l.value, 0);
+        const storyIndex = parseInt(slab.nodeIds[0].split('_')[1].replace('S', ''), 10);
+        if (storyIndex >= 1 && storyIndex <= wizardStories) {
+          storyWeights[storyIndex] += (slabSw + slabDL + 0.25 * slabLL) * slabArea;
         }
       });
 
+      const totalSeismicWeight = storyWeights.reduce((s, w) => s + w, 0);
       const baseShear = 0.08 * totalSeismicWeight; // Ah = 0.08
       let sumWh2 = 0;
       for (let i = 1; i <= wizardStories; i++) {
-        sumWh2 += storyWeights[i] * Math.pow(i * ySpacings[0], 2);
+        sumWh2 += storyWeights[i] * Math.pow(yCoords[i], 2);
       }
 
-      for (let i = 1; i <= wizardStories; i++) {
-        const Qi = baseShear * (storyWeights[i] * Math.pow(i * ySpacings[0], 2)) / sumWh2;
-        // Apply Qi to a corner node of this story
-        const cornerNodeId = `Node_S${i}_X0_Z0`;
-        const node = newJoints.find(j => j.id === cornerNodeId);
-        if (node) {
-          node.loads.push({ fx: Qi, fy: 0, mz: 0, loadCaseId: 'LC4' }); // Use LC4 for Seismic
+      if (sumWh2 > 0) {
+        for (let i = 1; i <= wizardStories; i++) {
+          const Qi = baseShear * (storyWeights[i] * Math.pow(yCoords[i], 2)) / sumWh2;
+          const storyNodes = newJoints.filter(j => Math.abs(j.y - yCoords[i]) < 1e-4);
+          if (storyNodes.length > 0 && Qi > 0) {
+            const perNodeQi = Qi / storyNodes.length;
+            storyNodes.forEach(node => {
+              node.loads.push({ fx: perNodeQi, fy: 0, mz: 0, loadCaseId: 'LC4' }); // Use LC4 for Seismic
+            });
+          }
         }
       }
 
@@ -1122,22 +971,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             // Beams in X
             if (bay > 0) {
               const idNodePrev = `Node_S${story}_X${bay - 1}_Z${zBay}`;
+              const bNum = beamCount++;
               newFrames.push({
-                id: `Beam_X_B${beamCount++}`,
+                id: `Beam_X_B${bNum}`,
                 nodeI: idNodePrev,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
                 sectionId: 'S1', // Steel Section
                 loads: [
                   {
-                    id: `L_BX${beamCount}_D`,
+                    id: `L_BX${bNum}_D`,
                     type: 'UDL',
                     direction: 'GlobalY',
                     value: Number((wizardBeamLoad * 0.5).toFixed(1)),
                     loadCaseId: 'LC1',
                   },
                   {
-                    id: `L_BX${beamCount}_L`,
+                    id: `L_BX${bNum}_L`,
                     type: 'UDL',
                     direction: 'GlobalY',
                     value: Number((wizardBeamLoad * 0.5).toFixed(1)),
@@ -1146,12 +996,12 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 ],
               });
 
-              // X-Bracing in first and last X bays for outer faces
+              // X-Bracing in first and last X bays for outer faces (diagonal across bay)
               if ((bay === 1 || bay === wizardBays) && (zBay === 0 || zBay === wizardZBays)) {
                 newFrames.push({
                   id: `Brace_X_D${braceCount++}`,
-                  nodeI: idNodeBelow,
-                  nodeJ: idNodeCurrent, 
+                  nodeI: `Node_S${story - 1}_X${bay - 1}_Z${zBay}`,
+                  nodeJ: idNodeCurrent,
                   type: 'Brace',
                   sectionId: 'S1',
                   loads: [],
@@ -1162,22 +1012,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             // Beams in Z
             if (zBay > 0) {
               const idNodePrevZ = `Node_S${story}_X${bay}_Z${zBay - 1}`;
+              const bNum = beamCount++;
               newFrames.push({
-                id: `Beam_Z_B${beamCount++}`,
+                id: `Beam_Z_B${bNum}`,
                 nodeI: idNodePrevZ,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
                 sectionId: 'S1',
                 loads: [
                   {
-                    id: `L_BZ${beamCount}_D`,
+                    id: `L_BZ${bNum}_D`,
                     type: 'UDL',
                     direction: 'GlobalY',
                     value: Number((wizardBeamLoad * 0.5).toFixed(1)),
                     loadCaseId: 'LC1',
                   },
                   {
-                    id: `L_BZ${beamCount}_L`,
+                    id: `L_BZ${bNum}_L`,
                     type: 'UDL',
                     direction: 'GlobalY',
                     value: Number((wizardBeamLoad * 0.5).toFixed(1)),
@@ -1186,11 +1037,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 ],
               });
 
-              // Z-Bracing in first and last Z bays for outer faces
+              // Z-Bracing in first and last Z bays for outer faces (diagonal across bay)
               if ((zBay === 1 || zBay === wizardZBays) && (bay === 0 || bay === wizardBays)) {
                 newFrames.push({
                   id: `Brace_Z_D${braceCount++}`,
-                  nodeI: idNodePrevZ,
+                  nodeI: `Node_S${story - 1}_X${bay}_Z${zBay - 1}`,
                   nodeJ: idNodeCurrent,
                   type: 'Brace',
                   sectionId: 'S1',
@@ -1208,7 +1059,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   ],
                   sectionId: 'S_SLAB1', 
                   loads: [
-                    { id: `L_Slab${story}${bay}${zBay}_D`, type: 'UDL', value: 3.125, loadCaseId: 'LC1' },
+                    { id: `L_Slab${story}${bay}${zBay}_D`, type: 'UDL', value: 1.0, loadCaseId: 'LC1' }, // Floor finish DL (slab self-weight is automatic via LC1)
                     { id: `L_Slab${story}${bay}${zBay}_L`, type: 'UDL', value: 2.0, loadCaseId: 'LC2' }
                   ]
                 });
@@ -1356,7 +1207,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       nodeIds,
       sectionId: 'S_SLAB1', // default slab section
       loads: [
-        { id: `L_${id}_D`, type: 'UDL', value: 3.125, loadCaseId: 'LC1' },
+        { id: `L_${id}_D`, type: 'UDL', value: 1.0, loadCaseId: 'LC1' }, // Floor finish DL (slab self-weight is automatic via LC1)
         { id: `L_${id}_L`, type: 'UDL', value: 2.0, loadCaseId: 'LC2' }
       ]
     };
@@ -1528,7 +1379,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleAssignFrameLoad = (
     frameId: string,
     type: 'UDL' | 'Point',
-    dir: 'GlobalY' | 'LocalY' | 'GlobalX',
+    dir: 'GlobalY' | 'LocalY' | 'GlobalX' | 'GlobalZ' | 'LocalZ',
     value: number,
     offset: number,
     loadCaseId: string
@@ -1593,7 +1444,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       return;
     }
 
-    // Get unique heights y > 0
     const heights = Array.from(new Set<number>(joints.map(j => Math.round(j.y * 100) / 100)))
       .filter(y => y > 0)
       .sort((a, b) => a - b);
@@ -1603,45 +1453,64 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       return;
     }
 
-    // Calculate wind forces for target joints functional mapping
-    const targetJointIdsAtHeights: Record<string, number> = {}; // jointId -> Fw force
+    const zValues = joints.map(j => j.z || 0);
+    const zSpan = Math.max(...zValues) - Math.min(...zValues);
+    const is3DModel = zSpan > 0.1;
+
+    // IS 875 Part 3:2015 Table 2 Terrain Category 2 piecewise linear k2 lookup
+    const getIS875K2 = (h: number): number => {
+      if (h <= 10) return 1.00;
+      if (h <= 15) return 1.00 + (1.05 - 1.00) * (h - 10) / 5;
+      if (h <= 20) return 1.05 + (1.07 - 1.05) * (h - 15) / 5;
+      if (h <= 30) return 1.07 + (1.12 - 1.07) * (h - 20) / 10;
+      if (h <= 50) return 1.12 + (1.17 - 1.12) * (h - 30) / 20;
+      return 1.20;
+    };
+
+    const targetJointLoads: Record<string, number> = {};
     heights.forEach((y, index) => {
       const jointsAtHeight = joints.filter(j => Math.abs(j.y - y) < 0.05);
       if (jointsAtHeight.length === 0) return;
 
-      const leftMost = jointsAtHeight.reduce((prev, curr) => (curr.x < prev.x ? curr : prev), jointsAtHeight[0]);
+      const minX = Math.min(...jointsAtHeight.map(j => j.x));
+      const windwardJoints = jointsAtHeight
+        .filter(j => Math.abs(j.x - minX) < 0.05)
+        .sort((a, b) => (a.z || 0) - (b.z || 0));
 
-      // Tributary height calculation
       const hBelow = index === 0 ? y : (y - heights[index - 1]);
       const hAbove = index === heights.length - 1 ? 0 : (heights[index + 1] - y);
       const hTrib = hBelow / 2 + hAbove / 2;
 
-      // Tributary area (assumes typical 5m perpendicular spacing)
-      const A_e = hTrib * 5.0;
-
-      // Vz = Vb * k1 * k2 * k3 * k4
-      // Dynamic k2 based on IS 875 Table 2 Terrain Category 2
-      let k2 = windK2;
-      if (y <= 10) k2 = 1.0;
-      else if (y <= 15) k2 = 1.05;
-      else if (y <= 20) k2 = 1.07;
-      else if (y <= 30) k2 = 1.12;
-      else k2 = 1.15;
-
+      const k2 = windAutoK2 ? getIS875K2(y) : windK2;
       const Vz = windVb * windK1 * k2 * windK3 * windK4;
-      const pz = 0.6 * Vz * Vz * 1e-3; // pressure in kN/m2
-      const Fw = windCf * A_e * pz; // wind force in kN
+      const pz = 0.6 * Vz * Vz * 1e-3; // design wind pressure in kN/m2
 
-      targetJointIdsAtHeights[leftMost.id] = parseFloat(Fw.toFixed(2));
+      if (!is3DModel || windwardJoints.length === 1) {
+        const tribWidth = is3DModel ? Math.max(zSpan, 1.0) : 5.0; // Default 5m bay spacing in 2D frame
+        const Fw = windCf * (hTrib * tribWidth) * pz;
+        const perJoint = Fw / windwardJoints.length;
+        windwardJoints.forEach(j => {
+          targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + perJoint).toFixed(2));
+        });
+      } else {
+        // Distribute across actual Z tributary widths of each windward column line
+        windwardJoints.forEach((j, idx) => {
+          const zPrev = idx > 0 ? ((windwardJoints[idx - 1].z || 0)) : (j.z || 0);
+          const zNext = idx < windwardJoints.length - 1 ? ((windwardJoints[idx + 1].z || 0)) : (j.z || 0);
+          const tribZ = ((j.z || 0) - zPrev) / 2 + (zNext - (j.z || 0)) / 2;
+          const Fw = windCf * (hTrib * Math.max(tribZ, 0.5)) * pz;
+          targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + Fw).toFixed(2));
+        });
+      }
     });
 
     const updatedJoints = joints.map(joint => {
-      // Clear existing wind loads and add new one if it is a target
       const filteredLoads = joint.loads.filter(l => l.loadCaseId !== 'LC3');
-      if (targetJointIdsAtHeights[joint.id] !== undefined) {
+      if (targetJointLoads[joint.id] !== undefined) {
         filteredLoads.push({
-          fx: targetJointIdsAtHeights[joint.id],
+          fx: targetJointLoads[joint.id],
           fy: 0,
+          fz: 0,
           mz: 0,
           loadCaseId: 'LC3',
         });
@@ -1650,8 +1519,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     });
 
     setJoints(updatedJoints);
-    setActiveLoadCaseId('LC3'); // Automatically switch active load case to Wind Load to show on canvas!
-    alert(`Successfully generated Indian Standard wind loads (IS 875:3) based on Basic Wind Speed Vb = ${windVb} m/s.`);
+    setActiveLoadCaseId('LC3');
+    alert(`Generated IS 875 Part 3 wind loads (Vb = ${windVb} m/s, ${windAutoK2 ? 'Auto k2 by height' : `Fixed k2 = ${windK2}`}) distributed to windward joints.`);
   };
 
   // Auto-Generate Seismic Loads (IS 1893:2016)
@@ -1661,58 +1530,73 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       return;
     }
 
-    // 1. Calculate joint tributary weights
     const jointWeights: Record<string, number> = {};
     joints.forEach(j => {
-      jointWeights[j.id] = 1.0; // standard joint minimum node load
+      jointWeights[j.id] = 0;
     });
 
-    // Add frame member self-weights (attributed half to Node I and half to Node J)
+    const jointMap = new Map<string, Joint>(joints.map(j => [j.id, j]));
+
+    // 1. Frame self-weight + frame gravity loads (DL + 0.25 LL)
     frames.forEach(f => {
-      const nodeI = joints.find(j => j.id === f.nodeI);
-      const nodeJ = joints.find(j => j.id === f.nodeJ);
+      const nodeI = jointMap.get(f.nodeI);
+      const nodeJ = jointMap.get(f.nodeJ);
       if (!nodeI || !nodeJ) return;
 
       const dx = nodeJ.x - nodeI.x;
       const dy = nodeJ.y - nodeI.y;
-      const L = Math.sqrt(dx * dx + dy * dy);
+      const dz = (nodeJ.z || 0) - (nodeI.z || 0);
+      const L = Math.hypot(dx, dy, dz);
 
       const sect = sections.find(s => s.id === f.sectionId);
-      if (!sect) return;
-      const mat = materials.find(m => m.id === sect.materialId);
-      if (!mat) return;
+      const mat = sect ? materials.find(m => m.id === sect.materialId) : undefined;
+      const unitWeight = mat?.unitWeight ?? 25.0;
+      const A = sect ? getSectionProperties3D(sect).A : 0.05;
 
-      const unitWeight = mat.unitWeight ?? 25.0;
+      let memberGravityW = A * L * unitWeight;
+      f.loads.forEach(l => {
+        if (l.direction === 'GlobalX' || l.direction === 'GlobalZ') return;
+        const mag = l.type === 'UDL' ? Math.abs(l.value) * L : Math.abs(l.value);
+        if (l.loadCaseId === 'LC1') memberGravityW += mag;
+        else if (l.loadCaseId === 'LC2') memberGravityW += 0.25 * mag;
+      });
 
-      // Calculate cross-sectional area
-      let A = sect.width * sect.depth;
-      if (sect.shape === 'Circular') {
-        A = (Math.PI * sect.depth * sect.depth) / 4;
-      } else if (sect.shape === 'I-Shape') {
-        const tw = sect.webThickness || 0.008;
-        const tf = sect.flangeThickness || 0.012;
-        const bf = sect.width;
-        A = 2 * bf * tf + tw * (sect.depth - 2 * tf);
-      }
-
-      // Self-weight in kN
-      const weight = A * L * unitWeight;
-      jointWeights[f.nodeI] = (jointWeights[f.nodeI] || 0) + weight / 2;
-      jointWeights[f.nodeJ] = (jointWeights[f.nodeJ] || 0) + weight / 2;
-
-      // Estimated tributary slab dead load & live load for beams
-      if (f.type === 'Beam') {
-        const slabDL = 18.75 * L; // kN
-        jointWeights[f.nodeI] = (jointWeights[f.nodeI] || 0) + slabDL / 2;
-        jointWeights[f.nodeJ] = (jointWeights[f.nodeJ] || 0) + slabDL / 2;
-
-        const slabLLSeismic = 3.75 * L; // kN
-        jointWeights[f.nodeI] = (jointWeights[f.nodeI] || 0) + slabLLSeismic / 2;
-        jointWeights[f.nodeJ] = (jointWeights[f.nodeJ] || 0) + slabLLSeismic / 2;
-      }
+      jointWeights[f.nodeI] = (jointWeights[f.nodeI] || 0) + memberGravityW / 2;
+      jointWeights[f.nodeJ] = (jointWeights[f.nodeJ] || 0) + memberGravityW / 2;
     });
 
-    // Get unique floor heights y > 0
+    // 2. Nodal gravity loads (DL + 0.25 LL)
+    joints.forEach(j => {
+      j.loads.forEach(l => {
+        if (l.fy < 0) {
+          if (l.loadCaseId === 'LC1') jointWeights[j.id] += Math.abs(l.fy);
+          else if (l.loadCaseId === 'LC2') jointWeights[j.id] += 0.25 * Math.abs(l.fy);
+        }
+      });
+    });
+
+    // 3. Slab self-weight + DL + IS 1893 Table 10 live load factor (0.25 if LL <= 3, 0.50 if LL > 3)
+    slabs.forEach(slab => {
+      const pts = slab.nodeIds.map(id => jointMap.get(id)).filter((j): j is Joint => Boolean(j));
+      if (pts.length < 3) return;
+      const xs = pts.map(p => p.x);
+      const zs = pts.map(p => p.z || 0);
+      const area = Math.max(0, (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs)));
+      if (area <= 0) return;
+
+      const sect = sections.find(s => s.id === slab.sectionId);
+      const mat = sect ? materials.find(m => m.id === sect.materialId) : undefined;
+      const slabSw = (sect?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0);
+      const slabDL = slab.loads.filter(l => l.loadCaseId === 'LC1').reduce((s, l) => s + Math.max(0, l.value), 0);
+      const slabLL = slab.loads.filter(l => l.loadCaseId === 'LC2').reduce((s, l) => s + Math.max(0, l.value), 0);
+      const llFactor = slabLL > 3.0 ? 0.50 : 0.25;
+      const slabW = (slabSw + slabDL + llFactor * slabLL) * area;
+      const share = slabW / pts.length;
+      pts.forEach(p => {
+        jointWeights[p.id] = (jointWeights[p.id] || 0) + share;
+      });
+    });
+
     const heights = Array.from(new Set<number>(joints.map(j => Math.round(j.y * 100) / 100)))
       .filter(y => y > 0)
       .sort((a, b) => a - b);
@@ -1722,7 +1606,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       return;
     }
 
-    // Calculate story weights W_i
     const storyWeights: Record<number, number> = {};
     heights.forEach(y => {
       storyWeights[y] = 0;
@@ -1736,16 +1619,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       }
     });
 
-    // Total seismic weight W
     const totalW = Object.values(storyWeights).reduce((sum, val) => sum + val, 0);
+    if (totalW <= 0) {
+      alert('Total seismic weight above base is zero. Assign section properties and loads first.');
+      return;
+    }
 
-    // Calculate structural period T = 0.09h / sqrt(d)
+    // Fundamental period T = 0.09h / sqrt(d) (IS 1893:2016 Cl. 7.6.2)
     const hMax = heights[heights.length - 1];
     const xCoords = joints.map(j => j.x);
-    const dWidth = Math.max(...xCoords) - Math.min(...xCoords) || 5.0;
+    const dWidth = Math.max(1.0, Math.max(...xCoords) - Math.min(...xCoords));
     const T = 0.09 * (hMax / Math.sqrt(dWidth));
 
-    // Sa/g spectral acceleration coefficient based on soil type
     let Sa_g = 2.5;
     if (seismicSoil === 'I') {
       if (T < 0.1) Sa_g = 1.0 + 15 * T;
@@ -1762,41 +1647,39 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     }
     if (Sa_g < 0.35) Sa_g = 0.35;
 
-    // Zone factor Z
     let Z = 0.16;
     if (seismicZone === 'II') Z = 0.10;
     else if (seismicZone === 'III') Z = 0.16;
     else if (seismicZone === 'IV') Z = 0.24;
     else if (seismicZone === 'V') Z = 0.36;
 
-    // Ah = (Z/2) * (I/R) * (Sa/g)
     const Ah = (Z / 2) * (seismicI / seismicR) * Sa_g;
     const V_b = Ah * totalW;
 
-    // Distribute Base Shear to stories using lateral vertical force formula
     const sumW_h2 = heights.reduce((sum, h) => sum + storyWeights[h] * h * h, 0);
 
-    const targetJointIdsSeismic: Record<string, number> = {}; // jointId -> Qi force
+    // Distribute story lateral force Qi across all joints on that floor diaphragm
+    const targetJointIdsSeismic: Record<string, number> = {};
     heights.forEach(y => {
       const jointsAtHeight = joints.filter(j => Math.abs(j.y - y) < 0.05);
       if (jointsAtHeight.length === 0) return;
 
-      // Find left-most joint to apply the lateral point force
-      const leftMost = jointsAtHeight.reduce((prev, curr) => (curr.x < prev.x ? curr : prev), jointsAtHeight[0]);
-
       const storyW = storyWeights[y] || 0;
       const Qi = sumW_h2 > 0 ? V_b * (storyW * y * y) / sumW_h2 : 0;
+      const perJointQi = Qi / jointsAtHeight.length;
 
-      targetJointIdsSeismic[leftMost.id] = parseFloat(Qi.toFixed(2));
+      jointsAtHeight.forEach(j => {
+        targetJointIdsSeismic[j.id] = parseFloat(perJointQi.toFixed(2));
+      });
     });
 
     const updatedJoints = joints.map(joint => {
-      // Clear existing seismic loads and add new one if it is a target
       const filteredLoads = joint.loads.filter(l => l.loadCaseId !== 'LC4');
       if (targetJointIdsSeismic[joint.id] !== undefined) {
         filteredLoads.push({
           fx: targetJointIdsSeismic[joint.id],
           fy: 0,
+          fz: 0,
           mz: 0,
           loadCaseId: 'LC4',
         });
@@ -1805,8 +1688,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     });
 
     setJoints(updatedJoints);
-    setActiveLoadCaseId('LC4'); // Automatically switch active load case to Seismic Load to show on canvas!
-    alert(`Successfully generated Indian Standard base shear (IS 1893) lateral loads:\nTotal Seismic Weight W = ${totalW.toFixed(1)} kN\nBase Shear Vb = ${V_b.toFixed(2)} kN\nPeriod T = ${T.toFixed(3)}s, Sa/g = ${Sa_g.toFixed(2)}, Ah = ${Ah.toFixed(4)}.`);
+    setActiveLoadCaseId('LC4');
+    alert(`Generated IS 1893 base shear lateral loads:\nTotal Seismic Weight W = ${totalW.toFixed(1)} kN\nBase Shear Vb = ${V_b.toFixed(2)} kN\nPeriod T = ${T.toFixed(3)}s, Sa/g = ${Sa_g.toFixed(2)}, Ah = ${Ah.toFixed(4)}.`);
   };
 
   // Replicate selected element (CAD array tool)
@@ -1818,6 +1701,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     
     const dx = parseFloat(repDx) || 0;
     const dy = parseFloat(repDy) || 0;
+    const dz = parseFloat(repDz) || 0;
     const num = parseInt(repNum as any) || 1;
 
     if (num < 1) return;
@@ -1841,6 +1725,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       for (let i = 1; i <= num; i++) {
         currentX += dx;
         currentY += dy;
+        currentZ += dz;
         
         let testNum = maxNum + 1;
         let idCandidate = `J${testNum}`;
@@ -1872,8 +1757,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
       let currentNodeIX = nodeI.x;
       let currentNodeIY = nodeI.y;
+      let currentNodeIZ = nodeI.z || 0;
       let currentNodeJX = nodeJ.x;
       let currentNodeJY = nodeJ.y;
+      let currentNodeJZ = nodeJ.z || 0;
 
       let jointMaxNum = 0;
       joints.forEach(j => {
@@ -1898,12 +1785,22 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       for (let i = 1; i <= num; i++) {
         currentNodeIX += dx;
         currentNodeIY += dy;
+        currentNodeIZ += dz;
         currentNodeJX += dx;
         currentNodeJY += dy;
+        currentNodeJZ += dz;
 
-        // Check if joints already exist at target coordinates
-        let targetNodeI = nextJoints.find(j => Math.abs(j.x - currentNodeIX) < 0.05 && Math.abs(j.y - currentNodeIY) < 0.05);
-        let targetNodeJ = nextJoints.find(j => Math.abs(j.x - currentNodeJX) < 0.05 && Math.abs(j.y - currentNodeJY) < 0.05);
+        // Check if joints already exist at target 3D coordinates
+        const targetNodeI = nextJoints.find(j =>
+          Math.abs(j.x - currentNodeIX) < 0.05 &&
+          Math.abs(j.y - currentNodeIY) < 0.05 &&
+          Math.abs((j.z || 0) - currentNodeIZ) < 0.05
+        );
+        const targetNodeJ = nextJoints.find(j =>
+          Math.abs(j.x - currentNodeJX) < 0.05 &&
+          Math.abs(j.y - currentNodeJY) < 0.05 &&
+          Math.abs((j.z || 0) - currentNodeJZ) < 0.05
+        );
 
         let nodeIId = '';
         let nodeJId = '';
@@ -1919,7 +1816,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           }
           jointMaxNum = testNum;
 
-          const newJ = { id: nodeIId, x: currentNodeIX, y: currentNodeIY, support: 'Free' as SupportType, loads: [] };
+          const newJ: Joint = { id: nodeIId, x: currentNodeIX, y: currentNodeIY, z: currentNodeIZ, support: 'Free', loads: [] };
           nextJoints.push(newJ);
         }
 
@@ -1934,7 +1831,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           }
           jointMaxNum = testNum;
 
-          const newJ = { id: nodeJId, x: currentNodeJX, y: currentNodeJY, support: 'Free' as SupportType, loads: [] };
+          const newJ: Joint = { id: nodeJId, x: currentNodeJX, y: currentNodeJY, z: currentNodeJZ, support: 'Free', loads: [] };
           nextJoints.push(newJ);
         }
 
@@ -2808,81 +2705,20 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
         {/* 4. MODAL OVERLAY: GRAPHICAL DESIGN REPORT */}
         {showDesignReport && (() => {
-          // --- DETAILED CALCULATIONS ENGINE FOR THE REPORT ---
-          const beams = frames.filter(f => f.type === 'Beam');
-          const columns = frames.filter(f => f.type === 'Column' || f.id.toLowerCase().includes('c'));
-
-          // Typical slab panel estimation based on horizontal beam members
-          const numSlabPanels = Math.max(1, beams.length);
-          const totalSlabArea = numSlabPanels * slabLx * slabLy;
-          const slabThicknessM = slabThickness / 1000;
-          const slabConcreteVol = totalSlabArea * slabThicknessM;
-
-          // Slab Design calculations (matching IS 456 Annex D & Limit State Design)
-          const selfWeight = slabThicknessM * 25.0; // concrete density = 25 kN/m³
-          const totalWorkingLoad = selfWeight + slabLiveLoad + slabFF;
-          const totalFactoredLoad = 1.5 * totalWorkingLoad;
-          const r = slabLy / slabLx;
-          const isTwoWay = r < 2.0;
-          const d_slab = slabThickness - 20; // 20mm cover & half bar dia approx
-          
-          let Mux = 0;
-          let alpha_x = 0;
-          if (!isTwoWay) {
-            Mux = (totalFactoredLoad * slabLx * slabLx) / 8;
-          } else {
-            const r4 = Math.pow(r, 4);
-            alpha_x = r4 / (8 * (1 + r4));
-            Mux = alpha_x * totalFactoredLoad * slabLx * slabLx;
-          }
-
-          const fck = 25; // M25 concrete
-          const fy = 500; // Fe 500 rebar
-          const b = 1000; // 1-meter strip
-          const term = 1 - (4.6 * Mux * 1e6) / (fck * b * d_slab * d_slab);
-          
-          let astRequired = 0;
-          let slabDesignFail = false;
-          if (term < 0) {
-            slabDesignFail = true;
-            astRequired = 0.0012 * b * slabThickness; // fallback to minimum
-          } else {
-            astRequired = (0.5 * fck * b * d_slab / fy) * (1 - Math.sqrt(term));
-          }
-          const astMin = 0.0012 * b * slabThickness; // 0.12% gross area per IS 456
-          const astMain = Math.max(astRequired, astMin);
-          
-          const singleBarAreaMain = (Math.PI * slabRebarDia * slabRebarDia) / 4;
-          const spacingMain = (singleBarAreaMain * 1000) / astMain;
-          const roundedSpacingMain = Math.min(300, Math.floor(spacingMain / 25) * 25); // round down to multiple of 25mm, max 300mm
-
-          // Slab distribution rebar (8mm @ 250mm standard or 0.12% gross area)
-          const astDist = astMin;
-          const singleBarAreaDist = (Math.PI * 8 * 8) / 4;
-          const spacingDist = (singleBarAreaDist * 1000) / astDist;
-          const roundedSpacingDist = Math.min(300, Math.floor(spacingDist / 25) * 25);
-
-          // Slab steel weight calculation per panel
-          const numMainBarsPerPanel = Math.ceil((slabLy * 1000) / roundedSpacingMain) + 1;
-          const lenMainBar = slabLx + 0.3; // span + hooks
-          const totalMainLenPerPanel = numMainBarsPerPanel * lenMainBar;
-          const wtMainPerPanel = totalMainLenPerPanel * (slabRebarDia * slabRebarDia / 162.2);
-
-          const numDistBarsPerPanel = Math.ceil((slabLx * 1000) / roundedSpacingDist) + 1;
-          const lenDistBar = slabLy + 0.3;
-          const totalDistLenPerPanel = numDistBarsPerPanel * lenDistBar;
-          const wtDistPerPanel = totalDistLenPerPanel * (8 * 8 / 162.2);
-
-          const totalSlabSteelWeight = (wtMainPerPanel + wtDistPerPanel) * numSlabPanels;
-
-          // Foundation calculations for each support based on selected type and overrides
-          const supportJoints = joints.filter(j => j.support && j.support !== 'Free');
-          const numFootings = Math.max(1, supportJoints.length);
-          
-          const fdnReport = calculateFoundationDesign(
+          const takeoff = generateProjectTakeoff({
             joints,
             frames,
+            slabs,
+            materials,
+            sections,
             results,
+            rcDesignSpecs,
+            slabLx,
+            slabLy,
+            slabLiveLoad,
+            slabFF,
+            slabThickness,
+            slabRebarDia,
             footingP,
             footingSbc,
             footingConcreteGrade,
@@ -2892,554 +2728,120 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             isolatedWidthManual,
             stripWidthManual,
             raftLengthManual,
-            raftWidthManual
-          );
-
-          let totalFootingConcreteVol = 0;
-          let totalFootingSteelWeight = 0;
-          let footingSideRounded = 1.5;
-          let footingSpacing = 150;
-          let A_footing_req = 1.0;
-
-          if (fdnReport.selectedType === 'Isolated') {
-            totalFootingConcreteVol = fdnReport.isolated.totalConcreteVol;
-            totalFootingSteelWeight = fdnReport.isolated.totalSteelWeight;
-            footingSideRounded = fdnReport.isolated.criticalDesign.sideRounded;
-            footingSpacing = fdnReport.isolated.criticalDesign.spacingRounded;
-            A_footing_req = fdnReport.isolated.criticalDesign.A_req;
-          } else if (fdnReport.selectedType === 'Strip') {
-            totalFootingConcreteVol = fdnReport.strip.totalConcreteVol;
-            totalFootingSteelWeight = fdnReport.strip.totalSteelWeight;
-            const cd = fdnReport.strip.designs[0] || { widthProvided: 1.2, spacingTransverse: 150, widthRequired: 1.0, length: 4.0 };
-            footingSideRounded = cd.widthProvided;
-            footingSpacing = cd.spacingTransverse;
-            A_footing_req = cd.widthRequired * (cd.length || 4.0);
-          } else if (fdnReport.selectedType === 'Raft') {
-            totalFootingConcreteVol = fdnReport.raft.concreteVol;
-            totalFootingSteelWeight = fdnReport.raft.steelWeight;
-            footingSideRounded = Math.max(fdnReport.raft.length, fdnReport.raft.width);
-            footingSpacing = fdnReport.raft.spacingDir1;
-            A_footing_req = fdnReport.raft.area;
-          } else {
-            // Pile: estimate moderate concrete & steel for caps and piles
-            totalFootingConcreteVol = numFootings * 1.5;
-            totalFootingSteelWeight = numFootings * 75;
-            footingSideRounded = 1.2;
-            footingSpacing = 200;
-            A_footing_req = 1.0;
-          }
-
-          const footingArea = footingSideRounded * footingSideRounded;
-          const numBarsFootingDir = Math.ceil((footingSideRounded * 1000) / footingSpacing) + 1;
-          const lenFootingBar = footingSideRounded - 0.1 + 0.3;
-
-          // Beams and Columns volume & steel takeoff
-          let concreteBeamColVol = 0;
-          let beamSteelWeight = 0;
-          let colSteelWeight = 0;
-          let totalStructuralSteelWeight = 0;
-
-          interface MemberRecord {
-            id: string;
-            type: 'Beam' | 'Column';
-            sectionName: string;
-            sizeLabel: string;
-            length: number;
-            concreteVol: number;
-            rebarWeight: number;
-            steelWeight: number;
-            isConcrete: boolean;
-          }
-
-          const memberDetails: MemberRecord[] = [];
-
-          for (const frame of frames) {
-            const nodeI = joints.find(j => j.id === frame.nodeI);
-            const nodeJ = joints.find(j => j.id === frame.nodeJ);
-            if (!nodeI || !nodeJ) continue;
-
-            const dx = nodeJ.x - nodeI.x;
-            const dy = nodeJ.y - nodeI.y;
-            const dz = (nodeJ.z || 0) - (nodeI.z || 0);
-            const L = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-            const sect = sections.find(s => s.id === frame.sectionId);
-            if (!sect) continue;
-
-            const mat = materials.find(m => m.id === sect.materialId);
-            if (!mat) continue;
-
-            let area = 0;
-            let sizeLabel = '';
-            if (sect.shape === 'Rectangular') {
-              area = (sect.width || 0.23) * (sect.depth || 0.45);
-              sizeLabel = `${Math.round((sect.width || 0.23) * 1000)}x${Math.round((sect.depth || 0.45) * 1000)} mm`;
-            } else if (sect.shape === 'Circular') {
-              const d_circle = sect.depth || 0.3;
-              area = (Math.PI * d_circle * d_circle) / 4;
-              sizeLabel = `Ø${Math.round(d_circle * 1000)} mm`;
-            } else if (sect.shape === 'I-Shape') {
-              const b = sect.width || 0.14;
-              const h = sect.depth || 0.3;
-              const tw = sect.webThickness || 0.0075;
-              const tf = sect.flangeThickness || 0.0124;
-              area = 2 * b * tf + (h - 2 * tf) * tw;
-              sizeLabel = `I-Beam ${Math.round(h * 1000)}x${Math.round(b * 1000)} mm`;
-            }
-
-            const vol = area * L;
-            const isConcrete = mat.type === 'Concrete';
-            let memberRebar = 0;
-            let memberSteel = 0;
-
-            if (isConcrete) {
-              concreteBeamColVol += vol;
-              const isColumn = sect.name.toLowerCase().includes('column') || frame.id.toLowerCase().includes('c') || frame.type === 'Column';
-              const ratio = isColumn ? 0.018 : 0.012; // Columns: 1.8% steel, Beams: 1.2% steel approximation
-              memberRebar = vol * ratio * 7850;
-              if (isColumn) {
-                colSteelWeight += memberRebar;
-              } else {
-                beamSteelWeight += memberRebar;
-              }
-            } else {
-              memberSteel = vol * 7850;
-              totalStructuralSteelWeight += memberSteel;
-            }
-
-            memberDetails.push({
-              id: frame.id,
-              type: frame.type,
-              sectionName: sect.name,
-              sizeLabel,
-              length: L,
-              concreteVol: isConcrete ? vol : 0,
-              rebarWeight: memberRebar,
-              steelWeight: memberSteel,
-              isConcrete
-            });
-          }
-
-          // Complete Bar Bending Schedule (BBS) records complying with IS-2502:1963
-          interface BBSRecord {
-            member: string;
-            shapeCode: string;
-            shapeName: string;
-            dia: number;
-            spacingOrCount: string;
-            cutLength: number;
-            membersCount: number;
-            barsPerMember: number;
-            totalLength: number;
-            unitWeight: number;
-            totalWeight: number;
-            is2502ShapeCode: number;
-            bendingFormula: string;
-            shapeSketch: string;
-          }
-
-          const bbsRows: BBSRecord[] = [];
-
-          // 1. Slab main reinforcement (IS-2502 Shape Code 37: 180° hooked bar)
-          bbsRows.push({
-            member: `Typical Slab Panels (Main Steel)`,
-            shapeCode: "Shape Code 37",
-            shapeName: "Main Tension Flexural",
-            dia: slabRebarDia,
-            spacingOrCount: `${roundedSpacingMain} mm C/C`,
-            cutLength: lenMainBar,
-            membersCount: numSlabPanels,
-            barsPerMember: numMainBarsPerPanel,
-            totalLength: lenMainBar * numMainBarsPerPanel * numSlabPanels,
-            unitWeight: (slabRebarDia * slabRebarDia) / 162.2,
-            totalWeight: wtMainPerPanel * numSlabPanels,
-            is2502ShapeCode: 37,
-            bendingFormula: "L = Span - 2*Cover + 18*d",
-            shapeSketch: "⊃──────────⊂"
+            raftWidthManual,
+            concreteRate,
+            rebarRate,
+            structuralSteelRate,
           });
 
-          // 2. Slab distribution reinforcement (IS-2502 Shape Code 20: Straight bar)
-          bbsRows.push({
-            member: `Typical Slab Panels (Distribution Steel)`,
-            shapeCode: "Shape Code 20",
-            shapeName: "Distribution / Temp",
-            dia: 8,
-            spacingOrCount: `${roundedSpacingDist} mm C/C`,
-            cutLength: lenDistBar,
-            membersCount: numSlabPanels,
-            barsPerMember: numDistBarsPerPanel,
-            totalLength: lenDistBar * numDistBarsPerPanel * numSlabPanels,
-            unitWeight: (8 * 8) / 162.2,
-            totalWeight: wtDistPerPanel * numSlabPanels,
-            is2502ShapeCode: 20,
-            bendingFormula: "L = Length - 2*Cover",
-            shapeSketch: "────────────"
-          });
+          const {
+            beams,
+            columns,
+            concreteBeams,
+            concreteColumns,
+            slabDesign,
+            hasModeledSlabs,
+            numSlabPanels,
+            totalSlabArea,
+            slabConcreteVol,
+            fdnReport,
+            numFootings,
+            memberDetails,
+            bbsRows,
+            weightByDia,
+            totalBbsRebarWeight,
+            totalStructuralSteelWeight,
+            concreteByGrade,
+            rccFootingVol,
+            rccColumnVol,
+            rccBeamVol,
+            rccSlabVol,
+            totalConcreteVolOverall,
+            totalExcavationVolume,
+            footingFormworkArea,
+            columnFormworkArea,
+            beamFormworkArea,
+            slabFormworkArea,
+            totalFormworkArea,
+            rates,
+            costs,
+          } = takeoff;
 
-          // 3. Footing reinforcement (IS-2502 compliance depending on selectedType)
-          if (fdnReport.selectedType === 'Isolated') {
-            bbsRows.push({
-              member: `Isolated Footing Bottom Mesh`,
-              shapeCode: "Shape Code 41",
-              shapeName: "Footing Mesh (Both directions)",
-              dia: footingRebarDia,
-              spacingOrCount: `${footingSpacing} mm C/C`,
-              cutLength: lenFootingBar,
-              membersCount: numFootings,
-              barsPerMember: numBarsFootingDir * 2, // 2 directions
-              totalLength: lenFootingBar * (numBarsFootingDir * 2) * numFootings,
-              unitWeight: (footingRebarDia * footingRebarDia) / 162.2,
-              totalWeight: totalFootingSteelWeight,
-              is2502ShapeCode: 41,
-              bendingFormula: "L = A - 2*Cover + 2*Bent_Up",
-              shapeSketch: "└───┘"
-            });
-          } else if (fdnReport.selectedType === 'Strip') {
-            // Strip reinforcement
-            fdnReport.strip.designs.forEach((sd) => {
-              const numStrips = 1;
-              const barDia = footingRebarDia;
-              // Transverse main steel
-              const spacingTransverse = sd.spacingTransverse;
-              const numTransverseBars = Math.ceil((sd.length * 1000) / spacingTransverse) + 1;
-              const lenTransverseBar = sd.widthProvided - 0.1 + 0.3; // width + hooks
-              const transverseWeight = numTransverseBars * lenTransverseBar * (barDia * barDia / 162.2);
+          const {
+            r,
+            isTwoWay,
+            dEffMm: d_slab,
+            selfWeight,
+            totalFactoredLoad,
+            Mux,
+            Muy,
+            astMin,
+            astMainX: astRequired,
+            astMainY,
+            spacingMainX: roundedSpacingMain,
+            spacingMainY: roundedSpacingDist,
+            distBarDia,
+            actualL_d,
+            limitL_d,
+            deflectionPass,
+          } = slabDesign;
 
-              bbsRows.push({
-                member: `Strip Footing ${sd.id} (Transverse Main)`,
-                shapeCode: "Shape Code 41",
-                shapeName: "Transverse Bending Steel",
-                dia: barDia,
-                spacingOrCount: `${spacingTransverse} mm C/C`,
-                cutLength: lenTransverseBar,
-                membersCount: numStrips,
-                barsPerMember: numTransverseBars,
-                totalLength: lenTransverseBar * numTransverseBars * numStrips,
-                unitWeight: (barDia * barDia) / 162.2,
-                totalWeight: transverseWeight,
-                is2502ShapeCode: 41,
-                bendingFormula: "L = W - 2*Cover + 2*Bent_Up",
-                shapeSketch: "└───┘"
-              });
+          const footingSideRounded =
+            fdnReport.selectedType === 'Isolated'
+              ? fdnReport.isolated.criticalDesign.sideRounded
+              : fdnReport.selectedType === 'Strip'
+                ? (fdnReport.strip.designs[0]?.widthProvided ?? 1.2)
+                : fdnReport.selectedType === 'Raft'
+                  ? Math.max(fdnReport.raft.length, fdnReport.raft.width)
+                  : 1.5;
 
-              // Longitudinal distribution steel
-              const spacingLongitudinal = 200; // 200mm c/c standard
-              const numLongitudinalBars = Math.ceil((sd.widthProvided * 1000) / spacingLongitudinal) + 1;
-              const lenLongitudinalBar = sd.length - 0.1 + 0.3; // length + hooks
-              const longitudinalWeight = numLongitudinalBars * lenLongitudinalBar * (10 * 10 / 162.2); // 10mm rebars
+          const totalFootingConcreteVol =
+            fdnReport.selectedType === 'Isolated'
+              ? fdnReport.isolated.totalConcreteVol
+              : fdnReport.selectedType === 'Strip'
+                ? fdnReport.strip.totalConcreteVol
+                : fdnReport.selectedType === 'Raft'
+                  ? fdnReport.raft.concreteVol
+                  : rccFootingVol;
 
-              bbsRows.push({
-                member: `Strip Footing ${sd.id} (Longitudinal Dist.)`,
-                shapeCode: "Shape Code 20",
-                shapeName: "Distribution / Crack control",
-                dia: 10,
-                spacingOrCount: `${spacingLongitudinal} mm C/C`,
-                cutLength: lenLongitudinalBar,
-                membersCount: numStrips,
-                barsPerMember: numLongitudinalBars,
-                totalLength: lenLongitudinalBar * numLongitudinalBars * numStrips,
-                unitWeight: (10 * 10) / 162.2,
-                totalWeight: longitudinalWeight,
-                is2502ShapeCode: 20,
-                bendingFormula: "L = Length - 2*Cover + Hooks",
-                shapeSketch: "────────────"
-              });
-            });
-          } else if (fdnReport.selectedType === 'Raft') {
-            // Raft reinforcement
-            const rd = fdnReport.raft;
-            const barDia = Math.max(12, footingRebarDia);
-            
-            // X-direction main bars (Top & Bottom = x2)
-            const spacingX = rd.spacingDir1;
-            const numBarsX = Math.ceil((rd.width * 1000) / spacingX) + 1;
-            const lenBarX = rd.length - 0.1 + 0.3;
-            const weightX = numBarsX * lenBarX * (barDia * barDia / 162.2) * 2; // x2 for top and bottom
+          const totalSlabSteelWeight = bbsRows
+            .filter(row => row.member.toLowerCase().includes('slab') && !row.member.toLowerCase().includes('raft'))
+            .reduce((sum, row) => sum + row.totalWeight, 0);
 
-            bbsRows.push({
-              member: `Mat/Raft Slab (Dir X - Top & Bottom)`,
-              shapeCode: "Shape Code 20",
-              shapeName: "Flexural Mesh along X",
-              dia: barDia,
-              spacingOrCount: `${spacingX} mm C/C`,
-              cutLength: lenBarX,
-              membersCount: 1,
-              barsPerMember: numBarsX * 2,
-              totalLength: lenBarX * numBarsX * 2,
-              unitWeight: (barDia * barDia) / 162.2,
-              totalWeight: weightX,
-              is2502ShapeCode: 20,
-              bendingFormula: "L = Length - 2*Cover + Hooks",
-              shapeSketch: "────────────"
-            });
+          const totalFootingSteelWeight = bbsRows
+            .filter(row =>
+              row.member.toLowerCase().includes('footing') ||
+              row.member.toLowerCase().includes('raft') ||
+              row.member.toLowerCase().includes('pile')
+            )
+            .reduce((sum, row) => sum + row.totalWeight, 0);
 
-            // Z-direction main bars (Top & Bottom = x2)
-            const spacingZ = rd.spacingDir2;
-            const numBarsZ = Math.ceil((rd.length * 1000) / spacingZ) + 1;
-            const lenBarZ = rd.width - 0.1 + 0.3;
-            const weightZ = numBarsZ * lenBarZ * (barDia * barDia / 162.2) * 2; // x2 for top and bottom
+          const rateRccFooting = rates.rccFooting;
+          const rateRccColumn = rates.rccColumn;
+          const rateRccBeam = rates.rccBeam;
+          const rateRccSlab = rates.rccSlab;
+          const rateFormworkFooting = rates.formworkFooting;
+          const rateFormworkColumn = rates.formworkColumn;
+          const rateFormworkBeam = rates.formworkBeam;
+          const rateFormworkSlab = rates.formworkSlab;
 
-            bbsRows.push({
-              member: `Mat/Raft Slab (Dir Z - Top & Bottom)`,
-              shapeCode: "Shape Code 20",
-              shapeName: "Flexural Mesh along Z",
-              dia: barDia,
-              spacingOrCount: `${spacingZ} mm C/C`,
-              cutLength: lenBarZ,
-              membersCount: 1,
-              barsPerMember: numBarsZ * 2,
-              totalLength: lenBarZ * numBarsZ * 2,
-              unitWeight: (barDia * barDia) / 162.2,
-              totalWeight: weightZ,
-              is2502ShapeCode: 20,
-              bendingFormula: "L = Width - 2*Cover + Hooks",
-              shapeSketch: "────────────"
-            });
-          } else {
-            // Pile cap & pile reinforcement
-            const capSteelWeight = numFootings * 45; // cap reinforcement approx 45kg per support
-            bbsRows.push({
-              member: `Pile Cap bottom reinforcement mesh`,
-              shapeCode: "Shape Code 41",
-              shapeName: "Pile Cap bottom mesh (Both directions)",
-              dia: 16,
-              spacingOrCount: `150 mm C/C`,
-              cutLength: 1.4, // 1.4m cap side
-              membersCount: numFootings,
-              barsPerMember: 10 * 2, // 10 bars per direction, 2 directions
-              totalLength: 1.4 * 20 * numFootings,
-              unitWeight: (16 * 16) / 162.2,
-              totalWeight: capSteelWeight,
-              is2502ShapeCode: 41,
-              bendingFormula: "L = Side - 2*Cover + 2*Bent_Up",
-              shapeSketch: "└───┘"
-            });
+          const costExcavation = costs.excavation;
+          const costFootingConcrete = costs.rccFooting;
+          const costColumnConcrete = costs.rccColumn;
+          const costBeamConcrete = costs.rccBeam;
+          const costSlabConcrete = costs.rccSlab;
+          const costFormworkFooting = costs.formworkFooting;
+          const costFormworkColumn = costs.formworkColumn;
+          const costFormworkBeam = costs.formworkBeam;
+          const costFormworkSlab = costs.formworkSlab;
+          const costRebar = costs.rebar;
+          const costStructuralSteel = costs.structuralSteel;
+          const grandTotalCostVal = costs.grandTotal;
 
-            const pileSteelWeight = numFootings * 1.5 * 50; // assuming 1.5 piles per support on average, 50kg each cage
-            bbsRows.push({
-              member: `Bored RC Friction Piles (Cages)`,
-              shapeCode: "Shape Code 24",
-              shapeName: "Longitudinal Cage main bars",
-              dia: 16,
-              spacingOrCount: `6 Nos per pile`,
-              cutLength: 12.0, // 12-meter deep pile
-              membersCount: numFootings,
-              barsPerMember: 9, // 9 bars on average per joint (1.5 piles * 6 bars)
-              totalLength: 12.0 * 9 * numFootings,
-              unitWeight: (16 * 16) / 162.2,
-              totalWeight: pileSteelWeight,
-              is2502ShapeCode: 24,
-              bendingFormula: "L = Pile depth + Cap anchorage",
-              shapeSketch: "└──────────┐"
-            });
-          }
-
-          // 4. Columns & Beams reinforcement detailing
-          memberDetails.forEach(m => {
-            if (m.isConcrete) {
-              if (m.type === 'Column') {
-                // Column Main longitudinal rebars (IS-2502 Shape Code 24: Straight with L-bends)
-                const isLarge = m.length > 3.0 || m.rebarWeight > 15;
-                const barDia = isLarge ? 16 : 12;
-                const barCount = isLarge ? 6 : 4;
-                const mainBarCutLength = m.length + 2 * 50 * (barDia / 1000); // height + lap length
-                const totalMainBarLen = mainBarCutLength * barCount;
-                const mainWeight = totalMainBarLen * (barDia * barDia / 162.2);
-
-                bbsRows.push({
-                  member: `${m.id} (${m.sizeLabel} Column Main)`,
-                  shapeCode: "Shape Code 24",
-                  shapeName: "Longitudinal Rebar",
-                  dia: barDia,
-                  spacingOrCount: `${barCount} Nos`,
-                  cutLength: mainBarCutLength,
-                  membersCount: 1,
-                  barsPerMember: barCount,
-                  totalLength: totalMainBarLen,
-                  unitWeight: (barDia * barDia) / 162.2,
-                  totalWeight: mainWeight,
-                  is2502ShapeCode: 24,
-                  bendingFormula: "L = H + Lap (50*d)",
-                  shapeSketch: "└──────────┐"
-                });
-
-                // Ties/Rings (IS-2502 Shape Code 61: Rectangular link)
-                const tiesSpacing = 150;
-                const tiesCount = Math.ceil((m.length * 1000) / tiesSpacing) + 1;
-                // Internal dimensions for 40mm clear cover: col of 230x450: a = 230-80 = 150, b = 450-80 = 370
-                const a_col = 0.23 - 0.08;
-                const b_col = 0.45 - 0.08;
-                const tieLength = 2 * (a_col + b_col) + 24 * (8 / 1000); // 24d hook allowance for 135° hook as per IS 2502
-                const totalTiesLen = tiesCount * tieLength;
-                const tiesWeight = totalTiesLen * (8 * 8 / 162.2);
-
-                bbsRows.push({
-                  member: `${m.id} Column Ties`,
-                  shapeCode: "Shape Code 61",
-                  shapeName: "Lateral Ties / Rings",
-                  dia: 8,
-                  spacingOrCount: `@ ${tiesSpacing} mm C/C`,
-                  cutLength: tieLength,
-                  membersCount: 1,
-                  barsPerMember: tiesCount,
-                  totalLength: totalTiesLen,
-                  unitWeight: (8 * 8) / 162.2,
-                  totalWeight: tiesWeight,
-                  is2502ShapeCode: 61,
-                  bendingFormula: "L = 2*(a+b) + 24*d",
-                  shapeSketch: "[▭]"
-                });
-              } else {
-                // Beams Top Anchor rebars (IS-2502 Shape Code 24: Straight with L-bends)
-                const topDia = 12;
-                const topCount = 2;
-                const beamAnchorage = 2 * 50 * (topDia / 1000); // development length at ends
-                const topCutLen = m.length + beamAnchorage;
-                const totalTopLen = topCutLen * topCount;
-                const topWeight = totalTopLen * (topDia * topDia / 162.2);
-
-                bbsRows.push({
-                  member: `${m.id} Top Anchor`,
-                  shapeCode: "Shape Code 24",
-                  shapeName: "Hanger bars",
-                  dia: topDia,
-                  spacingOrCount: `${topCount} Nos`,
-                  cutLength: topCutLen,
-                  membersCount: 1,
-                  barsPerMember: topCount,
-                  totalLength: totalTopLen,
-                  unitWeight: (topDia * topDia) / 162.2,
-                  totalWeight: topWeight,
-                  is2502ShapeCode: 24,
-                  bendingFormula: "L = Span - 2*Cover + 2*12*d",
-                  shapeSketch: "└──────────┐"
-                });
-
-                // Bottom Main rebars (IS-2502 Shape Code 37: 180° hooked bar)
-                const botDia = m.rebarWeight > 12 ? 16 : 12;
-                const botCount = 3;
-                const botCutLen = m.length + 2 * 50 * (botDia / 1000);
-                const totalBotLen = botCutLen * botCount;
-                const botWeight = totalBotLen * (botDia * botDia / 162.2);
-
-                bbsRows.push({
-                  member: `${m.id} Bottom Main`,
-                  shapeCode: "Shape Code 37",
-                  shapeName: "Tension Reinforcement",
-                  dia: botDia,
-                  spacingOrCount: `${botCount} Nos`,
-                  cutLength: botCutLen,
-                  membersCount: 1,
-                  barsPerMember: botCount,
-                  totalLength: totalBotLen,
-                  unitWeight: (botDia * botDia) / 162.2,
-                  totalWeight: botWeight,
-                  is2502ShapeCode: 37,
-                  bendingFormula: "L = Span - 2*Cover + 18*d",
-                  shapeSketch: "⊃──────────⊂"
-                });
-
-                // Stirrups (IS-2502 Shape Code 61: Rectangular link with clear cover 25mm: a = 230-50 = 180, b = 450-50 = 400)
-                const stirrupSpacing = 150;
-                const stirrupCount = Math.ceil((m.length * 1000) / stirrupSpacing) + 1;
-                const a_beam = 0.23 - 0.05;
-                const b_beam = 0.45 - 0.05;
-                const stirrupLength = 2 * (a_beam + b_beam) + 24 * (8 / 1000); // 24d hook allowance for 135° hook as per IS 2502
-                const totalStirrupsLen = stirrupCount * stirrupLength;
-                const stirrupWeight = totalStirrupsLen * (8 * 8 / 162.2);
-
-                bbsRows.push({
-                  member: `${m.id} Shear Stirrups`,
-                  shapeCode: "Shape Code 61",
-                  shapeName: "Stirrups / Rings",
-                  dia: 8,
-                  spacingOrCount: `@ ${stirrupSpacing} mm C/C`,
-                  cutLength: stirrupLength,
-                  membersCount: 1,
-                  barsPerMember: stirrupCount,
-                  totalLength: totalStirrupsLen,
-                  unitWeight: (8 * 8) / 162.2,
-                  totalWeight: stirrupWeight,
-                  is2502ShapeCode: 61,
-                  bendingFormula: "L = 2*(a+b) + 24*d",
-                  shapeSketch: "[▭]"
-                });
-              }
-            }
-          });
-
-          // Overall BBS weight categorization
-          const weight8mm = bbsRows.filter(r => r.dia === 8).reduce((acc, r) => acc + r.totalWeight, 0);
-          const weight10mm = bbsRows.filter(r => r.dia === 10).reduce((acc, r) => acc + r.totalWeight, 0);
-          const weight12mm = bbsRows.filter(r => r.dia === 12).reduce((acc, r) => acc + r.totalWeight, 0);
-          const weight16mm = bbsRows.filter(r => r.dia === 16).reduce((acc, r) => acc + r.totalWeight, 0);
-          const totalBbsRebarWeight = bbsRows.reduce((acc, r) => acc + r.totalWeight, 0);
-
-          // BOQ Quantities totals (IS-1200 Part II, V & VIII classification)
-          const totalConcreteVolOverall = concreteBeamColVol + slabConcreteVol + totalFootingConcreteVol;
-
-          // Excavation & Formwork based on selected type (IS-1200 Part I & V)
-          let totalExcavationVolume = 0;
-          let footingFormworkArea = 0;
-
-          if (fdnReport.selectedType === 'Isolated') {
-            totalExcavationVolume = numFootings * footingArea * 1.5;
-            footingFormworkArea = numFootings * 4 * footingSideRounded * (footingDepth / 1000);
-          } else if (fdnReport.selectedType === 'Strip') {
-            const totalStripArea = fdnReport.strip.designs.reduce((sum, sd) => sum + (sd.length * sd.widthProvided), 0);
-            const totalStripPerimeter = fdnReport.strip.designs.reduce((sum, sd) => sum + (2 * (sd.length + sd.widthProvided)), 0);
-            totalExcavationVolume = totalStripArea * 1.5;
-            footingFormworkArea = totalStripPerimeter * (footingDepth / 1000);
-          } else if (fdnReport.selectedType === 'Raft') {
-            const rd = fdnReport.raft;
-            totalExcavationVolume = rd.area * 1.5;
-            footingFormworkArea = 2 * (rd.length + rd.width) * (footingDepth / 1000);
-          } else {
-            // Pile cap excavation & formwork
-            totalExcavationVolume = numFootings * (1.5 * 1.5) * 1.5;
-            footingFormworkArea = numFootings * 4 * 1.5 * (footingDepth / 1000);
-          }
-
-          const slabFormworkArea = totalSlabArea;
-          const beamFormworkArea = memberDetails.filter(m => m.type === 'Beam' && m.isConcrete).reduce((acc, m) => acc + (2 * 0.45 * m.length), 0);
-          const columnFormworkArea = memberDetails.filter(m => m.type === 'Column' && m.isConcrete).reduce((acc, m) => acc + (2 * (0.23 + 0.45) * m.length), 0);
-          const totalFormworkArea = slabFormworkArea + footingFormworkArea + beamFormworkArea + columnFormworkArea;
-
-          // Compute separate concrete volumes as per CPWD classifications (IS-1200)
-          const rccFootingVol = totalFootingConcreteVol;
-          const rccColumnVol = memberDetails.filter(m => m.type === 'Column' && m.isConcrete).reduce((acc, m) => acc + m.concreteVol, 0);
-          const rccBeamVol = memberDetails.filter(m => m.type === 'Beam' && m.isConcrete).reduce((acc, m) => acc + m.concreteVol, 0);
-          const rccSlabVol = slabConcreteVol;
-
-          // Multipliers for CPWD standard item rates based on user inputted base concrete rate
-          const rateRccFooting = concreteRate * 0.95;
-          const rateRccColumn = concreteRate * 1.15;
-          const rateRccBeam = concreteRate * 1.10;
-          const rateRccSlab = concreteRate * 1.05;
-
-          // Standard rates for CPWD centering & shuttering (formwork) as per IS-1200 Part V
-          const rateFormworkFooting = 380; // ₹380 per m²
-          const rateFormworkColumn = 480;  // ₹480 per m²
-          const rateFormworkBeam = 450;    // ₹450 per m²
-          const rateFormworkSlab = 420;    // ₹420 per m²
-
-          // Cost takeoffs
-          const costFootingConcrete = rccFootingVol * rateRccFooting;
-          const costColumnConcrete = rccColumnVol * rateRccColumn;
-          const costBeamConcrete = rccBeamVol * rateRccBeam;
-          const costSlabConcrete = rccSlabVol * rateRccSlab;
-          const costConcreteOverall = costFootingConcrete + costColumnConcrete + costBeamConcrete + costSlabConcrete;
-
-          const costFormworkFooting = footingFormworkArea * rateFormworkFooting;
-          const costFormworkColumn = columnFormworkArea * rateFormworkColumn;
-          const costFormworkBeam = beamFormworkArea * rateFormworkBeam;
-          const costFormworkSlab = slabFormworkArea * rateFormworkSlab;
-          const costFormworkOverall = costFormworkFooting + costFormworkColumn + costFormworkBeam + costFormworkSlab;
-
-          const costRebar = totalBbsRebarWeight * rebarRate;
-          const costStructuralSteel = totalStructuralSteelWeight * structuralSteelRate;
-          const costExcavation = totalExcavationVolume * 350; // standard CPWD earth excavation rate is ₹350/m³
-          const grandTotalCostVal = costConcreteOverall + costRebar + costStructuralSteel + costFormworkOverall + costExcavation;
+          const activeGrades = Object.keys(concreteByGrade).map(Number).sort((a, b) => a - b);
+          const concreteGradeLabel = activeGrades.length > 0
+            ? activeGrades.map(g => `M${g}`).join('/')
+            : `M${rcDesignSpecs.concreteGrade}`;
 
           const handleExportToExcel = async () => {
             // Sheet 1: Summary & Sizes
@@ -3469,11 +2871,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             summaryData.push([
               "Slab",
               "SLAB_TYP",
-              `Typical Floor Slab Panels (x${numSlabPanels})`,
-              `${slabLx.toFixed(1)}m x ${slabLy.toFixed(1)}m (D=${slabThickness}mm)`,
+              hasModeledSlabs ? `Modeled Floor Slab Panels (x${numSlabPanels})` : `Estimated Slab Panels (x${numSlabPanels})`,
+              `${slabDesign.shortSpan.toFixed(1)}m x ${slabDesign.longSpan.toFixed(1)}m (D=${slabThickness}mm)`,
               `Area: ${totalSlabArea.toFixed(1)} m²`,
               parseFloat(slabConcreteVol.toFixed(2)),
-              parseFloat(((wtMainPerPanel + wtDistPerPanel) * numSlabPanels).toFixed(1)),
+              parseFloat(totalSlabSteelWeight.toFixed(1)),
               0
             ]);
 
@@ -3536,24 +2938,24 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["1. SLAB REINFORCEMENT DESIGN (IS 456 Annex D)"],
               ["Design Parameter", "Calculated Value", "Unit / Reference Limit"],
               ["Slab Classification", isTwoWay ? "Two-Way Slab" : "One-Way Slab", `Aspect Ratio Ly/Lx = ${r.toFixed(2)}`],
-              ["Panel Clear Dimensions", `${slabLx.toFixed(2)}m x ${slabLy.toFixed(2)}m`, `Total Slab Thickness = ${slabThickness} mm`],
+              ["Panel Clear Dimensions", `${slabDesign.shortSpan.toFixed(2)}m x ${slabDesign.longSpan.toFixed(2)}m`, `Total Slab Thickness = ${slabThickness} mm (d_eff = ${d_slab.toFixed(0)} mm)`],
               ["Slab Self Weight (Dead Load)", parseFloat(selfWeight.toFixed(2)), "kN/m² (Density = 25 kN/m³)"],
               ["Floor Finish (FF)", parseFloat(slabFF.toFixed(2)), "kN/m²"],
               ["Imposed Live Load (IS 875)", parseFloat(slabLiveLoad.toFixed(2)), "kN/m²"],
               ["Ultimate Factored Load (1.5x)", parseFloat(totalFactoredLoad.toFixed(2)), "kN/m²"],
-              ["Max Bending Moment (Mux)", parseFloat(Mux.toFixed(2)), "kNm/m"],
-              ["Required Tensile Steel (Ast)", parseFloat(astRequired.toFixed(1)), "mm²/m"],
+              ["Max Bending Moment (Mux / Muy)", `${Mux.toFixed(2)} / ${Muy.toFixed(2)}`, "kNm/m"],
+              ["Required Tensile Steel (Ast,x / Ast,y)", `${astRequired.toFixed(1)} / ${astMainY.toFixed(1)}`, "mm²/m"],
               ["Minimum Code Steel (Ast,min)", parseFloat(astMin.toFixed(1)), "mm²/m (0.12% gross area per IS 456)"],
-              ["Slab Main Steel Layout", `T${slabRebarDia} @ ${roundedSpacingMain}mm C/C`, "Main tension face steel spacing"],
-              ["Slab Distribution Steel", `T8 @ ${roundedSpacingDist}mm C/C`, "Transverse temperature steel spacing"],
-              ["L/d Deflection Safety Status", (slabLx * 1000 / d_slab <= (isTwoWay ? 24 : 20) ? "PASS" : "FAIL"), `Span/effective depth ratio L/d: ${(slabLx * 1000 / d_slab).toFixed(1)} (Limit: ${isTwoWay ? 24 : 20})`],
+              ["Slab Main Steel Layout (Short Span)", `T${slabRebarDia} @ ${roundedSpacingMain}mm C/C`, "Main tension face steel spacing"],
+              ["Slab Transverse / Dist. Steel (Long Span)", `T${isTwoWay ? slabRebarDia : distBarDia} @ ${roundedSpacingDist}mm C/C`, isTwoWay ? "Long-span bending steel" : "Distribution temperature steel"],
+              ["L/d Deflection Safety Status", (deflectionPass ? "PASS" : "FAIL"), `Span/effective depth ratio L/d: ${actualL_d.toFixed(1)} (Limit: ${limitL_d})`],
               [],
               ["2. FOUNDATION SCHEDULE DETAILS (IS 456:2000 & IS 6403)"],
               ["Design Parameter", "Calculated Value", "Unit / Code Reference"],
               ["Foundation Layout Type", fdnReport.selectedType, "Selected structural class"],
               ["Soil Safe Bearing Capacity (SBC)", footingSbc, "kN/m² (SBC limit pressure)"],
               ["Concrete Grade", `M${footingConcreteGrade}`, `fck = ${footingConcreteGrade} N/mm²`],
-              ["Steel Grade", "Fe500", "fy = 500 N/mm²"],
+              ["Steel Grade", `Fe${rcDesignSpecs.steelGrade}`, `fy = ${rcDesignSpecs.steelGrade} N/mm²`],
               ["Two-Way Punching Shear Stress Limit", parseFloat((0.25 * Math.sqrt(footingConcreteGrade)).toFixed(3)), "MPa (IS 456 Limit)"],
               []
             ];
@@ -3631,7 +3033,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["SUB-HEAD V: REINFORCED CEMENT CONCRETE (As per IS-1200 Part II & V)"],
               [
                 "DSR 5.1.1",
-                "Providing and laying in position machine-mixed design mix M25 grade concrete in foundations and isolated footings, excluding cost of centering, shuttering, and steel reinforcement.",
+                `Providing and laying in position machine-mixed design mix M${footingConcreteGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.`,
                 parseFloat(rccFootingVol.toFixed(2)),
                 "m³",
                 parseFloat(rateRccFooting.toFixed(0)),
@@ -3639,7 +3041,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ],
               [
                 "DSR 5.1.2",
-                "RCC M25 grade in columns, pillars, and piers, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.",
+                `RCC ${concreteGradeLabel} grade in columns, pillars, and piers, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.`,
                 parseFloat(rccColumnVol.toFixed(2)),
                 "m³",
                 parseFloat(rateRccColumn.toFixed(0)),
@@ -3647,7 +3049,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ],
               [
                 "DSR 5.1.3",
-                "RCC M25 grade in beams, plinth beams, and girders, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.",
+                `RCC ${concreteGradeLabel} grade in beams, plinth beams, and girders, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.`,
                 parseFloat(rccBeamVol.toFixed(2)),
                 "m³",
                 parseFloat(rateRccBeam.toFixed(0)),
@@ -3655,7 +3057,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ],
               [
                 "DSR 5.1.4",
-                "RCC M25 grade in suspended floors, roofs, slabs, and balconies, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.",
+                `RCC M${rcDesignSpecs.concreteGrade} grade in suspended floors, roofs, slabs, and balconies, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.`,
                 parseFloat(rccSlabVol.toFixed(2)),
                 "m³",
                 parseFloat(rateRccSlab.toFixed(0)),
@@ -3697,7 +3099,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["SUB-HEAD V: REINFORCEMENT (STEEL as per IS-1200 Part VIII)"],
               [
                 "DSR 5.22.1",
-                "Steel reinforcement for RCC work including straightening, cutting, bending, binding, placing and securing in position complete, using Thermo-Mechanically Treated (TMT) Fe 500D bars.",
+                `Steel reinforcement for RCC work including straightening, cutting, bending, binding, placing and securing in position complete, using Thermo-Mechanically Treated (TMT) Fe ${rcDesignSpecs.steelGrade} bars.`,
                 parseFloat(totalBbsRebarWeight.toFixed(0)),
                 "kg",
                 rebarRate,
@@ -3728,14 +3130,17 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             ]);
 
             // Sheet 5: BBS
+            const bbsDiaSummaryRows = Object.keys(weightByDia)
+              .map(Number)
+              .filter(d => weightByDia[d] > 0)
+              .sort((a, b) => a - b)
+              .map(d => [`Ø${d} mm Steel Total Weight`, parseFloat(weightByDia[d].toFixed(1)), "kg"]);
+
             const bbsData: any[][] = [
               ["TENSORA STRUCTURE - BAR BENDING SCHEDULE (BBS) AS PER IS-2502:1963"],
               [],
-              ["Rebar Grade", "Fe 500D TMT Reinforcement Bars", ""],
-              ["Ø8 mm Steel Total Weight", parseFloat(weight8mm.toFixed(1)), "kg"],
-              ["Ø10 mm Steel Total Weight", parseFloat(weight10mm.toFixed(1)), "kg"],
-              ["Ø12 mm Steel Total Weight", parseFloat(weight12mm.toFixed(1)), "kg"],
-              ["Ø16 mm Steel Total Weight", parseFloat(weight16mm.toFixed(1)), "kg"],
+              ["Rebar Grade", `Fe ${rcDesignSpecs.steelGrade} TMT Reinforcement Bars`, ""],
+              ...bbsDiaSummaryRows,
               ["Total TMT Steel Weight", parseFloat(totalBbsRebarWeight.toFixed(1)), "kg"],
               [],
               ["Member ID / Mark", "IS-2502 Shape Code", "Bending Formula (IS-2502)", "Shape Sketch", "Ø (mm)", "Spacing / Nos", "Cut L (m)", "Qty Mem.", "Bars/Mem", "Tot L (m)", "Unit Wt (kg/m)", "Total Wt (kg)"]
@@ -3820,46 +3225,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
           return (
             <div id="design-report-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-              {/* CSS Print Styles */}
-              <style>{`
-                @media print {
-                  html, body, #app-root-container, #design-report-backdrop, #design-report-modal {
-                    position: static !important;
-                    height: auto !important;
-                    min-height: auto !important;
-                    max-height: none !important;
-                    overflow: visible !important;
-                    display: block !important;
-                    border: none !important;
-                    box-shadow: none !important;
-                    padding: 0 !important;
-                    margin: 0 !important;
-                    background: transparent !important;
-                  }
-                  body * {
-                    visibility: hidden;
-                  }
-                  #print-area, #print-area * {
-                    visibility: visible;
-                  }
-                  #print-area {
-                    position: absolute;
-                    left: 0;
-                    top: 0;
-                    width: 100%;
-                    height: auto !important;
-                    overflow: visible !important;
-                    display: block !important;
-                    background: white !important;
-                    color: black !important;
-                  }
-                  .screen-only {
-                    display: none !important;
-                  }
-                }
-              `}</style>
-
-              <div id="design-report-modal" className="bg-white border border-[#D1D1D1] rounded-sm p-6 max-w-5xl w-full max-h-[90vh] flex flex-col gap-4 text-slate-800 shadow-2xl print:hidden">
+              <div id="design-report-modal" className="bg-white border border-[#D1D1D1] rounded-sm p-6 max-w-5xl w-full max-h-[90vh] flex flex-col gap-4 text-slate-800 shadow-2xl">
                 {/* Modal Header */}
                 <div className="flex items-center justify-between border-b border-[#D1D1D1] pb-3">
                   <div>
@@ -3965,8 +3331,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                               <tr className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9] bg-sky-50/40">
                                 <td className="p-2 font-bold text-sky-800">Slab</td>
                                 <td className="p-2">SLAB_TYP</td>
-                                <td className="p-2 text-slate-600">Typical Floor Slab Panels (x{numSlabPanels})</td>
-                                <td className="p-2 font-bold">{slabLx.toFixed(1)}m x {slabLy.toFixed(1)}m (D={slabThickness}mm)</td>
+                                <td className="p-2 text-slate-600">{hasModeledSlabs ? `Modeled Floor Slab Panels (x${numSlabPanels})` : `Estimated Slab Panels (x${numSlabPanels})`}</td>
+                                <td className="p-2 font-bold">{slabDesign.shortSpan.toFixed(1)}m x {slabDesign.longSpan.toFixed(1)}m (D={slabThickness}mm)</td>
                                 <td className="p-2 text-right">Area: {totalSlabArea.toFixed(1)} m²</td>
                                 <td className="p-2 text-right font-bold">{slabConcreteVol.toFixed(2)}</td>
                               </tr>
@@ -4087,7 +3453,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           </div>
                           <div className="flex justify-between">
                             <span>Panel Clear Dimensions:</span>
-                            <span>{slabLx.toFixed(2)}m x {slabLy.toFixed(2)}m (Thickness: {slabThickness}mm)</span>
+                            <span>{slabDesign.shortSpan.toFixed(2)}m x {slabDesign.longSpan.toFixed(2)}m (Thickness: {slabThickness}mm)</span>
                           </div>
                           <div className="flex justify-between">
                             <span>Applied Dead Load (Self + FF):</span>
@@ -4102,33 +3468,33 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <span>{totalFactoredLoad.toFixed(2)} kN/m²</span>
                           </div>
                           <div className="flex justify-between text-slate-600">
-                            <span>Max Bending Moment M<sub>ux</sub>:</span>
-                            <span className="font-mono">{Mux.toFixed(2)} kNm/m</span>
+                            <span>Design Moments M<sub>ux</sub> / M<sub>uy</sub>:</span>
+                            <span className="font-mono">{Mux.toFixed(2)} / {Muy.toFixed(2)} kNm/m</span>
                           </div>
                           <div className="flex justify-between text-slate-600">
-                            <span>Req. Steel A<sub>st</sub>:</span>
-                            <span className="font-mono">{astRequired.toFixed(1)} mm²/m</span>
+                            <span>Req. Steel A<sub>st,x</sub> / A<sub>st,y</sub>:</span>
+                            <span className="font-mono">{astRequired.toFixed(1)} / {astMainY.toFixed(1)} mm²/m</span>
                           </div>
                           <div className="flex justify-between text-slate-600">
                             <span>Min. Code Steel A<sub>st,min</sub>:</span>
                             <span className="font-mono">{astMin.toFixed(1)} mm²/m</span>
                           </div>
                           <div className="flex justify-between items-center text-xs font-bold pt-1.5 border-t border-sky-300 text-sky-950">
-                            <span>Slab Main Steel Layout:</span>
+                            <span>Short-Span Steel:</span>
                             <span className="font-mono font-bold bg-sky-100 px-2 py-0.5 rounded">
                               T{slabRebarDia} @ {roundedSpacingMain}mm C/C
                             </span>
                           </div>
                           <div className="flex justify-between items-center text-xs font-semibold text-slate-700">
-                            <span>Slab Distribution Steel:</span>
+                            <span>{isTwoWay ? 'Long-Span Steel:' : 'Distribution Steel:'}</span>
                             <span className="font-mono bg-slate-200/80 px-2 py-0.5 rounded">
-                              T8 @ {roundedSpacingDist}mm C/C
+                              T{isTwoWay ? slabRebarDia : distBarDia} @ {roundedSpacingDist}mm C/C
                             </span>
                           </div>
                           <div className="flex justify-between pt-1 text-[10px]">
-                            <span>L/d Deflection Check:</span>
-                            <span className={slabLx * 1000 / d_slab <= (isTwoWay ? 24 : 20) ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>
-                              {slabLx * 1000 / d_slab <= (isTwoWay ? 24 : 20) ? 'PASS' : 'FAIL (Increase Depth)'} (L/d = {(slabLx * 1000 / d_slab).toFixed(1)})
+                            <span>L/d Deflection Check (M{rcDesignSpecs.concreteGrade}/Fe{rcDesignSpecs.steelGrade}):</span>
+                            <span className={deflectionPass ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>
+                              {deflectionPass ? 'PASS' : 'FAIL (Increase Depth)'} (L/d = {actualL_d.toFixed(1)} / {limitL_d})
                             </span>
                           </div>
                         </div>
@@ -4145,7 +3511,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           <p className="font-semibold text-amber-900 mb-1">Design Criteria & Code Compliance:</p>
                           <ul className="list-disc list-inside space-y-0.5 pl-1 text-[11px]">
                             <li>Net allowable Safe Bearing Capacity (SBC) of soil: <strong>{footingSbc} kN/m²</strong></li>
-                            <li>Concrete grade: <strong>M{footingConcreteGrade}</strong> (f<sub>ck</sub> = {footingConcreteGrade} N/mm²), Steel grade: <strong>Fe500</strong> (f<sub>y</sub> = 500 N/mm²)</li>
+                            <li>Concrete grade: <strong>M{footingConcreteGrade}</strong> (f<sub>ck</sub> = {footingConcreteGrade} N/mm²), Steel grade: <strong>Fe{rcDesignSpecs.steelGrade}</strong> (f<sub>y</sub> = {rcDesignSpecs.steelGrade} N/mm²)</li>
                             <li>Area of Footing required = <code className="font-mono text-[10px] bg-amber-100 px-1 py-0.2 rounded">1.10 × P_axial / SBC</code> (including 10% self-weight surcharge)</li>
                             <li>Two-way punching shear stress limit = <code className="font-mono text-[10px] bg-amber-100 px-1 py-0.2 rounded">0.25 × √fck</code> = <strong>{(0.25 * Math.sqrt(footingConcreteGrade)).toFixed(3)} MPa</strong></li>
                           </ul>
@@ -4349,7 +3715,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       {/* Price settings */}
                       <div className="bg-blue-50/50 p-3 rounded border border-blue-200 grid grid-cols-3 gap-3">
                         <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-600 block">M25 Concrete Rate (₹/m³)</label>
+                          <label className="text-[10px] font-bold text-slate-600 block">{concreteGradeLabel} Concrete Rate (₹/m³)</label>
                           <input
                             type="number"
                             value={concreteRate}
@@ -4413,7 +3779,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.1</td>
                               <td className="p-2 font-sans text-slate-700">
-                                Providing and laying in position machine-mixed design mix M25 grade concrete in foundations and isolated footings, excluding cost of centering, shuttering, and steel reinforcement.
+                                Providing and laying in position machine-mixed design mix M{footingConcreteGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.
                               </td>
                               <td className="p-2 text-right">{rccFootingVol.toFixed(2)}</td>
                               <td className="p-2 text-center">m³</td>
@@ -4423,7 +3789,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.2</td>
                               <td className="p-2 font-sans text-slate-700">
-                                RCC M25 grade in columns, pillars, and piers, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
+                                RCC {concreteGradeLabel} grade in columns, pillars, and piers, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
                               </td>
                               <td className="p-2 text-right">{rccColumnVol.toFixed(2)}</td>
                               <td className="p-2 text-center">m³</td>
@@ -4433,7 +3799,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.3</td>
                               <td className="p-2 font-sans text-slate-700">
-                                RCC M25 grade in beams, plinth beams, and girders, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
+                                RCC {concreteGradeLabel} grade in beams, plinth beams, and girders, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
                               </td>
                               <td className="p-2 text-right">{rccBeamVol.toFixed(2)}</td>
                               <td className="p-2 text-center">m³</td>
@@ -4443,7 +3809,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.4</td>
                               <td className="p-2 font-sans text-slate-700">
-                                RCC M25 grade in suspended floors, roofs, slabs, and balconies, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
+                                RCC M{rcDesignSpecs.concreteGrade} grade in suspended floors, roofs, slabs, and balconies, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
                               </td>
                               <td className="p-2 text-right">{rccSlabVol.toFixed(2)}</td>
                               <td className="p-2 text-center">m³</td>
@@ -4497,7 +3863,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.22.1</td>
                               <td className="p-2 font-sans text-slate-700">
-                                Steel reinforcement for RCC work including straightening, cutting, bending, binding, placing and securing in position complete, using Thermo-Mechanically Treated (TMT) Fe 500D bars.
+                                Steel reinforcement for RCC work including straightening, cutting, bending, binding, placing and securing in position complete, using Thermo-Mechanically Treated (TMT) Fe {rcDesignSpecs.steelGrade} bars.
                               </td>
                               <td className="p-2 text-right">{totalBbsRebarWeight.toFixed(0)}</td>
                               <td className="p-2 text-center">kg</td>
@@ -4543,25 +3909,17 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   {reportTab === 'bbs' && (
                     <div className="space-y-4">
                       {/* BBS Quick Summary Category */}
-                      <div className="bg-[#F9F9F9] p-3 rounded border border-[#D1D1D1] grid grid-cols-5 gap-3 text-center">
-                        <div className="border-r border-slate-200">
-                          <span className="text-[9px] uppercase font-bold text-slate-500">Ø8 mm Steel</span>
-                          <div className="text-sm font-bold text-slate-900">{weight8mm.toFixed(0)} kg</div>
-                        </div>
-                        <div className="border-r border-slate-200">
-                          <span className="text-[9px] uppercase font-bold text-slate-500">Ø10 mm Steel</span>
-                          <div className="text-sm font-bold text-slate-900">{weight10mm.toFixed(0)} kg</div>
-                        </div>
-                        <div className="border-r border-slate-200">
-                          <span className="text-[9px] uppercase font-bold text-slate-500">Ø12 mm Steel</span>
-                          <div className="text-sm font-bold text-slate-900">{weight12mm.toFixed(0)} kg</div>
-                        </div>
-                        <div className="border-r border-slate-200">
-                          <span className="text-[9px] uppercase font-bold text-slate-500">Ø16 mm Steel</span>
-                          <div className="text-sm font-bold text-slate-900">{weight16mm.toFixed(0)} kg</div>
-                        </div>
-                        <div>
-                          <span className="text-[9px] uppercase font-bold text-blue-700">Total Steel TMT</span>
+                      <div className="bg-[#F9F9F9] p-3 rounded border border-[#D1D1D1] flex flex-wrap items-center justify-between gap-3 text-center">
+                        {[6, 8, 10, 12, 16, 20, 25]
+                          .filter(d => (weightByDia[d] || 0) > 0)
+                          .map(d => (
+                            <div key={d} className="flex-1 min-w-[85px] border-r border-slate-200 pr-2 last:border-r-0">
+                              <span className="text-[9px] uppercase font-bold text-slate-500">Ø{d} mm Steel</span>
+                              <div className="text-sm font-bold text-slate-900">{(weightByDia[d] || 0).toFixed(0)} kg</div>
+                            </div>
+                          ))}
+                        <div className="flex-1 min-w-[110px]">
+                          <span className="text-[9px] uppercase font-bold text-blue-700">Total Steel TMT (Fe{rcDesignSpecs.steelGrade})</span>
                           <div className="text-sm font-bold text-blue-900">{totalBbsRebarWeight.toFixed(0)} kg</div>
                         </div>
                       </div>
@@ -4634,546 +3992,22 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 </div>
               </div>
 
-              {/* HIDDEN PRINT-ONLY LAYOUT REMOVED - EXCEL EXPORT PREFERRED */}
-              {false && (
-              <div id="print-area" className="hidden">
-                {/* Print Title Block */}
-                <div className="border-b-4 border-[#004A99] pb-4">
-                  <h1 className="text-2xl font-bold text-[#004A99] uppercase tracking-wide">Enterprise Structural Analysis & Engineering Design Report</h1>
-                  <p className="text-slate-600 text-xs mt-1">Natively generated under Indian Standard Guidelines (IS 456:2000, IS 800:2007, IS 1893:2016)</p>
-                  <p className="text-slate-500 text-[9px] font-mono mt-0.5">Date of Issuance: {new Date().toLocaleDateString('en-IN')} | System ID: '9420c866-1535-446e-948f-5c9e6f137bd6'</p>
-                </div>
-
-                {/* Executive summary print section */}
-                <div className="space-y-2">
-                  <h2 className="text-sm font-bold text-[#004A99] border-b border-slate-300 pb-1 uppercase">1. Executive Model & Section Sizing Summary</h2>
-                  <div className="grid grid-cols-4 gap-4 bg-slate-50 p-3 rounded border border-slate-200">
-                    <div>
-                      <span className="text-[9px] text-slate-500 block uppercase font-bold">Total Joints</span>
-                      <span className="text-lg font-bold">{joints.length} Nodes</span>
-                    </div>
-                    <div>
-                      <span className="text-[9px] text-slate-500 block uppercase font-bold">Columns Count</span>
-                      <span className="text-lg font-bold">{columns.length} Members</span>
-                    </div>
-                    <div>
-                      <span className="text-[9px] text-slate-500 block uppercase font-bold">Beams Count</span>
-                      <span className="text-lg font-bold">{beams.length} Members</span>
-                    </div>
-                    <div>
-                      <span className="text-[9px] text-slate-500 block uppercase font-bold">Typical Slabs</span>
-                      <span className="text-lg font-bold">{numSlabPanels} Panels ({totalSlabArea.toFixed(1)} m²)</span>
-                    </div>
-                  </div>
-
-                  <table className="w-full text-left text-[10px] border border-slate-300 font-mono mt-2">
-                    <thead>
-                      <tr className="bg-slate-100 border-b border-slate-300">
-                        <th className="p-1.5">Type</th>
-                        <th className="p-1.5">ID</th>
-                        <th className="p-1.5">Description</th>
-                        <th className="p-1.5">Dimensions</th>
-                        <th className="p-1.5 text-right">Span (m)</th>
-                        <th className="p-1.5 text-right">Vol (m³)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold">Slab</td>
-                        <td className="p-1.5">SLAB_TYP</td>
-                        <td className="p-1.5">Floor Slab Panels</td>
-                        <td className="p-1.5">{slabLx}x{slabLy} mm (Thickness: {slabThickness}mm)</td>
-                        <td className="p-1.5 text-right">{totalSlabArea.toFixed(1)} m²</td>
-                        <td className="p-1.5 text-right">{slabConcreteVol.toFixed(2)}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold">Footing</td>
-                        <td className="p-1.5">FTG_TYP</td>
-                        <td className="p-1.5">Isolated Foundations</td>
-                        <td className="p-1.5">{footingSideRounded.toFixed(1)}x{footingSideRounded.toFixed(1)}m (D={footingDepth}mm)</td>
-                        <td className="p-1.5 text-right">SBC: {footingSbc}</td>
-                        <td className="p-1.5 text-right">{totalFootingConcreteVol.toFixed(2)}</td>
-                      </tr>
-                      {memberDetails.map(m => (
-                        <tr key={m.id} className="border-b border-slate-200">
-                          <td className="p-1.5">{m.type}</td>
-                          <td className="p-1.5 font-bold">{m.id}</td>
-                          <td className="p-1.5">{m.sectionName}</td>
-                          <td className="p-1.5">{m.sizeLabel}</td>
-                          <td className="p-1.5 text-right">{m.length.toFixed(2)}</td>
-                          <td className="p-1.5 text-right">{m.concreteVol > 0 ? m.concreteVol.toFixed(2) : '-'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div style={{ pageBreakBefore: 'always' }} />
-
-                {/* Analysis & stress print section */}
-                <div className="space-y-2">
-                  <h2 className="text-sm font-bold text-[#004A99] border-b border-slate-300 pb-1 uppercase">2. 3D Frame Stiffness Solver Results & Structural Capacity</h2>
-                  <p className="text-slate-600 text-xs">Verification under combined active Load Combinations (ULS limit states). Ultimate stresses verified in compliance with {concreteCode} / {steelCode}.</p>
-                  <table className="w-full text-left text-[10px] border border-slate-300 font-mono">
-                    <thead>
-                      <tr className="bg-slate-100 border-b border-slate-300">
-                        <th className="p-1.5">Member</th>
-                        <th className="p-1.5">Section Profile</th>
-                        <th className="p-1.5 text-center">Max Unity Ratio</th>
-                        <th className="p-1.5 text-center">Status</th>
-                        <th className="p-1.5">Stress safety Limit-State Verification Equations</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {frames.map((f) => {
-                        const forces = results.frameForces[f.id];
-                        const sect = sections.find((s) => s.id === f.sectionId);
-                        const d = forces?.design;
-                        return (
-                          <tr key={f.id} className="border-b border-slate-200">
-                            <td className="p-1.5 font-bold">{f.id}</td>
-                            <td className="p-1.5">{sect?.name}</td>
-                            <td className="p-1.5 text-center font-bold">{d ? d.ratio.toFixed(3) : 'N/A'}</td>
-                            <td className="p-1.5 text-center font-bold">{d ? d.status : 'Unsolved'}</td>
-                            <td className="p-1.5 text-[9px] font-sans text-slate-600">{d ? d.detail : 'Run solution to generate.'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Slab and Footing print section */}
-                <div className="space-y-4 pt-4">
-                  <h2 className="text-sm font-bold text-[#004A99] border-b border-slate-300 pb-1 uppercase">3. Slab & Foundation Design dossier (IS 456 & IS 1904)</h2>
-                  <div className="grid grid-cols-2 gap-6">
-                    <div className="border border-slate-300 p-3 rounded">
-                      <h3 className="font-bold text-slate-800 text-[11px] border-b border-slate-200 pb-1">3.1 Two-Way Slab Reinforcement (IS 456 Annex D)</h3>
-                      <div className="space-y-1 mt-2 text-[10px]">
-                        <div>Slab Aspect ratio: <strong>{r.toFixed(2)} ({isTwoWay ? 'Two-Way System' : 'One-Way System'})</strong></div>
-                        <div>Total design factored load: <strong>{totalFactoredLoad.toFixed(2)} kN/m²</strong></div>
-                        <div>Calculated maximum moment M<sub>ux</sub>: <strong>{Mux.toFixed(2)} kNm/m</strong></div>
-                        <div>Required structural steel A<sub>st</sub>: <strong>{astMain.toFixed(1)} mm²/m</strong> (Min 0.12% Gross Area applied)</div>
-                        <div className="text-[#004A99] font-bold text-[11px]">Recommended Reinforcement layout: T{slabRebarDia} @ {roundedSpacingMain}mm C/C Main steel, T8 @ {roundedSpacingDist}mm C/C distribution bars</div>
-                        <div>L/d ratio verification: <strong>{slabLx * 1000 / d_slab <= (isTwoWay ? 24 : 20) ? 'PASS' : 'FAIL'}</strong></div>
-                      </div>
-                    </div>
-                     <div className="border border-slate-300 p-3 rounded">
-                       <h3 className="font-bold text-slate-800 text-[11px] border-b border-slate-200 pb-1">
-                         3.2 Foundation Sizing & Soil Contact Verification
-                       </h3>
-                       {(() => {
-                         const fdnReport = calculateFoundationDesign(
-                           joints,
-                           frames,
-                           results,
-                           footingP,
-                           footingSbc,
-                           footingConcreteGrade,
-                           footingRebarDia,
-                           footingDepth,
-                           foundationType,
-                           isolatedWidthManual,
-                           stripWidthManual,
-                           raftLengthManual,
-                           raftWidthManual
-                         );
-
-                         if (fdnReport.selectedType === 'Isolated') {
-                           const cd = fdnReport.isolated.criticalDesign;
-                           return (
-                             <div className="space-y-1 mt-2 text-[10px] text-slate-700">
-                               <div>Foundation Class: <strong className="text-amber-800 font-bold">IS 456 Isolated Footing</strong></div>
-                               <div>Max Column Load (Service): <strong>{cd.P.toFixed(0)} kN</strong> (Ultimate Pu: {cd.Pu.toFixed(0)} kN)</div>
-                               <div>Safe Bearing Capacity (SBC): <strong>{footingSbc} kN/m²</strong></div>
-                               <div className="text-[#004A99] font-bold text-[10px]">Design Footprint: {cd.sideRounded.toFixed(2)}m × {cd.sideRounded.toFixed(2)}m (Depth: {footingDepth}mm)</div>
-                               <div>Max Soil Pressure: <strong>{cd.actualPressure.toFixed(1)} kN/m²</strong> ({cd.sbcStatus})</div>
-                               <div>Punching Shear: <strong>{cd.punchingStress.toFixed(2)} MPa</strong> (Limit: {(0.25 * Math.sqrt(footingConcreteGrade)).toFixed(2)} MPa)</div>
-                             </div>
-                           );
-                         }
-
-                         if (fdnReport.selectedType === 'Strip') {
-                           const sd = fdnReport.strip.designs[0] || { length: 4.5, P_total: footingP * 2, widthProvided: 1.2, actualPressure: 110, sbcStatus: 'PASS', spacingTransverse: 150 };
-                           return (
-                             <div className="space-y-1 mt-2 text-[10px] text-slate-700">
-                               <div>Foundation Class: <strong className="text-amber-800 font-bold">Continuous Strip Footing</strong></div>
-                               <div>Total Combined Load: <strong>{sd.P_total.toFixed(0)} kN</strong></div>
-                               <div>Strip Length × Width: <strong>{sd.length.toFixed(1)}m × {sd.widthProvided.toFixed(1)}m</strong></div>
-                               <div>Soil Pressure: <strong>{sd.actualPressure.toFixed(1)} kN/m²</strong> ({sd.sbcStatus})</div>
-                               <div className="text-[#004A99] font-bold text-[10px]">Reinforcement: T{footingRebarDia} @ {sd.spacingTransverse}mm C/C Transverse</div>
-                             </div>
-                           );
-                         }
-
-                         if (fdnReport.selectedType === 'Raft') {
-                           const rd = fdnReport.raft;
-                           return (
-                             <div className="space-y-1 mt-2 text-[10px] text-slate-700">
-                               <div>Foundation Class: <strong className="text-indigo-800 font-bold">IS 1904 Combined Raft / Mat</strong></div>
-                               <div>Total Vertical Load: <strong>{rd.P_total.toFixed(0)} kN</strong></div>
-                               <div>Dimensions: <strong>{rd.length.toFixed(1)}m × {rd.width.toFixed(1)}m</strong></div>
-                               <div>Avg Soil Pressure: <strong>{rd.actualPressure.toFixed(1)} kN/m²</strong> (Limit: {footingSbc}, {rd.sbcStatus})</div>
-                               <div>Mesh Reinforcement: <strong className="text-[#004A99]">T{Math.max(12, footingRebarDia)} @ {rd.spacingDir1}mm C/C</strong></div>
-                             </div>
-                           );
-                         }
-
-                         return (
-                           <div className="space-y-1.5 mt-2 text-[10px] text-slate-700">
-                             <div>Foundation Class: <strong className="text-rose-800 font-bold">IS 2911 Pile Foundation</strong></div>
-                             <p className="text-slate-600 leading-normal font-sans italic">
-                               {fdnReport.pile.message}
-                             </p>
-                           </div>
-                         );
-                       })()}
-                     </div>
-                  </div>
-
-                  {/* Complete detailed Foundation Schedule table in the print output */}
-                  <div className="space-y-1.5 pt-2">
-                    <h3 className="font-bold text-slate-800 text-[10px] uppercase">3.3 Detailed Foundation Design Schedule</h3>
-                    {(() => {
-                      const fdnReport = calculateFoundationDesign(
-                        joints,
-                        frames,
-                        results,
-                        footingP,
-                        footingSbc,
-                        footingConcreteGrade,
-                        footingRebarDia,
-                        footingDepth,
-                        foundationType,
-                        isolatedWidthManual,
-                        stripWidthManual,
-                        raftLengthManual,
-                        raftWidthManual
-                      );
-
-                      if (fdnReport.selectedType === 'Isolated') {
-                        return (
-                          <table className="w-full text-left text-[9px] border border-slate-300 font-mono">
-                            <thead>
-                              <tr className="bg-slate-100 border-b border-slate-300">
-                                <th className="p-1">Footing ID</th>
-                                <th className="p-1">Location</th>
-                                <th className="p-1 text-right">Service P (kN)</th>
-                                <th className="p-1 text-right">Ultimate Pu (kN)</th>
-                                <th className="p-1 text-center">Design Footprint</th>
-                                <th className="p-1 text-right">Soil Pressure</th>
-                                <th className="p-1 text-center">Mesh Rebar Detail</th>
-                                <th className="p-1 text-center">Punching Stress</th>
-                                <th className="p-1 text-center">Status</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {fdnReport.isolated.designs.map((fd) => (
-                                <tr key={fd.jointId} className="border-b border-slate-200">
-                                  <td className="p-1 font-bold">{fd.jointId}</td>
-                                  <td className="p-1 text-slate-500">X={fd.x.toFixed(1)}m, Z={fd.z.toFixed(1)}m</td>
-                                  <td className="p-1 text-right font-bold">{fd.P.toFixed(1)}</td>
-                                  <td className="p-1 text-right text-slate-500">{fd.Pu.toFixed(1)}</td>
-                                  <td className="p-1 text-center font-bold">{fd.sideRounded.toFixed(2)}m x {fd.sideRounded.toFixed(2)}m</td>
-                                  <td className="p-1 text-right font-bold text-emerald-800">{fd.actualPressure.toFixed(1)} kN/m²</td>
-                                  <td className="p-1 text-center font-bold text-[#004A99]">T{footingRebarDia} @ {fd.spacingRounded}mm C/C</td>
-                                  <td className="p-1 text-center">{fd.punchingStress.toFixed(2)} MPa</td>
-                                  <td className="p-1 text-center font-bold text-emerald-800">{fd.sbcStatus}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        );
-                      }
-
-                      if (fdnReport.selectedType === 'Strip') {
-                        return (
-                          <table className="w-full text-left text-[9px] border border-slate-300 font-mono">
-                            <thead>
-                              <tr className="bg-slate-100 border-b border-slate-300">
-                                <th className="p-1">Strip Mark</th>
-                                <th className="p-1">Supported Nodes</th>
-                                <th className="p-1 text-right">Combined P (kN)</th>
-                                <th className="p-1 text-right">Ultimate Pu (kN)</th>
-                                <th className="p-1 text-center">Plan Dimensions</th>
-                                <th className="p-1 text-right">Soil Pressure</th>
-                                <th className="p-1 text-center">Transverse Main Steel</th>
-                                <th className="p-1 text-center">Punching Shear</th>
-                                <th className="p-1 text-center">Status</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {fdnReport.strip.designs.map((sd) => (
-                                <tr key={sd.id} className="border-b border-slate-200">
-                                  <td className="p-1 font-bold">{sd.id}</td>
-                                  <td className="p-1 text-slate-600 max-w-[120px] truncate">{sd.joints.join(', ')}</td>
-                                  <td className="p-1 text-right font-bold">{sd.P_total.toFixed(1)}</td>
-                                  <td className="p-1 text-right text-slate-500">{sd.Pu_total.toFixed(1)}</td>
-                                  <td className="p-1 text-center font-bold">{sd.length.toFixed(2)}m × {sd.widthProvided.toFixed(2)}m</td>
-                                  <td className="p-1 text-right font-bold text-emerald-800">{sd.actualPressure.toFixed(1)} kN/m²</td>
-                                  <td className="p-1 text-center font-bold text-[#004A99]">T{footingRebarDia} @ {sd.spacingTransverse}mm C/C</td>
-                                  <td className="p-1 text-center">{sd.punchingStress.toFixed(2)} MPa</td>
-                                  <td className="p-1 text-center font-bold text-emerald-800">{sd.sbcStatus}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        );
-                      }
-
-                      if (fdnReport.selectedType === 'Raft') {
-                        return (
-                          <div className="border border-slate-300 p-3 rounded font-sans text-[10px] space-y-1.5 bg-white">
-                            <div className="grid grid-cols-2 gap-4">
-                              <div>
-                                <div>Total Combined Axial Load: <strong>{fdnReport.raft.P_total.toFixed(1)} kN</strong></div>
-                                <div>Raft Sizing: <strong>{fdnReport.raft.length.toFixed(2)}m × {fdnReport.raft.width.toFixed(2)}m</strong></div>
-                              </div>
-                              <div>
-                                <div>Average Bearing Pressure: <strong>{fdnReport.raft.actualPressure.toFixed(1)} kN/m²</strong></div>
-                                <div>Status: <strong className="text-emerald-800">{fdnReport.raft.sbcStatus} (Limit: {footingSbc} kN/m²)</strong></div>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div className="border border-slate-300 p-3 rounded font-sans text-[10px] space-y-1.5 bg-white">
-                          <p className="italic text-slate-600">{fdnReport.pile.message}</p>
-                          <div className="grid grid-cols-3 gap-3 pt-1">
-                            <div>Total Pile Caps: <strong>{numFootings} Nos</strong></div>
-                            <div>Pile Diameter: <strong>450 mm</strong></div>
-                            <div>Design Depth: <strong>12.0 m</strong></div>
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                </div>
-
-                <div style={{ pageBreakBefore: 'always' }} />
-
-                {/* BOQ print section */}
-                <div className="space-y-2">
-                  <h2 className="text-sm font-bold text-[#004A99] border-b border-slate-300 pb-1 uppercase">4. Bill of Quantities (BOQ) Take-off & Material Cost Estimate</h2>
-                  <table className="w-full text-left text-[9px] border border-slate-300 font-mono">
-                    <thead>
-                      <tr className="bg-slate-100 border-b border-slate-300">
-                        <th className="p-1.5 text-left">Item Code</th>
-                        <th className="p-1.5 text-left">CPWD DSR Schedule Item Description (IS-1200)</th>
-                        <th className="p-1.5 text-right">Quantity</th>
-                        <th className="p-1.5 text-center">Unit</th>
-                        <th className="p-1.5 text-right">Rate (₹)</th>
-                        <th className="p-1.5 text-right">Amount (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {/* CPWD Earthwork Head */}
-                      <tr className="bg-slate-50 border-b border-slate-300 font-bold text-slate-800">
-                        <td className="p-1.5" colSpan={6}>SUB-HEAD II: EARTH WORK (As per IS-1200 Part I)</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 2.8.1</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Earthwork in excavation in foundation trenches of width up to 1.5 m, including getting out, ramming, and disposal of surplus excavated earth up to 1.5 m depth.
-                        </td>
-                        <td className="p-1.5 text-right">{totalExcavationVolume.toFixed(2)}</td>
-                        <td className="p-1.5 text-center">m³</td>
-                        <td className="p-1.5 text-right">350</td>
-                        <td className="p-1.5 text-right font-bold">{costExcavation.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-
-                      {/* CPWD RCC Head */}
-                      <tr className="bg-slate-50 border-b border-slate-300 font-bold text-slate-800">
-                        <td className="p-1.5" colSpan={6}>SUB-HEAD V: REINFORCED CEMENT CONCRETE (As per IS-1200 Part II & V)</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.1.1</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Providing and laying in position machine-mixed design mix M25 grade concrete in foundations and isolated footings, excluding cost of centering, shuttering, and steel reinforcement.
-                        </td>
-                        <td className="p-1.5 text-right">{rccFootingVol.toFixed(2)}</td>
-                        <td className="p-1.5 text-center">m³</td>
-                        <td className="p-1.5 text-right">{rateRccFooting.toFixed(0)}</td>
-                        <td className="p-1.5 text-right font-bold">{costFootingConcrete.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.1.2</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          RCC M25 grade in columns, pillars, and piers, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
-                        </td>
-                        <td className="p-1.5 text-right">{rccColumnVol.toFixed(2)}</td>
-                        <td className="p-1.5 text-center">m³</td>
-                        <td className="p-1.5 text-right">{rateRccColumn.toFixed(0)}</td>
-                        <td className="p-1.5 text-right font-bold">{costColumnConcrete.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.1.3</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          RCC M25 grade in beams, plinth beams, and girders, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
-                        </td>
-                        <td className="p-1.5 text-right">{rccBeamVol.toFixed(2)}</td>
-                        <td className="p-1.5 text-center">m³</td>
-                        <td className="p-1.5 text-right">{rateRccBeam.toFixed(0)}</td>
-                        <td className="p-1.5 text-right font-bold">{costBeamConcrete.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.1.4</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          RCC M25 grade in suspended floors, roofs, slabs, and balconies, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.
-                        </td>
-                        <td className="p-1.5 text-right">{rccSlabVol.toFixed(2)}</td>
-                        <td className="p-1.5 text-center">m³</td>
-                        <td className="p-1.5 text-right">{rateRccSlab.toFixed(0)}</td>
-                        <td className="p-1.5 text-right font-bold">{costSlabConcrete.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-
-                      {/* CPWD Formwork Head */}
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.9.1</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: Isolated footings and foundations bases.
-                        </td>
-                        <td className="p-1.5 text-right">{footingFormworkArea.toFixed(1)}</td>
-                        <td className="p-1.5 text-center">m²</td>
-                        <td className="p-1.5 text-right">{rateFormworkFooting}</td>
-                        <td className="p-1.5 text-right font-bold">{costFormworkFooting.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.9.2</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Centering and shuttering (formwork) using waterproof plywood for: Columns, pillars, and piers.
-                        </td>
-                        <td className="p-1.5 text-right">{columnFormworkArea.toFixed(1)}</td>
-                        <td className="p-1.5 text-center">m²</td>
-                        <td className="p-1.5 text-right">{rateFormworkColumn}</td>
-                        <td className="p-1.5 text-right font-bold">{costFormworkColumn.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.9.3</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Centering and shuttering (formwork) using waterproof plywood for: Beams, plinth beams, and girders.
-                        </td>
-                        <td className="p-1.5 text-right">{beamFormworkArea.toFixed(1)}</td>
-                        <td className="p-1.5 text-center">m²</td>
-                        <td className="p-1.5 text-right">{rateFormworkBeam}</td>
-                        <td className="p-1.5 text-right font-bold">{costFormworkBeam.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.9.5</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Centering and shuttering (formwork) using waterproof plywood for: Suspended floors, roofs, and flat slabs.
-                        </td>
-                        <td className="p-1.5 text-right">{slabFormworkArea.toFixed(1)}</td>
-                        <td className="p-1.5 text-center">m²</td>
-                        <td className="p-1.5 text-right">{rateFormworkSlab}</td>
-                        <td className="p-1.5 text-right font-bold">{costFormworkSlab.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-
-                      {/* Reinforcement Head */}
-                      <tr className="border-b border-slate-200">
-                        <td className="p-1.5 font-bold text-[#004A99]">DSR 5.22.1</td>
-                        <td className="p-1.5 font-sans text-slate-700">
-                          Steel reinforcement for RCC work including straightening, cutting, bending, binding, placing and securing in position complete, using Thermo-Mechanically Treated (TMT) Fe 500D bars.
-                        </td>
-                        <td className="p-1.5 text-right">{totalBbsRebarWeight.toFixed(0)}</td>
-                        <td className="p-1.5 text-center">kg</td>
-                        <td className="p-1.5 text-right">{rebarRate}</td>
-                        <td className="p-1.5 text-right font-bold">{costRebar.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                      </tr>
-
-                      {/* CPWD Structural Steel Head */}
-                      {totalStructuralSteelWeight > 0 && (
-                        <>
-                          <tr className="bg-slate-50 border-b border-slate-300 font-bold text-slate-800">
-                            <td className="p-1.5" colSpan={6}>SUB-HEAD X: STEEL WORK (As per IS-1200 Part XIV)</td>
-                          </tr>
-                          <tr className="border-b border-slate-200">
-                            <td className="p-1.5 font-bold text-[#004A99]">DSR 10.1</td>
-                            <td className="p-1.5 font-sans text-slate-700">
-                              Structural steel work in single sections, including cutting, hoisting, fixing in position, and applying a priming coat of approved steel primer complete.
-                            </td>
-                            <td className="p-1.5 text-right">{totalStructuralSteelWeight.toFixed(0)}</td>
-                            <td className="p-1.5 text-center">kg</td>
-                            <td className="p-1.5 text-right">{structuralSteelRate}</td>
-                            <td className="p-1.5 text-right font-bold">{costStructuralSteel.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
-                          </tr>
-                        </>
-                      )}
-
-                      <tr className="bg-slate-100 font-bold text-xs text-slate-900 border-t-2 border-slate-400">
-                        <td className="p-2" colSpan={2}>GRAND TOTAL ESTIMATED PROJECT COST AS PER IS-1200 (INR)</td>
-                        <td className="p-2 text-right" colSpan={4}>₹ {grandTotalCostVal.toLocaleString('en-IN', {maximumFractionDigits: 0})} /-</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* BBS print section */}
-                <div className="space-y-2 pt-4">
-                  <h2 className="text-sm font-bold text-[#004A99] border-b border-slate-300 pb-1 uppercase">5. Bar Bending Schedule (BBS) Detailing dossier (IS-2502)</h2>
-                  <div className="grid grid-cols-4 gap-2 bg-slate-50 p-2 border border-slate-200 text-center font-mono">
-                    <div>Ø8mm: {weight8mm.toFixed(0)} kg</div>
-                    <div>Ø10mm: {weight10mm.toFixed(0)} kg</div>
-                    <div>Ø12mm: {weight12mm.toFixed(0)} kg</div>
-                    <div>Ø16mm: {weight16mm.toFixed(0)} kg</div>
-                  </div>
-                  <table className="w-full text-left text-[9px] border border-slate-300 font-mono mt-1">
-                    <thead>
-                      <tr className="bg-slate-100 border-b border-slate-300">
-                        <th className="p-1">Member ID / Mark</th>
-                        <th className="p-1 text-left">IS-2502 Shape Code</th>
-                        <th className="p-1 text-left">Formula</th>
-                        <th className="p-1 text-center">Sketch</th>
-                        <th className="p-1 text-center">Ø (mm)</th>
-                        <th className="p-1">Spacing/Nos</th>
-                        <th className="p-1 text-right">Cut L (m)</th>
-                        <th className="p-1 text-center">Members</th>
-                        <th className="p-1 text-center font-bold">Bars/Mem</th>
-                        <th className="p-1 text-right font-bold">Tot L (m)</th>
-                        <th className="p-1 text-right font-bold text-[#004A99]">Tot Wt (kg)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bbsRows.map((r, idx) => (
-                        <tr key={idx} className="border-b border-slate-200">
-                          <td className="p-1 font-bold">{r.member}</td>
-                          <td className="p-1 font-sans text-amber-950 font-bold">{r.shapeCode} ({r.shapeName})</td>
-                          <td className="p-1 font-mono text-[8px]">{r.bendingFormula}</td>
-                          <td className="p-1 text-center"><div className="w-12 h-6 mx-auto flex items-center justify-center"><BbsShapeSketch shapeCode={r.is2502ShapeCode} /></div></td>
-                          <td className="p-1 text-center font-bold">{r.dia}</td>
-                          <td className="p-1">{r.spacingOrCount}</td>
-                          <td className="p-1 text-right font-bold">{r.cutLength.toFixed(2)}</td>
-                          <td className="p-1 text-center">{r.membersCount}</td>
-                          <td className="p-1 text-center">{r.barsPerMember}</td>
-                          <td className="p-1 text-right">{r.totalLength.toFixed(1)}</td>
-                          <td className="p-1 text-right font-bold text-[#004A99]">{r.totalWeight.toFixed(1)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="pt-8 border-t border-slate-400 text-center text-slate-400 text-[8px] font-mono flex justify-between">
-                  <span>Structural Design Dossier end of dossier</span>
-                  <span>Digitally certified structural design output</span>
-                </div>
-              </div>
-              )}
-
               {/* TAB 6: STRUCTURAL DETAILING */}
               {reportTab === 'detailing' && (
-                <StructuralDetailing 
+                <StructuralDetailing
                   joints={joints}
-                  beams={beams} 
-                  columns={columns}
+                  beams={concreteBeams}
+                  columns={concreteColumns}
                   sections={sections}
                   bbsRows={bbsRows}
-                  fdnReport={fdnReport} 
-                  slabLx={slabLx} 
-                  slabLy={slabLy} 
-                  slabThickness={slabThickness} 
+                  fdnReport={fdnReport}
+                  slabLx={slabLx}
+                  slabLy={slabLy}
+                  slabThickness={slabThickness}
+                  footingDepth={footingDepth}
+                  footingRebarDia={footingRebarDia}
+                  clearCoverBeam={rcDesignSpecs.clearCoverBeam}
+                  clearCoverColumn={rcDesignSpecs.clearCoverColumn}
                 />
               )}
             </div>
@@ -5282,7 +4116,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       >
                         <option value="Fixed">Fixed Support</option>
                         <option value="Pinned">Pinned Support</option>
-                        <option value="Roller">Roller Support</option>
+                        <option value="RollerX">Roller Support (Vert. Fixed)</option>
+                        <option value="RollerY">Roller Support (Horiz. Fixed)</option>
                       </select>
                     </div>
 
@@ -5497,19 +4332,26 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       </tr>
                     </thead>
                     <tbody>
-                      {combinations.map(c => (
-                        <tr key={c.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9]">
-                          <td className="p-2 font-bold text-[#004A99]">{c.id}</td>
-                          <td className="p-2 font-bold text-slate-800">{c.name}</td>
-                          <td className="p-2 text-[10px]">{c.type}</td>
-                          <td className="p-2 text-slate-600 font-bold text-[10px] leading-snug">
-                            {c.factors.map(f => {
-                              const caseName = loadCases.find(lc => lc.id === f.loadCaseId)?.name.split(' ')[0] || f.loadCaseId;
-                              return `${f.factor}x${caseName}`;
-                            }).join(' + ')}
-                          </td>
-                        </tr>
-                      ))}
+                      {combinations.map(c => {
+                        const factorsMap = c.factors as Record<string, number>;
+                        const isSLS = c.name.toLowerCase().includes('service') || Object.values(factorsMap).every(f => f <= 1.0);
+                        const factorTerms = Object.entries(factorsMap)
+                          .filter(([, factor]) => Math.abs(factor) > 1e-6)
+                          .map(([lcId, factor]) => {
+                            const caseName = loadCases.find(lc => lc.id === lcId)?.name.split(' ')[0] || lcId;
+                            return `${factor}×${caseName}`;
+                          });
+                        return (
+                          <tr key={c.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9]">
+                            <td className="p-2 font-bold text-[#004A99]">{c.id}</td>
+                            <td className="p-2 font-bold text-slate-800">{c.name}</td>
+                            <td className="p-2 text-[10px]">{isSLS ? 'SLS (Service)' : 'ULS (Strength)'}</td>
+                            <td className="p-2 text-slate-600 font-bold text-[10px] leading-snug">
+                              {factorTerms.join(' + ')}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -5567,13 +4409,24 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Terrain/Height (k2)</label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="block text-[9px] font-bold text-slate-500 uppercase">Terrain/Height (k2)</label>
+                      <label className="flex items-center gap-1 text-[9px] font-bold text-[#004A99] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={windAutoK2}
+                          onChange={(e) => setWindAutoK2(e.target.checked)}
+                        />
+                        Auto Table 2
+                      </label>
+                    </div>
                     <input
                       type="number"
                       step="0.01"
+                      disabled={windAutoK2}
                       value={windK2}
                       onChange={(e) => setWindK2(parseFloat(e.target.value) || 1.0)}
-                      className="w-full bg-white border border-[#D1D1D1] rounded p-1 font-mono text-center font-bold text-slate-800"
+                      className={`w-full border border-[#D1D1D1] rounded p-1 font-mono text-center font-bold ${windAutoK2 ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white text-slate-800'}`}
                     />
                   </div>
 
@@ -5724,10 +4577,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               </div>
               <div className="p-4 space-y-4 text-xs font-sans">
                 <p className="text-slate-500 leading-normal">
-                  Copy selected nodes or member frames linearly by specifying structural offsets (dx, dy) and the number of repetitions.
+                  Copy selected nodes or member frames linearly by specifying structural offsets (dx, dy, dz) and the number of repetitions.
                 </p>
 
-                <div className="grid grid-cols-3 gap-2 bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
+                <div className="grid grid-cols-4 gap-2 bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
                   <div className="space-y-1">
                     <label className="block text-[9px] font-bold text-slate-500 uppercase">Delta X (dx m)</label>
                     <input
@@ -5747,7 +4600,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Number of Copies</label>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Delta Z (dz m)</label>
+                    <input
+                      type="text"
+                      value={repDz}
+                      onChange={(e) => setRepDz(e.target.value)}
+                      className="w-full bg-white border border-[#D1D1D1] rounded p-1 font-mono text-center font-bold text-slate-800"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Copies</label>
                     <input
                       type="number"
                       min="1"
@@ -5913,7 +4775,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         </div>
         <div className="flex items-center gap-3 text-slate-500">
           <span>Osnap: END, MID, GRID</span>
-          <span className="bg-[#EAEAEA] text-slate-700 px-1.5 py-0.2 border border-[#C5C5C5]">2D-XZ Plane</span>
+          <span className="bg-[#EAEAEA] text-slate-700 px-1.5 py-0.2 border border-[#C5C5C5]">
+            {viewpoint === '3D' ? '3D Space Frame' : `2D-${analysisPlane} Plane`}
+          </span>
+          {results.pDeltaActive && (
+            <span className="bg-amber-50 text-amber-800 font-bold px-1.5 py-0.2 border border-amber-300">
+              P-Δ Active ({results.pDeltaIterations ?? 1} iter)
+            </span>
+          )}
           <span className="bg-[#EAEAEA] text-slate-700 px-1.5 py-0.2 border border-[#C5C5C5]">METRIC</span>
         </div>
       </footer>
