@@ -2398,7 +2398,7 @@ export default function Canvas({
               4. Choose <strong className="text-amber-500 font-bold">Assign Supports</strong>, click base joints, and select Pinned or Fixed.
             </li>
             <li>
-              5. Click <strong className="text-white bg-[#004A99] px-2 py-0.5 rounded text-[10px] font-bold">run analysis</strong> on the top bar to run the finite element analysis!
+              5. Click <strong className="text-white bg-[#004A99] px-2 py-0.5 rounded text-[10px] font-bold">run analysis</strong> on the top bar to run the Direct Stiffness Method (DSM) analysis!
             </li>
           </ul>
         </div>

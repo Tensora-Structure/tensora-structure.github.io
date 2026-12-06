@@ -28,7 +28,7 @@ export interface SteelOptimizationResult {
 /**
  * ETABS-style Iterative Steel Auto-Design / Section Optimizer:
  * Evaluates all steel frames across ULS combinations and selects the lightest passing
- * standard steel profile (IS 808 / Tata Steel / Jindal Steel), then re-runs 3D FEM analysis.
+ * standard steel profile (IS 808 / Tata Steel / Jindal Steel), then re-runs 3D DSM analysis.
  */
 export function optimizeSteelStructure(params: {
   joints: Joint[];

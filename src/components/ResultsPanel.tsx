@@ -82,7 +82,7 @@ export default function ResultsPanel({
         <div className="text-[9px] text-emerald-700 font-bold flex flex-wrap items-center justify-between gap-1.5 px-3 py-1 bg-emerald-50/50">
           <span className="flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            {is3D ? '3D FEM Solved' : '2D FEM Solved'}
+            {is3D ? '3D DSM Solved' : '2D DSM Solved'}
             {results.rigidDiaphragmActive && (
               <span className="text-[8px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded">Diaphragm</span>
             )}

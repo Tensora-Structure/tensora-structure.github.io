@@ -917,12 +917,19 @@ function evaluateMemberStations(
   mem: MemberAssemblyData,
   U: number[],
   fLocalFefRaw: number[],
-  activeLocalLoads: { type: 'UDL' | 'Point'; wx: number; wy: number; wz: number; offset: number }[]
+  activeLocalLoads: { type: 'UDL' | 'Point'; wx: number; wy: number; wz: number; offset: number }[],
+  jointsMap: Map<string, Joint>,
+  jointDegrees: Map<string, number>
 ): FrameForcesResult {
   const { frame, idxI, idxJ, axes, E, Iz, Iy, kLocalRaw, recoverDisplacements } = mem;
   const L = axes.L;
   const EIz = E * Iz;
   const EIy = E * Iy;
+
+  const nodeI = jointsMap.get(frame.nodeI);
+  const nodeJ = jointsMap.get(frame.nodeJ);
+  const isFreeTipJ = (jointDegrees.get(frame.nodeJ) || 0) <= 1 && nodeJ?.support === 'Free';
+  const isFreeTipI = (jointDegrees.get(frame.nodeI) || 0) <= 1 && nodeI?.support === 'Free';
 
   const uGlobal = [
     U[6 * idxI], U[6 * idxI + 1], U[6 * idxI + 2], U[6 * idxI + 3], U[6 * idxI + 4], U[6 * idxI + 5],
@@ -958,6 +965,7 @@ function evaluateMemberStations(
   let maxMomentY = 0;
   const maxTorsion = Math.abs(Ti);
   let maxDeflection = 0;
+  let maxRelDeflection = 0;
 
   for (let s = 0; s < numStations; s++) {
     const x = (s / (numStations - 1)) * L;
@@ -1016,8 +1024,30 @@ function evaluateMemberStations(
       }
     }
 
-    const defY_mm = (defLocalY_nodal + loadDefY) * 1000;
-    const defZ_mm = (defLocalZ_nodal + loadDefZ) * 1000;
+    const defY_m = defLocalY_nodal + loadDefY;
+    const defZ_m = defLocalZ_nodal + loadDefZ;
+    const defY_mm = defY_m * 1000;
+    const defZ_mm = defZ_m * 1000;
+
+    let baseRelY_m: number;
+    let baseRelZ_m: number;
+    if (frame.type === 'Column') {
+      // Inter-story relative lateral deflection perpendicular to column axis
+      baseRelY_m = uLocal[1];
+      baseRelZ_m = uLocal[2];
+    } else if (isFreeTipJ && !isFreeTipI) {
+      baseRelY_m = uLocal[1];
+      baseRelZ_m = uLocal[2];
+    } else if (isFreeTipI && !isFreeTipJ) {
+      baseRelY_m = uLocal[7];
+      baseRelZ_m = uLocal[8];
+    } else {
+      // Chord-relative member sag deflection between displaced ends
+      baseRelY_m = uLocal[1] * (1 - xi) + uLocal[7] * xi;
+      baseRelZ_m = uLocal[2] * (1 - xi) + uLocal[8] * xi;
+    }
+    const relDefY_mm = (defY_m - baseRelY_m) * 1000;
+    const relDefZ_mm = (defZ_m - baseRelZ_m) * 1000;
 
     stations.push({
       x,
@@ -1029,6 +1059,8 @@ function evaluateMemberStations(
       momentY: myForce,
       deflection: defY_mm,
       deflectionZ: defZ_mm,
+      relDeflection: relDefY_mm,
+      relDeflectionZ: relDefZ_mm,
     });
 
     maxAxial = Math.max(maxAxial, Math.abs(axForce));
@@ -1039,6 +1071,7 @@ function evaluateMemberStations(
     maxMoment = Math.max(maxMoment, Math.abs(mzForce));
     maxMomentY = Math.max(maxMomentY, Math.abs(myForce));
     maxDeflection = Math.max(maxDeflection, Math.hypot(defY_mm, defZ_mm));
+    maxRelDeflection = Math.max(maxRelDeflection, Math.hypot(relDefY_mm, relDefZ_mm));
   }
 
   return {
@@ -1053,7 +1086,279 @@ function evaluateMemberStations(
     maxMomentY,
     maxTorsion,
     maxDeflection,
+    maxRelDeflection,
   };
+}
+
+/**
+ * Solves Julian-Lawrence / IS 800 Annex E alignment chart for non-sway (braced) frames: K in [0.5, 1.0].
+ * Eliminates tan() poles by multiplying through by sin(alpha).
+ */
+function solveNonSwayK(GA: number, GB: number): number {
+  const ga = Math.max(0.01, Math.min(100, GA));
+  const gb = Math.max(0.01, Math.min(100, GB));
+  const gFn = (K: number) => {
+    const a = Math.PI / K;
+    const s = Math.sin(a);
+    const c = Math.cos(a);
+    return (ga * gb * 0.25) * a * a * a * s + ((ga + gb) * 0.5) * a * (s - a * c) + 2 * (1 - c) - a * s;
+  };
+  let lo = 0.5005;
+  let hi = 0.9995;
+  if (gFn(lo) >= 0) return 0.5;
+  if (gFn(hi) <= 0) return 1.0;
+  for (let it = 0; it < 28; it++) {
+    const mid = 0.5 * (lo + hi);
+    if (gFn(mid) > 0) hi = mid;
+    else lo = mid;
+  }
+  return Math.max(0.5, Math.min(1.0, 0.5 * (lo + hi)));
+}
+
+/**
+ * Solves Julian-Lawrence / IS 800 Annex E alignment chart for sway (unbraced) frames: K >= 1.0.
+ */
+function solveSwayK(GA: number, GB: number): number {
+  const ga = Math.max(0.01, Math.min(100, GA));
+  const gb = Math.max(0.01, Math.min(100, GB));
+  // Pure cantilever flagpole (fixed at one end, free/unrestrained beamless top)
+  if ((ga <= 1.5 && gb >= 50) || (gb <= 1.5 && ga >= 50)) return 2.0;
+  const gFn = (K: number) => {
+    const a = Math.PI / K;
+    const s = Math.sin(a);
+    const c = Math.cos(a);
+    return (ga * gb * a * a - 36) * s - 6 * (ga + gb) * a * c;
+  };
+  let lo = 1.0005;
+  let hi = 4.0;
+  if (gFn(hi) > 0) return 2.2;
+  for (let it = 0; it < 28; it++) {
+    const mid = 0.5 * (lo + hi);
+    if (gFn(mid) > 0) lo = mid;
+    else hi = mid;
+  }
+  return Math.max(1.0, Math.min(2.2, 0.5 * (lo + hi)));
+}
+
+/**
+ * Direct Stiffness Method (DSM) story bracing & joint rotational stiffness evaluation
+ * for automatic effective length factors Kz, Ky and sway/non-sway classification.
+ */
+function computeFrameEffectiveLengths(
+  joints: Joint[],
+  frames: Frame[],
+  slabs: Slab[],
+  memberList: MemberAssemblyData[],
+  isPlanarXY: boolean,
+  isPlanarZY: boolean
+): Map<string, { computedKz: number; computedKy: number; computedIsSway: boolean }> {
+  const result = new Map<string, { computedKz: number; computedKy: number; computedIsSway: boolean }>();
+  const jointsMap = new Map<string, Joint>();
+  for (const j of joints) jointsMap.set(j.id, j);
+
+  const nodeMembers = new Map<string, { mem: MemberAssemblyData; isEndI: boolean }[]>();
+  const horizontalLinks = new Map<string, Set<string>>();
+  for (const j of joints) {
+    nodeMembers.set(j.id, []);
+    horizontalLinks.set(j.id, new Set<string>());
+  }
+
+  for (const mem of memberList) {
+    nodeMembers.get(mem.frame.nodeI)?.push({ mem, isEndI: true });
+    nodeMembers.get(mem.frame.nodeJ)?.push({ mem, isEndI: false });
+
+    // Non-column members horizontally couple top joints (beams, rafters, purlins, girts)
+    if (mem.frame.type !== 'Column') {
+      horizontalLinks.get(mem.frame.nodeI)?.add(mem.frame.nodeJ);
+      horizontalLinks.get(mem.frame.nodeJ)?.add(mem.frame.nodeI);
+    }
+  }
+
+  // Slabs also horizontally couple perimeter corner joints on floor diaphragms
+  for (const slab of slabs) {
+    for (let i = 0; i < slab.nodeIds.length; i++) {
+      for (let j = i + 1; j < slab.nodeIds.length; j++) {
+        horizontalLinks.get(slab.nodeIds[i])?.add(slab.nodeIds[j]);
+        horizontalLinks.get(slab.nodeIds[j])?.add(slab.nodeIds[i]);
+      }
+    }
+  }
+
+  const supportsTranslationAlong = (j: Joint, dirX: number, dirZ: number): boolean => {
+    if (j.support === 'Fixed' || j.support === 'Pinned') return true;
+    if (j.support === 'RollerY') {
+      if (isPlanarZY) return Math.abs(dirZ) > 0.3 && Math.abs(dirX) < 0.7;
+      return Math.abs(dirX) > 0.3 && Math.abs(dirZ) < 0.7;
+    }
+    return false;
+  };
+
+  const isPlaneBracedForColumn = (
+    topJoint: Joint,
+    botJoint: Joint,
+    hx: number,
+    hz: number
+  ): boolean => {
+    if (supportsTranslationAlong(topJoint, hx, hz)) return true;
+    const yMin = Math.min(topJoint.y, botJoint.y);
+    const yMax = Math.max(topJoint.y, botJoint.y);
+    const colH = Math.max(0.2, yMax - yMin);
+
+    // Collect top joints of diagonal braces that span this story vertically and have component along [hx, hz]
+    const bracedTopNodes = new Set<string>();
+    for (const mem of memberList) {
+      if (mem.frame.type !== 'Brace') continue;
+      const nI = jointsMap.get(mem.frame.nodeI);
+      const nJ = jointsMap.get(mem.frame.nodeJ);
+      if (!nI || !nJ) continue;
+      const byMin = Math.min(nI.y, nJ.y);
+      const byMax = Math.max(nI.y, nJ.y);
+      const overlap = Math.min(yMax, byMax) - Math.max(yMin, byMin);
+      if (overlap < 0.4 * colH) continue;
+
+      const proj = Math.abs(mem.axes.R[0][0] * hx + mem.axes.R[0][2] * hz);
+      if (proj < 0.15) continue;
+      bracedTopNodes.add(nI.y >= nJ.y ? nI.id : nJ.id);
+    }
+
+    if (bracedTopNodes.size === 0) return false;
+    if (bracedTopNodes.has(topJoint.id)) return true;
+
+    // BFS across beams/purlins/slabs connected to topJoint
+    const visited = new Set<string>([topJoint.id]);
+    const queue: string[] = [topJoint.id];
+    let head = 0;
+    while (head < queue.length) {
+      const curr = queue[head++];
+      if (bracedTopNodes.has(curr)) return true;
+      const neighbors = horizontalLinks.get(curr);
+      if (!neighbors) continue;
+      for (const nxt of neighbors) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
+  const computeJointG = (joint: Joint, hx: number, hz: number, isBraced: boolean): number => {
+    if (joint.support === 'Fixed') return 1.0;
+    if (joint.support === 'Pinned' || joint.support === 'RollerX' || joint.support === 'RollerY') return 10.0;
+
+    // Moment rotation axis perpendicular to vertical buckling plane [hx, 0, hz] and global Y [0, 1, 0]
+    const rotAxis: [number, number, number] = [-hz, 0, hx];
+    let kcSum = 0;
+    let kbSum = 0;
+
+    const attached = nodeMembers.get(joint.id) || [];
+    for (const { mem, isEndI } of attached) {
+      const R = mem.axes.R;
+      const ex = R[0], ey = R[1], ez = R[2];
+      const L = mem.axes.L;
+      const E = mem.E;
+
+      if (mem.frame.type === 'Column') {
+        // Projection of column bending EI onto plane [hx, hz]
+        const weightY = ey[0] * hx + ey[2] * hz;
+        const weightZ = ez[0] * hx + ez[2] * hz;
+        const EI_plane = E * (mem.Iz * weightY * weightY + mem.Iy * weightZ * weightZ);
+        kcSum += EI_plane / L;
+      } else if (mem.frame.type === 'Beam') {
+        const rel = mem.frame.releases;
+        const relNearZ = isEndI ? Boolean(rel?.m3I) : Boolean(rel?.m3J);
+        const relNearY = isEndI ? Boolean(rel?.m2I) : Boolean(rel?.m2J);
+        const farJointId = isEndI ? mem.frame.nodeJ : mem.frame.nodeI;
+        const farJoint = jointsMap.get(farJointId);
+        const relFarZ = isEndI ? Boolean(rel?.m3J) : Boolean(rel?.m3I);
+
+        const dotZ = ez[0] * rotAxis[0] + ez[2] * rotAxis[2];
+        const dotY = ey[0] * rotAxis[0] + ey[2] * rotAxis[2];
+        const cosPlan = Math.abs(ex[0] * hx + ex[2] * hz);
+        if (cosPlan < 0.15) continue;
+
+        let kb = 0;
+        if (Math.abs(dotZ) >= Math.abs(dotY)) {
+          if (!relNearZ) {
+            const alpha = (farJoint?.support === 'Pinned' || farJoint?.support === 'RollerX' || farJoint?.support === 'RollerY' || relFarZ)
+              ? (isBraced ? 1.5 : 0.5)
+              : farJoint?.support === 'Fixed'
+                ? (isBraced ? 2.0 : 0.67)
+                : 1.0;
+            kb = alpha * ((E * mem.Iz * dotZ * dotZ) / L);
+          }
+        } else {
+          if (!relNearY) {
+            kb = (E * mem.Iy * dotY * dotY) / L;
+          }
+        }
+        kbSum += kb * cosPlan;
+      }
+    }
+
+    if (kbSum <= 1e-6) return 20.0;
+    return Math.max(0.05, Math.min(20.0, kcSum / kbSum));
+  };
+
+  for (const mem of memberList) {
+    if (mem.frame.type !== 'Column') {
+      result.set(mem.frame.id, { computedKz: 1.0, computedKy: 1.0, computedIsSway: false });
+      continue;
+    }
+
+    const nI = jointsMap.get(mem.frame.nodeI);
+    const nJ = jointsMap.get(mem.frame.nodeJ);
+    if (!nI || !nJ) {
+      result.set(mem.frame.id, { computedKz: 1.0, computedKy: 1.0, computedIsSway: false });
+      continue;
+    }
+    const topJoint = nI.y >= nJ.y ? nI : nJ;
+    const botJoint = nI.y >= nJ.y ? nJ : nI;
+
+    // Local bending about z (deflection along ey)
+    const ey = mem.axes.R[1];
+    const hZLen = Math.hypot(ey[0], ey[2]);
+    const hZx = hZLen > 1e-4 ? ey[0] / hZLen : 1;
+    const hZz = hZLen > 1e-4 ? ey[2] / hZLen : 0;
+
+    // Local bending about y (deflection along ez)
+    const ez = mem.axes.R[2];
+    const hYLen = Math.hypot(ez[0], ez[2]);
+    const hYx = hYLen > 1e-4 ? ez[0] / hYLen : 0;
+    const hYz = hYLen > 1e-4 ? ez[2] / hYLen : 1;
+
+    const planeZActive = !(isPlanarXY && Math.abs(hZz) > 0.9) && !(isPlanarZY && Math.abs(hZx) > 0.9);
+    const planeYActive = !(isPlanarXY && Math.abs(hYz) > 0.9) && !(isPlanarZY && Math.abs(hYx) > 0.9);
+
+    let computedKz = 1.0;
+    let isSwayZ = false;
+    if (planeZActive) {
+      const bracedZ = isPlaneBracedForColumn(topJoint, botJoint, hZx, hZz);
+      const gaZ = computeJointG(nI, hZx, hZz, bracedZ);
+      const gbZ = computeJointG(nJ, hZx, hZz, bracedZ);
+      computedKz = bracedZ ? solveNonSwayK(gaZ, gbZ) : solveSwayK(gaZ, gbZ);
+      isSwayZ = !bracedZ;
+    }
+
+    let computedKy = 1.0;
+    let isSwayY = false;
+    if (planeYActive) {
+      const bracedY = isPlaneBracedForColumn(topJoint, botJoint, hYx, hYz);
+      const gaY = computeJointG(nI, hYx, hYz, bracedY);
+      const gbY = computeJointG(nJ, hYx, hYz, bracedY);
+      computedKy = bracedY ? solveNonSwayK(gaY, gbY) : solveSwayK(gaY, gbY);
+      isSwayY = !bracedY;
+    }
+
+    result.set(mem.frame.id, {
+      computedKz: Number(computedKz.toFixed(3)),
+      computedKy: Number(computedKy.toFixed(3)),
+      computedIsSway: isSwayZ || isSwayY,
+    });
+  }
+
+  return result;
 }
 
 /**
@@ -1499,6 +1804,15 @@ export function solveStructure3D(
     });
   }
 
+  const jointsMap = new Map<string, Joint>();
+  for (const j of joints) jointsMap.set(j.id, j);
+  const jointDegrees = new Map<string, number>();
+  for (const f of frames) {
+    jointDegrees.set(f.nodeI, (jointDegrees.get(f.nodeI) || 0) + 1);
+    jointDegrees.set(f.nodeJ, (jointDegrees.get(f.nodeJ) || 0) + 1);
+  }
+  const effLengthMap = computeFrameEffectiveLengths(joints, frames, slabs, memberList, isPlanarXY, isPlanarZY);
+
   // Check unloaded orphan joint loads once
   for (const j of joints) {
     const hasLoad = j.loads.some((jl) => Math.hypot(jl.fx || 0, jl.fy || 0, jl.fz || 0, jl.mx || 0, jl.my || 0, jl.mz || 0) > 1e-9);
@@ -1822,7 +2136,9 @@ export function solveStructure3D(
         mem,
         U,
         memberFefs[mIdx].fLocalFefRaw,
-        memberFefs[mIdx].activeLocalLoads
+        memberFefs[mIdx].activeLocalLoads,
+        jointsMap,
+        jointDegrees
       );
     }
 
@@ -1848,14 +2164,18 @@ export function solveStructure3D(
   for (const mem of memberList) {
     const fId = mem.frame.id;
     const hasSupportingSlab = slabSupportedFrameIds.has(fId);
+    const kInfo = effLengthMap.get(fId);
+    const isCantilever =
+      ((jointDegrees.get(mem.frame.nodeJ) || 0) <= 1 && jointsMap.get(mem.frame.nodeJ)?.support === 'Free') ||
+      ((jointDegrees.get(mem.frame.nodeI) || 0) <= 1 && jointsMap.get(mem.frame.nodeI)?.support === 'Free');
 
-    // Find worst SLS deflection across serviceability combinations
+    // Find worst chord-relative SLS deflection across serviceability combinations
     let slsMaxDeflMm: number | undefined = undefined;
     if (slsCombos.length > 0) {
       slsMaxDeflMm = 0;
       for (const sc of slsCombos) {
         const ff = caseResults[sc.id]?.frameForces[fId];
-        if (ff) slsMaxDeflMm = Math.max(slsMaxDeflMm, ff.maxDeflection);
+        if (ff) slsMaxDeflMm = Math.max(slsMaxDeflMm, ff.maxRelDeflection ?? ff.maxDeflection);
       }
     }
 
@@ -1879,6 +2199,10 @@ export function solveStructure3D(
           slsMaxDeflectionMm: slsMaxDeflMm,
           governingComboId: uc.id,
           governingComboName: uc.label,
+          computedKz: kInfo?.computedKz,
+          computedKy: kInfo?.computedKy,
+          computedIsSway: kInfo?.computedIsSway,
+          isCantilever,
         }
       );
       ff.design = dRes;

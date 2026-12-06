@@ -15,7 +15,7 @@
 </p>
 
 <p>
-  Tensora Structure is a fully client-side structural engineering platform that takes a project from <strong>concept to code-compliant design</strong> — with no server, no installation, and no licensing fees. Model in 2D or 3D, run a rigorous FEM analysis, perform IS-code checks for steel and RC, design slabs and foundations, generate reinforcement details, and export a complete BOQ / BBS / Excel report — all inside the browser.
+  Tensora Structure is a fully client-side structural engineering platform that takes a project from <strong>concept to code-compliant design</strong> — with no server, no installation, and no licensing fees. Model in 2D or 3D, run a rigorous Direct Stiffness Method (DSM) analysis, perform IS-code checks (IS 456 Amendments 1–6 & IS 800 Amendments 1–2) for steel and RC, design slabs and foundations, generate reinforcement details, and export a complete BOQ / BBS / Excel report — all inside the browser.
 </p>
 
 ---
@@ -43,7 +43,7 @@
 
 ## ✨ Feature Highlights
 
-### 🧮 Structural FEM Solver (2D & 3D)
+### 🧮 Structural Direct Stiffness Solver (2D & 3D DSM)
 
 | Capability | Details |
 |---|---|
@@ -138,7 +138,7 @@ Full schedule generated per support joint.
 | Language | TypeScript | ~5.8 |
 | Build Tool | Vite | 6 |
 | Styling | Tailwind CSS | 4 |
-| FEM Solver | Pure TypeScript | — |
+| DSM Solver | Pure TypeScript | — |
 | Excel Export | ExcelJS | 4 |
 | DXF Export | dxf-writer | 1 |
 | Icons | Lucide React | 0.546 |
@@ -287,8 +287,8 @@ tensora-structure/
 ├── src/
 │   ├── App.tsx                      # Root component — layout, state, routing between panels
 │   ├── types.ts                     # Canonical TypeScript type definitions
-│   ├── solver.ts                    # 2-D planar FEM solver (direct stiffness)
-│   ├── solver3D.ts                  # Full 3-D space frame FEM solver (6 DOF/node, P-Delta)
+│   ├── solver.ts                    # 2-D planar Direct Stiffness Method (DSM) solver
+│   ├── solver3D.ts                  # Full 3-D space frame DSM solver (6 DOF/node, P-Delta, Alignment-Chart K)
 │   ├── components/
 │   │   ├── Canvas.tsx               # SVG/Canvas CAD interface (joints, members, slabs)
 │   │   ├── PropertyPanel.tsx        # Context-sensitive properties & load input panel
@@ -313,7 +313,7 @@ tensora-structure/
 │                                                             │
 │  ┌──────────┐   Model    ┌────────────┐   Results           │
 │  │  Canvas  │ ─────────► │  Solver    │ ─────────►          │
-│  │  (CAD)   │            │ (FEM 2D/3D)│          │          │
+│  │  (CAD)   │            │ (DSM 2D/3D)│          │          │
 │  └──────────┘            └────────────┘          │          │
 │                                                   ▼          │
 │  ┌──────────┐            ┌────────────┐   ┌──────────────┐  │

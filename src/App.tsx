@@ -169,6 +169,70 @@ const INITIAL_SECTIONS: Section[] = [
     isColdFormed: false,
     catalogSource: 'Tata Steel',
   },
+  {
+    id: 'S8',
+    name: 'ISMB 400',
+    materialId: 'M1',
+    shape: 'I-Shape',
+    width: 0.140,
+    depth: 0.400,
+    webThickness: 0.0089,
+    flangeThickness: 0.0160,
+    rootRadius: 0.014,
+    catalogSource: 'IS 808',
+  },
+  {
+    id: 'S9',
+    name: 'ISHB 350',
+    materialId: 'M1',
+    shape: 'I-Shape',
+    width: 0.250,
+    depth: 0.350,
+    webThickness: 0.0083,
+    flangeThickness: 0.0116,
+    rootRadius: 0.012,
+    catalogSource: 'IS 808',
+  },
+  {
+    id: 'S10',
+    name: 'Concrete Beam 230x450 (IS 456 Office)',
+    materialId: 'M2',
+    shape: 'Rectangular',
+    width: 0.23,
+    depth: 0.45,
+  },
+  {
+    id: 'S11',
+    name: 'Concrete Column 300x400 (IS 456 Office)',
+    materialId: 'M2',
+    shape: 'Rectangular',
+    width: 0.30,
+    depth: 0.40,
+  },
+  {
+    id: 'S12',
+    name: 'ISMB 500',
+    materialId: 'M1',
+    shape: 'I-Shape',
+    width: 0.180,
+    depth: 0.500,
+    webThickness: 0.0102,
+    flangeThickness: 0.0172,
+    rootRadius: 0.017,
+    catalogSource: 'IS 808',
+  },
+  {
+    id: 'S13',
+    name: 'ISHB 450',
+    materialId: 'M1',
+    shape: 'I-Shape',
+    width: 0.250,
+    depth: 0.450,
+    webThickness: 0.0098,
+    flangeThickness: 0.0137,
+    rootRadius: 0.015,
+    catalogSource: 'IS 808',
+  },
 ];
 
 // --- INITIAL LOAD CASES ---
@@ -262,7 +326,7 @@ const INITIAL_FRAMES: Frame[] = [
     nodeI: 'J1',
     nodeJ: 'J2',
     type: 'Column',
-    sectionId: 'S1', // Steel section
+    sectionId: 'S6', // ISHB 250 wide-flange column
     loads: [],
   },
   {
@@ -270,20 +334,21 @@ const INITIAL_FRAMES: Frame[] = [
     nodeI: 'J2',
     nodeJ: 'J3',
     type: 'Beam',
-    sectionId: 'S2', // Concrete section
+    sectionId: 'S1', // ISMB 300 steel beam (roof/deck laterally braced)
+    steelOverrides: { unbracedLengthRatioLTB: 0 },
     loads: [
       {
         id: 'L1',
         type: 'UDL',
         direction: 'GlobalY',
-        value: 20, // 20 kN/m downward live load
+        value: 8, // 8 kN/m live load
         loadCaseId: 'LC2',
       },
       {
         id: 'L2',
         type: 'UDL',
         direction: 'GlobalY',
-        value: 12, // 12 kN/m dead load
+        value: 10, // 10 kN/m dead load
         loadCaseId: 'LC1',
       },
     ],
@@ -293,7 +358,7 @@ const INITIAL_FRAMES: Frame[] = [
     nodeI: 'J4',
     nodeJ: 'J3',
     type: 'Column',
-    sectionId: 'S1', // Steel section
+    sectionId: 'S6', // ISHB 250 wide-flange column
     loads: [],
   },
 ];
@@ -498,7 +563,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     concreteGammaS,
   ]);
 
-  // Instant ETABS-style Load Case / Combination switcher without re-solving FEM
+  // Instant ETABS-style Load Case / Combination switcher without re-solving DSM equations
   const handleSelectCaseOrCombo = (caseOrComboId: string) => {
     setDisplayedCaseId(caseOrComboId);
     if (combinations.some((c) => c.id === caseOrComboId)) {
@@ -687,14 +752,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       ? opt.changedMembers.slice(0, 8).map((c) => `• ${c.frameId}: ${c.oldSectionName} -> ${c.newSectionName} (U.C. ${(c.newRatio * 100).toFixed(0)}%)`).join('\n')
       : 'All steel members already near optimum.';
     alert(
-      `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} FEM pass(es) (${!anyFail ? 'All Steel PASS <= 0.90' : 'Max available catalog reached'}):\n${changedSummary}`
+      `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 0.90' : 'Max available catalog reached'}):\n${changedSummary}`
     );
   };
 
   // CAD Action: Perform code member design checking (IS 800 / IS 456)
   const handleRunDesignChecks = () => {
     if (!results.isAnalyzed) {
-      alert("Error: Structural Finite Element analysis must be run first.\n\nPlease click 'run analysis' in the top toolbar first before running member design checks.");
+      alert("Error: Direct Stiffness Method (DSM) structural analysis must be run first.\n\nPlease click 'run analysis' in the top toolbar first before running member design checks.");
       return;
     }
     setIsDesigned(true);
@@ -768,7 +833,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             nodeI: idNodeBelow,
             nodeJ: idNodeCurrent,
             type: 'Column',
-            sectionId: 'S3', // concrete column
+            sectionId: 'S11', // concrete column 300x400 (IS 456 Office)
             loads: [],
           });
 
@@ -780,20 +845,20 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               nodeI: idNodePrev,
               nodeJ: idNodeCurrent,
               type: 'Beam',
-              sectionId: 'S2', // concrete beam
+              sectionId: 'S10', // concrete beam 230x450 (IS 456 Office)
               loads: [
                 {
                   id: `L_B${beamCount}_D`,
                   type: 'UDL',
                   direction: 'GlobalY',
-                  value: 18.0, // dead loads
+                  value: 12.0, // office dead + partition loads
                   loadCaseId: 'LC1',
                 },
                 {
                   id: `L_B${beamCount}_L`,
                   type: 'UDL',
                   direction: 'GlobalY',
-                  value: 25.0, // heavy office live load
+                  value: 10.0, // office live load
                   loadCaseId: 'LC2',
                 },
               ],
@@ -963,7 +1028,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               nodeI: idNodeBelow,
               nodeJ: idNodeCurrent,
               type: 'Column',
-              sectionId: 'S3', 
+              sectionId: 'S11', 
               loads: [],
             });
 
@@ -981,7 +1046,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 nodeI: idNodePrev,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
-                sectionId: 'S2',
+                sectionId: 'S10',
                 loads: [
                   { id: `L_BX${bNum}_D`, type: 'UDL', direction: 'GlobalY', value: Number(wallLoadWizard.toFixed(2)), loadCaseId: 'LC1' }
                 ],
@@ -998,7 +1063,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 nodeI: idNodePrevZ,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
-                sectionId: 'S2',
+                sectionId: 'S10',
                 loads: [
                   { id: `L_BZ${bNum}_D`, type: 'UDL', direction: 'GlobalY', value: Number(wallLoadWizard.toFixed(2)), loadCaseId: 'LC1' }
                 ],
@@ -1131,7 +1196,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               nodeI: idNodeBelow,
               nodeJ: idNodeCurrent,
               type: 'Column',
-              sectionId: 'S1', // Steel Section
+              sectionId: 'S9', // ISHB 350 wide-flange steel column for multi-story commercial frame
               loads: [],
             });
 
@@ -1144,7 +1209,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 nodeI: idNodePrev,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
-                sectionId: 'S1', // Steel Section
+                sectionId: 'S1', // ISMB 300 steel beam
                 loads: [
                   {
                     id: `L_BX${bNum}_D`,
@@ -1170,7 +1235,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   nodeI: `Node_S${story - 1}_X${bay - 1}_Z${zBay}`,
                   nodeJ: idNodeCurrent,
                   type: 'Brace',
-                  sectionId: 'S1',
+                  sectionId: 'S7', // SHS 150x150x6.0 hollow brace
+                  releases: { m3I: true, m3J: true, m2I: true, m2J: true },
                   loads: [],
                 });
               }
@@ -1185,7 +1251,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 nodeI: idNodePrevZ,
                 nodeJ: idNodeCurrent,
                 type: 'Beam',
-                sectionId: 'S1',
+                sectionId: 'S1', // ISMB 300 steel beam
                 loads: [
                   {
                     id: `L_BZ${bNum}_D`,
@@ -1211,7 +1277,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   nodeI: `Node_S${story - 1}_X${bay}_Z${zBay - 1}`,
                   nodeJ: idNodeCurrent,
                   type: 'Brace',
-                  sectionId: 'S1',
+                  sectionId: 'S7', // SHS 150x150x6.0 hollow brace
+                  releases: { m3I: true, m3J: true, m2I: true, m2J: true },
                   loads: [],
                 });
               }
@@ -1261,6 +1328,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       const span = xCoords[xCoords.length - 1];
       const colHeight = yCoords[yCoords.length - 1];
       const ridgeHeight = colHeight + 2.0; // pitch ridge
+      const useHeavyIndustrial = span * colHeight > 110 || wizardBeamLoad > 10;
+      const whColSec = useHeavyIndustrial ? 'S13' : 'S9'; // ISHB 450 / ISHB 350
+      const whRafSec = span > 15 || wizardBeamLoad > 10 || colHeight > 7.5 ? 'S12' : 'S8'; // ISMB 500 / ISMB 400
+      const eaveWindKn = Number((colHeight * 2.5).toFixed(1));
 
       // Generate joints for multiple frames spaced in Z
       for (let zBay = 0; zBay <= wizardZBays; zBay++) {
@@ -1271,17 +1342,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         newJoints.push({ id: `Port_B1_Z${zBay}`, x: span, y: colHeight, z: zVal, support: 'Free', loads: [] });
         newJoints.push({ id: `Port_B0_Z${zBay}`, x: span, y: 0.0, z: zVal, support: wizardSupport, loads: [] });
 
-        // Columns
-        newFrames.push({ id: `Col_Left_Z${zBay}`, nodeI: `Port_A0_Z${zBay}`, nodeJ: `Port_A1_Z${zBay}`, type: 'Column', sectionId: 'S1', loads: [] });
-        newFrames.push({ id: `Col_Right_Z${zBay}`, nodeI: `Port_B0_Z${zBay}`, nodeJ: `Port_B1_Z${zBay}`, type: 'Column', sectionId: 'S1', loads: [] });
+        // Columns (ISHB 350 / ISHB 450 wide-flange columns)
+        newFrames.push({ id: `Col_Left_Z${zBay}`, nodeI: `Port_A0_Z${zBay}`, nodeJ: `Port_A1_Z${zBay}`, type: 'Column', sectionId: whColSec, loads: [] });
+        newFrames.push({ id: `Col_Right_Z${zBay}`, nodeI: `Port_B0_Z${zBay}`, nodeJ: `Port_B1_Z${zBay}`, type: 'Column', sectionId: whColSec, loads: [] });
 
-        // Rafters (pitched beams)
+        // Rafters (pitched beams, ISMB 400 / ISMB 500 laterally restrained at purlin intervals)
         newFrames.push({
           id: `Rafter_Left_Z${zBay}`,
           nodeI: `Port_A1_Z${zBay}`,
           nodeJ: `Port_Ridge_Z${zBay}`,
           type: 'Beam',
-          sectionId: 'S1',
+          sectionId: whRafSec,
+          steelOverrides: { unbracedLengthRatioLTB: 0.25 },
           loads: [
             {
               id: `L_Raf_L1_Z${zBay}`,
@@ -1297,7 +1369,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           nodeI: `Port_Ridge_Z${zBay}`,
           nodeJ: `Port_B1_Z${zBay}`,
           type: 'Beam',
-          sectionId: 'S1',
+          sectionId: whRafSec,
+          steelOverrides: { unbracedLengthRatioLTB: 0.25 },
           loads: [
             {
               id: `L_Raf_R1_Z${zBay}`,
@@ -1309,22 +1382,42 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           ],
         });
 
-        // Wind load on eave
+        // Wind load on eave (IS 875 Part 3 tributary wind force)
         const eaveNode = newJoints.find(j => j.id === `Port_A1_Z${zBay}`);
         if (eaveNode) {
           eaveNode.loads.push({
-            fx: 30.0,
+            fx: eaveWindKn,
             fy: 0,
             mz: 0,
             loadCaseId: 'LC3',
           });
         }
 
-        // Purlins/Girts in Z direction connecting the portal frames
+        // Purlins/Girts & Longitudinal Wall Bracing in Z direction
         if (zBay > 0) {
-          newFrames.push({ id: `Girt_Eave_Left_Z${zBay}`, nodeI: `Port_A1_Z${zBay - 1}`, nodeJ: `Port_A1_Z${zBay}`, type: 'Beam', sectionId: 'S1', loads: [] });
-          newFrames.push({ id: `Purlin_Ridge_Z${zBay}`, nodeI: `Port_Ridge_Z${zBay - 1}`, nodeJ: `Port_Ridge_Z${zBay}`, type: 'Beam', sectionId: 'S1', loads: [] });
-          newFrames.push({ id: `Girt_Eave_Right_Z${zBay}`, nodeI: `Port_B1_Z${zBay - 1}`, nodeJ: `Port_B1_Z${zBay}`, type: 'Beam', sectionId: 'S1', loads: [] });
+          newFrames.push({ id: `Girt_Eave_Left_Z${zBay}`, nodeI: `Port_A1_Z${zBay - 1}`, nodeJ: `Port_A1_Z${zBay}`, type: 'Beam', sectionId: 'S5', loads: [] });
+          newFrames.push({ id: `Purlin_Ridge_Z${zBay}`, nodeI: `Port_Ridge_Z${zBay - 1}`, nodeJ: `Port_Ridge_Z${zBay}`, type: 'Beam', sectionId: 'S5', loads: [] });
+          newFrames.push({ id: `Girt_Eave_Right_Z${zBay}`, nodeI: `Port_B1_Z${zBay - 1}`, nodeJ: `Port_B1_Z${zBay}`, type: 'Beam', sectionId: 'S5', loads: [] });
+          if (zBay === 1 || zBay === wizardZBays) {
+            newFrames.push({
+              id: `Brace_Wall_Left_Z${zBay}`,
+              nodeI: `Port_A0_Z${zBay - 1}`,
+              nodeJ: `Port_A1_Z${zBay}`,
+              type: 'Brace',
+              sectionId: 'S7',
+              releases: { m3I: true, m3J: true, m2I: true, m2J: true },
+              loads: [],
+            });
+            newFrames.push({
+              id: `Brace_Wall_Right_Z${zBay}`,
+              nodeI: `Port_B0_Z${zBay - 1}`,
+              nodeJ: `Port_B1_Z${zBay}`,
+              type: 'Brace',
+              sectionId: 'S7',
+              releases: { m3I: true, m3J: true, m2I: true, m2J: true },
+              loads: [],
+            });
+          }
         }
       }
 
@@ -4696,7 +4789,20 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     ].map((t) => (
                       <button
                         key={t.id}
-                        onClick={() => setWizardType(t.id as any)}
+                        onClick={() => {
+                          setWizardType(t.id as any);
+                          if (t.id === 'warehouse') {
+                            setWizardXSpacings('16');
+                            setWizardYSpacings('6.5');
+                            setWizardZSpacings('5, 5, 5');
+                            setWizardBeamLoad(6.0);
+                          } else {
+                            setWizardXSpacings('5, 5, 5');
+                            setWizardYSpacings('3.2, 3.2, 3.2');
+                            setWizardZSpacings('4, 4');
+                            setWizardBeamLoad(15.0);
+                          }
+                        }}
                         className={`flex flex-col items-center p-3 rounded border text-center cursor-pointer transition-all ${
                           wizardType === t.id
                             ? 'bg-[#E8F0FE] border-[#004A99] text-[#004A99] font-bold shadow-sm'
@@ -5482,13 +5588,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
-                  ⚙️ FEM Solver & P-Delta Settings
+                  ⚙️ Direct Stiffness (DSM) & P-Delta Settings
                 </span>
                 <button onClick={() => setShowSolverModal(false)} className="text-white hover:text-slate-200 font-bold text-sm">✕</button>
               </div>
               <div className="p-4 space-y-4 text-xs">
                 <p className="text-slate-500 leading-normal">
-                  Configure the linear static FEM equation solver tolerance and enable Second-Order geometric stiffness P-Delta checks.
+                  Configure the linear static Direct Stiffness Method ([K]&#123;&#916;&#125; = &#123;F&#125;) solver tolerance and enable Second-Order geometric stiffness P-Delta checks.
                 </p>
 
                 <div className="bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1] space-y-3">

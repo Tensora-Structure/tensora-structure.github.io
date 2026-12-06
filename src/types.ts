@@ -144,6 +144,8 @@ export interface FrameStationResult {
   momentY?: number; // kNm (minor moment M2 / about local Y)
   deflection: number; // mm (local Y perpendicular deflection)
   deflectionZ?: number; // mm (local Z perpendicular deflection)
+  relDeflection?: number; // mm (chord-relative local Y sag deflection for L/d checks)
+  relDeflectionZ?: number; // mm (chord-relative local Z sag deflection for L/d checks)
 }
 
 export interface SteelDesignBreakdown {
@@ -251,6 +253,13 @@ export interface FrameDesignResult {
   stirrupLegs?: number;
   stirrupSpacingMm?: number; // mm
   clearCoverMm?: number; // mm
+  torsionMomentKNm?: number; // kNm (factored design torsion)
+  eqShearKN?: number; // kN (IS 456 Cl. 41.3.1 Ve)
+  ldActual?: number; // Actual span / effective depth ratio
+  ldLimit?: number; // Allowable span / effective depth limit (IS 456 Cl. 23.2.1 with kt, kc)
+  columnShearRatio?: number; // Column shear D/C ratio (IS 456 Cl. 40.2.2)
+  effectiveLengthFactorZ?: number; // Computed or overridden Kz
+  effectiveLengthFactorY?: number; // Computed or overridden Ky
 }
 
 export interface FrameForcesResult {
@@ -265,6 +274,7 @@ export interface FrameForcesResult {
   maxMomentY?: number;
   maxTorsion?: number;
   maxDeflection: number;
+  maxRelDeflection?: number; // max chord-relative perpendicular deflection (mm)
   design?: FrameDesignResult;
 }
 
