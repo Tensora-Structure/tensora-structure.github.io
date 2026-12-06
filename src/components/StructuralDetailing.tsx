@@ -2,13 +2,17 @@ import React, { useEffect, useState } from 'react';
 import DxfWriter from 'dxf-writer';
 import { BBSRecord } from '../lib/projectReportEngine';
 import { FoundationReport } from '../lib/foundationEngine';
-import { Frame, Joint, Section } from '../types';
+import { getSectionProperties3D } from '../lib/designEngine';
+import { AnalysisResults, Frame, Joint, Material, Section } from '../types';
 
 interface DetailingProps {
   joints: Joint[];
   beams: Frame[];
   columns: Frame[];
+  steelMembers?: Frame[];
   sections: Section[];
+  materials?: Material[];
+  results?: AnalysisResults;
   bbsRows: BBSRecord[];
   fdnReport: FoundationReport;
   slabLx: number;
@@ -24,7 +28,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   joints,
   beams,
   columns,
+  steelMembers = [],
   sections,
+  materials = [],
+  results,
   bbsRows,
   fdnReport,
   slabLx,
@@ -35,7 +42,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   clearCoverBeam = 25,
   clearCoverColumn = 40,
 }) => {
-  const [selectedMemberType, setSelectedMemberType] = useState<'Column' | 'Beam' | 'Slab' | 'Foundation'>('Column');
+  const [selectedMemberType, setSelectedMemberType] = useState<'Column' | 'Beam' | 'Steel' | 'Slab' | 'Foundation'>(
+    columns.length === 0 && beams.length === 0 && steelMembers.length > 0 ? 'Steel' : 'Column'
+  );
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
 
   useEffect(() => {
@@ -43,7 +52,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       if (columns.length > 0 && (!selectedMemberId || !columns.find((c) => c.id === selectedMemberId))) {
         setSelectedMemberId(columns[0].id);
       } else if (columns.length === 0) {
-        setSelectedMemberId('');
+        if (steelMembers.length > 0 && beams.length === 0) {
+          setSelectedMemberType('Steel');
+        } else {
+          setSelectedMemberId('');
+        }
       }
     } else if (selectedMemberType === 'Beam') {
       if (beams.length > 0 && (!selectedMemberId || !beams.find((b) => b.id === selectedMemberId))) {
@@ -51,8 +64,14 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       } else if (beams.length === 0) {
         setSelectedMemberId('');
       }
+    } else if (selectedMemberType === 'Steel') {
+      if (steelMembers.length > 0 && (!selectedMemberId || !steelMembers.find((s) => s.id === selectedMemberId))) {
+        setSelectedMemberId(steelMembers[0].id);
+      } else if (steelMembers.length === 0) {
+        setSelectedMemberId('');
+      }
     }
-  }, [selectedMemberType, columns, beams, selectedMemberId]);
+  }, [selectedMemberType, columns, beams, steelMembers, selectedMemberId]);
 
   const getLength = (member: Frame | undefined) => {
     if (!member) return 3;
@@ -102,6 +121,69 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       botCount: botBar ? botBar.barsPerMember : 3,
       stirrupDia: stirrup ? stirrup.dia : 8,
       stirrupSpacing: stirrup ? Math.max(50, parseInt(stirrup.spacingOrCount.replace(/[^0-9]/g, ''), 10) || 150) : 150,
+    };
+  };
+
+  const getSteelData = (frameId: string) => {
+    const member = steelMembers.find((m) => m.id === frameId);
+    if (!member) return null;
+    const sec = sections.find((s) => s.id === member.sectionId);
+    if (!sec) return null;
+    const mat = materials.find((m) => m.id === sec.materialId);
+    const props = getSectionProperties3D(sec);
+    const L = getLength(member);
+    const ff = results?.isAnalyzed ? results.frameForces[member.id] : undefined;
+    const design = ff?.design;
+    const fy = mat?.f_yield_or_c || 250;
+    const fu = mat?.fu || 410;
+
+    // IS 800 Cl. 7.4.3 Base Plate / End Plate fabrication dimensions
+    const hMm = Math.round(props.h * 1000);
+    const bMm = Math.round(props.b * 1000);
+    const twMm = Number((props.tw * 1000).toFixed(1));
+    const tfMm = Number((props.tf * 1000).toFixed(1));
+    const maxAxialComp = Math.abs(Math.min(0, ff?.minAxial ?? -(ff?.maxAxial || 100)));
+    const bpLengthMm = Math.ceil((hMm + 160) / 10) * 10;
+    const bpWidthMm = Math.ceil((bMm + 140) / 10) * 10;
+    const pedBearingMPa = 0.45 * 25; // M25 pedestal 0.45*fck
+    const wBear = Math.min(pedBearingMPa, (maxAxialComp * 1000) / Math.max(1, bpLengthMm * bpWidthMm));
+    const aCant = Math.max(50, (bpLengthMm - 0.95 * hMm) / 2);
+    const bCant = Math.max(50, (bpWidthMm - 0.80 * bMm) / 2);
+    const tBpRaw = Math.sqrt(Math.max(100, (2.5 * wBear * (aCant * aCant - 0.3 * bCant * bCant) * 1.1) / fy));
+    const bpThickMm = Math.max(16, tfMm + 4, Math.ceil(tBpRaw / 2) * 2);
+
+    // End plate bolt sizing (M20 / M24 Grade 8.8)
+    const maxV = ff?.maxShear ?? 50;
+    const maxM = ff?.maxMoment ?? 25;
+    const boltDia = maxV > 180 || maxM > 120 ? 24 : 20;
+    const endPlateThickMm = Math.max(12, Math.ceil((tfMm + 4) / 2) * 2);
+    const boltRows = hMm >= 350 ? 4 : hMm >= 220 ? 3 : 2;
+    const weldSizeMm = Math.max(5, Math.min(10, Math.ceil(twMm * 0.8)));
+
+    return {
+      id: member.id,
+      type: member.type,
+      L_m: L,
+      section: sec,
+      props,
+      fy,
+      fu,
+      hMm,
+      bMm,
+      twMm,
+      tfMm,
+      unitWeightKgM: Number((props.A * 7850).toFixed(1)),
+      paintAreaM2: Number((props.perimeter * L).toFixed(2)),
+      steelWeightKg: Number((props.A * L * 7850).toFixed(1)),
+      bpLengthMm,
+      bpWidthMm,
+      bpThickMm,
+      boltDia,
+      boltRows,
+      endPlateThickMm,
+      weldSizeMm,
+      design,
+      ff,
     };
   };
 
@@ -486,12 +568,69 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     drawDim(pX, yOffset, pX + fW, yOffset, `L = ${(fW * 1000).toFixed(0)} mm`, 0.5);
     drawDim(pX, yOffset - fW, pX, yOffset, `B = ${(fW * 1000).toFixed(0)} mm`, -0.5);
 
+    // STRUCTURAL STEEL SECTIONS & BASE PLATES (IS 800:2007)
+    if (steelMembers.length > 0) {
+      dxf.addLayer('STEEL', 5, 'CONTINUOUS');
+      dxf.addLayer('BOLTS', 1, 'CONTINUOUS');
+      yOffset -= fW + 3.0;
+      const seenSecs = new Set<string>();
+      steelMembers.forEach((sm) => {
+        const sdata = getSteelData(sm.id);
+        if (!sdata || seenSecs.has(`${sdata.section.id}-${sdata.type}`)) return;
+        seenSecs.add(`${sdata.section.id}-${sdata.type}`);
+
+        drawLabel(0, yOffset, `STEEL FABRICATION DETAIL: ${sdata.section.name} (${sdata.id}, Fe${sdata.fy})`, 0.28);
+        yOffset -= 0.7;
+
+        const scaleSec = 2.0; // draw at 2x scale in meters so small web/flanges are clearly visible
+        const hh = (sdata.hMm / 1000) * scaleSec;
+        const bb = (sdata.bMm / 1000) * scaleSec;
+        const ttw = Math.max(0.01, (sdata.twMm / 1000) * scaleSec);
+        const ttf = Math.max(0.01, (sdata.tfMm / 1000) * scaleSec);
+
+        dxf.setActiveLayer('STEEL');
+        if (sdata.section.shape === 'HollowCirc') {
+          dxf.drawCircle(hh / 2, yOffset - hh / 2, hh / 2);
+          dxf.drawCircle(hh / 2, yOffset - hh / 2, Math.max(0.01, hh / 2 - ttw));
+        } else if (sdata.section.shape === 'HollowRect') {
+          dxf.drawRect(0, yOffset - hh, bb, yOffset);
+          dxf.drawRect(ttw, yOffset - hh + ttw, bb - ttw, yOffset - ttw);
+        } else {
+          // I-Shape / Channel / Angle / Rect outline
+          dxf.drawRect(0, yOffset - ttf, bb, yOffset);
+          dxf.drawRect(0, yOffset - hh, bb, yOffset - hh + ttf);
+          dxf.drawRect(bb / 2 - ttw / 2, yOffset - hh + ttf, bb / 2 + ttw / 2, yOffset - ttf);
+        }
+
+        // Base plate / End plate alongside section
+        const plateX = Math.max(0.6, bb + 0.8);
+        const bpW = (sdata.bpWidthMm / 1000) * scaleSec;
+        const bpL = (sdata.bpLengthMm / 1000) * scaleSec;
+        dxf.setActiveLayer('STEEL');
+        dxf.drawRect(plateX, yOffset - bpL, plateX + bpW, yOffset);
+        dxf.drawRect(plateX + (bpW - bb) / 2, yOffset - (bpL + hh) / 2, plateX + (bpW + bb) / 2, yOffset - (bpL - hh) / 2);
+        dxf.setActiveLayer('BOLTS');
+        const boltOffX = bpW * 0.14;
+        const boltOffY = bpL * 0.12;
+        dxf.drawCircle(plateX + boltOffX, yOffset - boltOffY, 0.025);
+        dxf.drawCircle(plateX + bpW - boltOffX, yOffset - boltOffY, 0.025);
+        dxf.drawCircle(plateX + boltOffX, yOffset - bpL + boltOffY, 0.025);
+        dxf.drawCircle(plateX + bpW - boltOffX, yOffset - bpL + boltOffY, 0.025);
+
+        drawLabel(plateX + bpW + 0.3, yOffset - 0.15, `${sdata.hMm}x${sdata.bMm} mm (${sdata.unitWeightKgM} kg/m)`, 0.12);
+        drawLabel(plateX + bpW + 0.3, yOffset - 0.38, `Plate: ${sdata.bpLengthMm}x${sdata.bpWidthMm}x${sdata.bpThickMm} mm thk, 4-M${sdata.boltDia} Gr 8.8`, 0.12);
+        drawLabel(plateX + bpW + 0.3, yOffset - 0.61, `Weld: ${sdata.weldSizeMm}mm continuous fillet (E70XX)`, 0.12);
+
+        yOffset -= Math.max(hh, bpL) + 1.2;
+      });
+    }
+
     const dxfString = dxf.toDxfString();
     const blob = new Blob([dxfString], { type: 'application/dxf' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'Structural_Detailing_SP34.dxf';
+    a.download = 'Structural_Detailing_SP34_IS800.dxf';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -500,6 +639,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
   const currentColumn = selectedMemberType === 'Column' ? getColumnData(selectedMemberId) : null;
   const currentBeam = selectedMemberType === 'Beam' ? getBeamData(selectedMemberId) : null;
+  const currentSteel = selectedMemberType === 'Steel' ? getSteelData(selectedMemberId) : null;
 
   const renderSectionBarsX = (count: number, xStart: number, xEnd: number, yPos: number, r: number) => {
     const n = Math.max(2, count);
@@ -513,8 +653,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     <div className="space-y-4">
       <div className="flex items-center justify-between bg-white p-3 border border-[#D1D1D1] rounded-sm shadow-sm">
         <div>
-          <h3 className="font-bold text-[#004A99] uppercase text-xs">Generative Structural Detailing (IS-SP34)</h3>
-          <p className="text-[10px] text-slate-500">True-to-scale generated RC drawings compliant with IS 456, IS 13920 & SP 34</p>
+          <h3 className="font-bold text-[#004A99] uppercase text-xs">Generative Structural Detailing (IS SP 34 &amp; IS 800)</h3>
+          <p className="text-[10px] text-slate-500">True-to-scale RC rebar detailing (IS 456 / SP 34) &amp; structural steel profiles / base-plate connections (IS 800:2007)</p>
         </div>
         <button
           onClick={exportDxf}
@@ -528,8 +668,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
         {/* Sidebar */}
         <div className="w-1/4 bg-white border border-[#D1D1D1] rounded-sm flex flex-col">
           <div className="flex border-b border-[#D1D1D1] text-[10px] font-bold">
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Column' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Column')}>Columns</button>
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Beam' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Beam')}>Beams</button>
+            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Column' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Column')}>RC Col</button>
+            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Beam' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Beam')}>RC Beam</button>
+            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Steel' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Steel')}>Steel ({steelMembers.length})</button>
             <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Slab' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Slab')}>Slabs</button>
             <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Foundation' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Foundation')}>Footings</button>
           </div>
@@ -540,7 +681,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
               </button>
             ))}
             {selectedMemberType === 'Column' && columns.length === 0 && (
-              <p className="text-[10px] text-slate-400 italic p-2">No RC concrete columns in model (steel sections use IS 800 fabrication profiles).</p>
+              <p className="text-[10px] text-slate-400 italic p-2">No RC concrete columns in model (switch to Steel tab for structural steel fabrication details).</p>
             )}
             {selectedMemberType === 'Beam' && beams.map((b) => (
               <button key={b.id} onClick={() => setSelectedMemberId(b.id)} className={`w-full text-left px-2 py-1.5 text-[10px] rounded cursor-pointer ${selectedMemberId === b.id ? 'bg-[#004A99] text-white' : 'hover:bg-slate-100 text-slate-700'}`}>
@@ -549,6 +690,17 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             ))}
             {selectedMemberType === 'Beam' && beams.length === 0 && (
               <p className="text-[10px] text-slate-400 italic p-2">No RC concrete beams in model.</p>
+            )}
+            {selectedMemberType === 'Steel' && steelMembers.map((sm) => {
+              const sec = sections.find((s) => s.id === sm.sectionId);
+              return (
+                <button key={sm.id} onClick={() => setSelectedMemberId(sm.id)} className={`w-full text-left px-2 py-1.5 text-[10px] rounded cursor-pointer ${selectedMemberId === sm.id ? 'bg-[#004A99] text-white' : 'hover:bg-slate-100 text-slate-700'}`}>
+                  <span className="font-bold">{sm.id}</span> · {sm.type} ({sec?.name || sm.sectionId})
+                </button>
+              );
+            })}
+            {selectedMemberType === 'Steel' && steelMembers.length === 0 && (
+              <p className="text-[10px] text-slate-400 italic p-2">No structural steel members assigned yet.</p>
             )}
             {selectedMemberType === 'Slab' && (
               <button className="w-full text-left px-2 py-1.5 text-[10px] rounded bg-[#004A99] text-white">
@@ -639,6 +791,157 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   </svg>
                   <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 text-[9px] text-slate-700 font-bold whitespace-nowrap">
                     SECTION ({currentBeam.B} x {currentBeam.D} mm, Span {(currentBeam.L / 1000).toFixed(2)}m)
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {selectedMemberType === 'Steel' && currentSteel && (
+            <div className="h-full flex flex-col items-center justify-start w-full gap-4 overflow-auto py-2">
+              <div className="w-full flex items-center justify-between border-b border-slate-200 pb-2 px-1">
+                <div>
+                  <h4 className="font-bold text-[11px] text-[#004A99]">
+                    {currentSteel.id} ({currentSteel.type.toUpperCase()}) — {currentSteel.section.name} (Fe{currentSteel.fy} / Fu={currentSteel.fu} MPa)
+                  </h4>
+                  <p className="text-[9px] text-slate-600">
+                    L = {currentSteel.L_m.toFixed(2)} m · Unit Wt = {currentSteel.unitWeightKgM} kg/m · Total = {currentSteel.steelWeightKg} kg · Paint Area = {currentSteel.paintAreaM2} m²
+                  </p>
+                </div>
+                {currentSteel.design && (
+                  <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${currentSteel.design.status === 'Pass' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}`}>
+                    U.C. = {(currentSteel.design.ratio * 100).toFixed(1)}% ({currentSteel.design.status})
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-4 w-full">
+                {/* 1. True-to-Shape Steel Cross Section */}
+                <div className="bg-white border border-slate-300 rounded p-2.5 flex flex-col items-center shadow-sm">
+                  <h5 className="font-bold text-[10px] mb-1 text-slate-700 uppercase">Cross-Section Profile</h5>
+                  <svg width="170" height="190" viewBox="0 0 170 190" className="bg-slate-50 border border-slate-200">
+                    {(() => {
+                      const scale = Math.min(95 / Math.max(40, currentSteel.bMm), 120 / Math.max(40, currentSteel.hMm));
+                      const w = Math.max(24, currentSteel.bMm * scale);
+                      const h = Math.max(24, currentSteel.hMm * scale);
+                      const tw = Math.max(4, currentSteel.twMm * scale);
+                      const tf = Math.max(4, currentSteel.tfMm * scale);
+                      const x0 = (170 - w) / 2;
+                      const y0 = (170 - h) / 2;
+                      const sh = currentSteel.section.shape;
+                      if (sh === 'HollowCirc') {
+                        const r = h / 2;
+                        const ri = Math.max(4, r - tw);
+                        return (
+                          <>
+                            <circle cx="85" cy="85" r={r} fill="#0284c7" fillOpacity="0.25" stroke="#0f172a" strokeWidth="2" />
+                            <circle cx="85" cy="85" r={ri} fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
+                          </>
+                        );
+                      }
+                      if (sh === 'HollowRect') {
+                        return (
+                          <>
+                            <rect x={x0} y={y0} width={w} height={h} fill="#0284c7" fillOpacity="0.25" stroke="#0f172a" strokeWidth="2" />
+                            <rect x={x0 + tw} y={y0 + tw} width={Math.max(6, w - 2 * tw)} height={Math.max(6, h - 2 * tw)} fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
+                          </>
+                        );
+                      }
+                      if (sh === 'Channel') {
+                        const dPath = `M ${x0} ${y0} H ${x0 + w} V ${y0 + tf} H ${x0 + tw} V ${y0 + h - tf} H ${x0 + w} V ${y0 + h} H ${x0} Z`;
+                        return <path d={dPath} fill="#0284c7" fillOpacity="0.3" stroke="#0f172a" strokeWidth="1.8" />;
+                      }
+                      if (sh === 'Angle') {
+                        const dPath = `M ${x0} ${y0} H ${x0 + tw} V ${y0 + h - tf} H ${x0 + w} V ${y0 + h} H ${x0} Z`;
+                        return <path d={dPath} fill="#0284c7" fillOpacity="0.3" stroke="#0f172a" strokeWidth="1.8" />;
+                      }
+                      // Default I-Shape
+                      const cx = 85;
+                      const dPath = `M ${x0} ${y0} H ${x0 + w} V ${y0 + tf} H ${cx + tw / 2} V ${y0 + h - tf} H ${x0 + w} V ${y0 + h} H ${x0} V ${y0 + h - tf} H ${cx - tw / 2} V ${y0 + tf} H ${x0} Z`;
+                      return <path d={dPath} fill="#0284c7" fillOpacity="0.3" stroke="#0f172a" strokeWidth="1.8" />;
+                    })()}
+                    <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
+                      {currentSteel.hMm} × {currentSteel.bMm} mm (tw={currentSteel.twMm}, tf={currentSteel.tfMm})
+                    </text>
+                  </svg>
+                  <div className="mt-1.5 text-[8.5px] text-slate-600 text-center space-y-0.5">
+                    <div>A = {(currentSteel.props.A * 1e4).toFixed(1)} cm² · Iz = {(currentSteel.props.Iz * 1e8).toFixed(0)} cm⁴</div>
+                    {currentSteel.design?.steelDetail && (
+                      <div className="font-bold text-[#004A99]">
+                        {currentSteel.design.steelDetail.sectionClass} · Curve {currentSteel.design.steelDetail.bucklingClassZ}/{currentSteel.design.steelDetail.bucklingClassY}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. End-Plate / Shear Connection Detail */}
+                <div className="bg-white border border-slate-300 rounded p-2.5 flex flex-col items-center shadow-sm">
+                  <h5 className="font-bold text-[10px] mb-1 text-slate-700 uppercase">
+                    {currentSteel.type === 'Brace' ? 'Gusset Bolted Splice' : 'Bolted End-Plate Connection'}
+                  </h5>
+                  <svg width="170" height="190" viewBox="0 0 170 190" className="bg-slate-50 border border-slate-200">
+                    {/* Supporting Column */}
+                    <rect x="20" y="20" width="28" height="145" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+                    {/* End plate / gusset */}
+                    <rect x="48" y="34" width="10" height="115" fill="#3b82f6" fillOpacity="0.45" stroke="#1e3a8a" strokeWidth="1.5" />
+                    {/* Incoming steel beam/brace */}
+                    <rect x="58" y="45" width="95" height="90" fill="#94a3b8" fillOpacity="0.35" stroke="#0f172a" strokeWidth="1.5" />
+                    <line x1="58" y1="56" x2="153" y2="56" stroke="#334155" strokeWidth="1.5" />
+                    <line x1="58" y1="124" x2="153" y2="124" stroke="#334155" strokeWidth="1.5" />
+                    {/* HSFG Bolts */}
+                    {Array.from({ length: currentSteel.boltRows }).map((_, idx) => {
+                      const by = 52 + idx * (74 / Math.max(1, currentSteel.boltRows - 1));
+                      return (
+                        <g key={idx}>
+                          <line x1="36" y1={by} x2="66" y2={by} stroke="#dc2626" strokeWidth="2.5" />
+                          <rect x="33" y={by - 3} width="4" height="6" fill="#991b1b" />
+                          <rect x="64" y={by - 3} width="4" height="6" fill="#991b1b" />
+                        </g>
+                      );
+                    })}
+                    {/* Fillet weld callout */}
+                    <path d="M 58 45 L 64 45 L 58 39 Z" fill="#f59e0b" />
+                    <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
+                      {currentSteel.boltRows * 2}-M{currentSteel.boltDia} Gr 8.8 HSFG · {currentSteel.endPlateThickMm}mm Plate
+                    </text>
+                  </svg>
+                  <div className="mt-1.5 text-[8.5px] text-slate-600 text-center space-y-0.5">
+                    <div>End Plate: {currentSteel.hMm + 40}×{Math.max(currentSteel.bMm + 30, 150)}×{currentSteel.endPlateThickMm} mm</div>
+                    <div>Shop/Field Weld: {currentSteel.weldSizeMm} mm E70XX Fillet</div>
+                  </div>
+                </div>
+
+                {/* 3. Column Base Plate & Anchor Bolts */}
+                <div className="bg-white border border-slate-300 rounded p-2.5 flex flex-col items-center shadow-sm">
+                  <h5 className="font-bold text-[10px] mb-1 text-slate-700 uppercase">Base Plate &amp; Anchor Plan</h5>
+                  <svg width="170" height="190" viewBox="0 0 170 190" className="bg-slate-50 border border-slate-200">
+                    {/* Pedestal outline */}
+                    <rect x="20" y="20" width="130" height="140" fill="#f1f5f9" stroke="#64748b" strokeWidth="1" strokeDasharray="4,3" />
+                    {/* Steel Base Plate */}
+                    <rect x="32" y="32" width="106" height="116" fill="#e2e8f0" stroke="#0f172a" strokeWidth="2" />
+                    {/* Column footprint */}
+                    <rect x="55" y="48" width="60" height="8" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
+                    <rect x="55" y="124" width="60" height="8" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
+                    <rect x="81" y="56" width="8" height="68" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
+                    {/* Anchor bolts */}
+                    {[
+                      [42, 42],
+                      [128, 42],
+                      [42, 138],
+                      [128, 138],
+                    ].map(([cx, cy], idx) => (
+                      <g key={idx}>
+                        <circle cx={cx} cy={cy} r="5" fill="#dc2626" fillOpacity="0.2" stroke="#dc2626" strokeWidth="1.5" />
+                        <circle cx={cx} cy={cy} r="2" fill="#991b1b" />
+                      </g>
+                    ))}
+                    <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
+                      BP {currentSteel.bpLengthMm}×{currentSteel.bpWidthMm}×{currentSteel.bpThickMm}mm · 4-M24 Gr 8.8
+                    </text>
+                  </svg>
+                  <div className="mt-1.5 text-[8.5px] text-slate-600 text-center space-y-0.5">
+                    <div>Non-Shrink Grout: 25mm under BP (IS 800 Cl. 7.4)</div>
+                    <div>Anchor Embedment: L-Hook 450 mm into Pedestal</div>
                   </div>
                 </div>
               </div>

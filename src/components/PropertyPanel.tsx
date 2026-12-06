@@ -9,10 +9,12 @@ import {
   GridSettings,
   SupportType,
   AnalysisResults,
+  SectionShape,
 } from '../types';
 import { calculateFoundationDesign } from '../lib/foundationEngine';
 import { designSlabIS456 } from '../lib/designEngine';
 import { generateProjectTakeoff } from '../lib/projectReportEngine';
+import { STEEL_CATALOG, catalogEntryToSection } from '../lib/steelSections';
 import {
   Settings,
   Hammer,
@@ -123,6 +125,13 @@ interface PropertyPanelProps {
     storeyHeight: number;
     masonryDensity: number;
   }) => void;
+  selectedFrameIds?: string[];
+  onBatchAssignFrames?: (frameIds: string[], patch: Partial<Frame>) => void;
+  onClearFrameSelection?: () => void;
+  displayedCaseId?: string;
+  onSelectCaseOrCombo?: (id: string) => void;
+  onAutoGenerateCombos?: () => void;
+  onOptimizeSteel?: () => void;
 }
 
 type TabType = 'selection' | 'sections' | 'combos' | 'grids' | 'calcs' | 'boq' | 'results';
@@ -214,6 +223,13 @@ export default function PropertyPanel({
   rcStirrupLegs,
   setRcStirrupLegs,
   onAutoAssignIS875Loads,
+  selectedFrameIds = [],
+  onBatchAssignFrames,
+  onClearFrameSelection,
+  displayedCaseId,
+  onSelectCaseOrCombo,
+  onAutoGenerateCombos,
+  onOptimizeSteel,
 }: PropertyPanelProps) {
   const [localActiveTab, setLocalActiveTab] = useState<TabType>('selection');
   const activeTab = propsActiveTab !== undefined ? propsActiveTab : localActiveTab;
@@ -231,12 +247,19 @@ export default function PropertyPanel({
 
   // New Section Form state (Defaulting to Indian Standard ISMB 250)
   const [newSectName, setNewSectName] = useState('ISMB 250 Steel');
-  const [newSectShape, setNewSectShape] = useState<'Rectangular' | 'Circular' | 'I-Shape'>('I-Shape');
+  const [newSectShape, setNewSectShape] = useState<SectionShape>('I-Shape');
   const [newSectMatId, setNewSectMatId] = useState(materials[0]?.id || '');
   const [newSectWidth, setNewSectWidth] = useState('0.125'); // m (125mm flange)
   const [newSectDepth, setNewSectDepth] = useState('0.250'); // m (250mm height)
   const [newSectTw, setNewSectTw] = useState('0.0069'); // tw (6.9mm web)
   const [newSectTf, setNewSectTf] = useState('0.0125'); // tf (12.5mm flange)
+  const [newSectWallT, setNewSectWallT] = useState('0.0060'); // wall t for SHS/RHS/CHS/Angle
+  const [catalogFilterSource, setCatalogFilterSource] = useState<'ALL' | 'IS 808' | 'Tata Steel' | 'Jindal Steel'>('ALL');
+  const [selectedCatalogEntryName, setSelectedCatalogEntryName] = useState<string>(STEEL_CATALOG[4]?.designation || STEEL_CATALOG[0].designation);
+  const [batchSectionId, setBatchSectionId] = useState<string>(sections[0]?.id || '');
+  const [newLcName, setNewLcName] = useState('WIND Z');
+  const [newLcType, setNewLcType] = useState<'Dead' | 'Live' | 'Wind' | 'Quake'>('Wind');
+  const [newLcSelfWt, setNewLcSelfWt] = useState('0');
 
   // Sidebar load editing states for selected joint
   const [sidebarJointFx, setSidebarJointFx] = useState('0');
@@ -345,7 +368,9 @@ export default function PropertyPanel({
 
   const handleCreateSection = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `S_${sections.length + 1}`;
+    const id = `S_${Date.now().toString(36).slice(-4)}_${sections.length + 1}`;
+    const isFlanged = newSectShape === 'I-Shape' || newSectShape === 'Channel';
+    const isHollowOrAngle = newSectShape === 'HollowRect' || newSectShape === 'HollowCirc' || newSectShape === 'Angle';
     onAddSection({
       id,
       name: newSectName,
@@ -353,8 +378,10 @@ export default function PropertyPanel({
       shape: newSectShape,
       width: parseFloat(newSectWidth) || 0.2,
       depth: parseFloat(newSectDepth) || 0.4,
-      webThickness: newSectShape === 'I-Shape' ? parseFloat(newSectTw) : undefined,
-      flangeThickness: newSectShape === 'I-Shape' ? parseFloat(newSectTf) : undefined,
+      webThickness: isFlanged ? parseFloat(newSectTw) : undefined,
+      flangeThickness: isFlanged ? parseFloat(newSectTf) : undefined,
+      wallThickness: isHollowOrAngle ? parseFloat(newSectWallT) : undefined,
+      catalogSource: 'Custom',
     });
     // Reset defaults to a quick concrete beam
     setNewSectName('B_300x500 Concrete');
@@ -473,14 +500,84 @@ export default function PropertyPanel({
         {/* TAB 1: INSPECTOR */}
         {activeTab === 'selection' && (
           <div id="inspector-tab-panel" className="space-y-4">
-            {!selectedJoint && !selectedFrame && !selectedSlab ? (
+            {!selectedJoint && !selectedFrame && !selectedSlab && selectedFrameIds.length === 0 ? (
               <div className="text-center py-12 text-slate-400 text-xs">
                 <Database className="w-8 h-8 mx-auto stroke-1 mb-2 opacity-60 text-slate-300" />
                 No element selected.<br />
                 Click an element on the canvas in<br />
-                <strong className="text-slate-600">Select & Edit</strong> mode.
+                <strong className="text-slate-600">Select & Edit</strong> mode (Shift+Click for multi-select).
               </div>
             ) : null}
+
+            {/* ETABS Multi-Select Batch Assignment Panel */}
+            {selectedFrameIds.length > 1 && onBatchAssignFrames && (
+              <div className="bg-sky-50 border border-sky-300 rounded p-2.5 space-y-2 shadow-sm">
+                <div className="flex items-center justify-between border-b border-sky-200 pb-1">
+                  <span className="text-[10px] font-bold text-[#004A99] uppercase">
+                    Batch Assign ({selectedFrameIds.length} Frames)
+                  </span>
+                  {onClearFrameSelection && (
+                    <button
+                      type="button"
+                      onClick={onClearFrameSelection}
+                      className="text-[9px] text-rose-600 hover:underline font-bold cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-1.5">
+                  <select
+                    value={batchSectionId || sections[0]?.id || ''}
+                    onChange={(e) => setBatchSectionId(e.target.value)}
+                    className="flex-1 bg-white border border-sky-300 rounded px-1.5 py-1 text-[10px] font-semibold"
+                  >
+                    {sections.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onBatchAssignFrames(selectedFrameIds, { sectionId: batchSectionId || sections[0]?.id })}
+                    className="px-2 py-1 bg-[#004A99] text-white text-[10px] font-bold rounded cursor-pointer hover:bg-[#003366]"
+                  >
+                    Assign
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onBatchAssignFrames(selectedFrameIds, { releases: { m3I: true, m3J: true, m2I: true, m2J: true } })}
+                    className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] font-bold rounded cursor-pointer"
+                  >
+                    Pin-Pin Truss Ends
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onBatchAssignFrames(selectedFrameIds, { releases: {} })}
+                    className="px-2 py-1 bg-slate-700 hover:bg-slate-800 text-white text-[9px] font-bold rounded cursor-pointer"
+                  >
+                    Fixed Moment Ends
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onBatchAssignFrames(selectedFrameIds, { rollAngleDeg: 0 })}
+                    className="px-2 py-1 bg-white border border-sky-300 text-sky-900 text-[9px] font-bold rounded cursor-pointer hover:bg-sky-100"
+                  >
+                    Roll 0° (Standard)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onBatchAssignFrames(selectedFrameIds, { rollAngleDeg: 90 })}
+                    className="px-2 py-1 bg-white border border-sky-300 text-sky-900 text-[9px] font-bold rounded cursor-pointer hover:bg-sky-100"
+                  >
+                    Rotate 90° Axis
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Selected Joint Node properties */}
             
@@ -807,8 +904,24 @@ export default function PropertyPanel({
                 {/* Section selection */}
                 <div className="space-y-1.5">
                   <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider block border-b border-[#EAEAEA] pb-0.5">
-                    Structural Section Assignment
+                    Structural Section &amp; Role Assignment
                   </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['Beam', 'Column', 'Brace'] as const).map((fType) => (
+                      <button
+                        key={fType}
+                        type="button"
+                        onClick={() => onUpdateFrame({ ...selectedFrame, type: fType })}
+                        className={`py-1 text-[10px] font-bold rounded-sm border cursor-pointer ${
+                          selectedFrame.type === fType
+                            ? 'bg-[#004A99] text-white border-[#004A99]'
+                            : 'bg-[#F8FAFC] text-slate-600 border-[#C5C5C5] hover:bg-slate-100'
+                        }`}
+                      >
+                        {fType}
+                      </button>
+                    ))}
+                  </div>
                   <select
                     id="prop-frame-section"
                     value={selectedFrame.sectionId}
@@ -825,6 +938,196 @@ export default function PropertyPanel({
                     })}
                   </select>
                 </div>
+
+                {/* ETABS End Moment Releases & Local Axis Orientation */}
+                <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider">
+                      End Releases &amp; Local Axis
+                    </span>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateFrame({ ...selectedFrame, releases: { m3I: true, m3J: true, m2I: true, m2J: true } })}
+                        className="px-1.5 py-0.5 text-[9px] bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-bold cursor-pointer hover:bg-emerald-100"
+                      >
+                        Pin-Pin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateFrame({ ...selectedFrame, releases: {} })}
+                        className="px-1.5 py-0.5 text-[9px] bg-slate-100 text-slate-700 border border-slate-300 rounded font-bold cursor-pointer hover:bg-slate-200"
+                      >
+                        Fixed
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 text-[10px] bg-[#F9F9F9] p-1.5 rounded border border-[#D1D1D1]">
+                    {(
+                      [
+                        ['m3I', 'Release M3 Start (I)'],
+                        ['m3J', 'Release M3 End (J)'],
+                        ['m2I', 'Release M2 Start (I)'],
+                        ['m2J', 'Release M2 End (J)'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-1 cursor-pointer text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedFrame.releases?.[key])}
+                          onChange={(e) =>
+                            onUpdateFrame({
+                              ...selectedFrame,
+                              releases: { ...(selectedFrame.releases || {}), [key]: e.target.checked },
+                            })
+                          }
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-slate-600 font-semibold">Roll Angle (β°):</span>
+                    <div className="flex items-center gap-1">
+                      {[0, 90].map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() => onUpdateFrame({ ...selectedFrame, rollAngleDeg: deg })}
+                          className={`px-1.5 py-0.5 rounded border text-[9px] font-bold cursor-pointer ${(selectedFrame.rollAngleDeg || 0) === deg ? 'bg-[#004A99] text-white border-[#004A99]' : 'bg-white text-slate-600 border-slate-300'}`}
+                        >
+                          {deg}°
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        step="15"
+                        value={selectedFrame.rollAngleDeg || 0}
+                        onChange={(e) => onUpdateFrame({ ...selectedFrame, rollAngleDeg: parseFloat(e.target.value) || 0 })}
+                        className="w-12 bg-white border border-[#C5C5C5] rounded px-1 py-0.5 text-right font-mono text-[10px]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Steel Design Overwrites (IS 800 Effective Length & LTB) */}
+                {(() => {
+                  const sec = sections.find((s) => s.id === selectedFrame.sectionId);
+                  const mat = sec ? materials.find((m) => m.id === sec.materialId) : undefined;
+                  if (mat?.type === 'Concrete') return null;
+                  const ov = selectedFrame.steelOverrides || {};
+                  const fDesign = results.isAnalyzed ? results.frameForces[selectedFrame.id]?.design : undefined;
+                  return (
+                    <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
+                      <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider block">
+                        IS 800 Steel Design Overwrites
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5 bg-sky-50/50 border border-sky-200 rounded p-2 text-[10px]">
+                        <div>
+                          <label className="text-[9px] text-slate-600 block">Eff. Len Ky (0=Auto)</label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0"
+                            value={ov.ky ?? 0}
+                            onChange={(e) =>
+                              onUpdateFrame({
+                                ...selectedFrame,
+                                steelOverrides: { ...ov, ky: parseFloat(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full bg-white border border-sky-200 rounded px-1 py-0.5 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] text-slate-600 block">Eff. Len Kz (0=Auto)</label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0"
+                            value={ov.kz ?? 0}
+                            onChange={(e) =>
+                              onUpdateFrame({
+                                ...selectedFrame,
+                                steelOverrides: { ...ov, kz: parseFloat(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full bg-white border border-sky-200 rounded px-1 py-0.5 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] text-slate-600 block">Unbraced L_LT/L (0=Braced)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            max="2"
+                            placeholder="Auto"
+                            value={ov.unbracedLengthRatioLTB ?? ''}
+                            onChange={(e) =>
+                              onUpdateFrame({
+                                ...selectedFrame,
+                                steelOverrides: {
+                                  ...ov,
+                                  unbracedLengthRatioLTB: e.target.value === '' ? undefined : Math.max(0, parseFloat(e.target.value) || 0),
+                                },
+                              })
+                            }
+                            className="w-full bg-white border border-sky-200 rounded px-1 py-0.5 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] text-slate-600 block">Net Area Factor An/Ag</label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0.5"
+                            max="1.0"
+                            value={ov.netAreaFactor ?? 0.9}
+                            onChange={(e) =>
+                              onUpdateFrame({
+                                ...selectedFrame,
+                                steelOverrides: { ...ov, netAreaFactor: Math.min(1, Math.max(0.5, parseFloat(e.target.value) || 0.9)) },
+                              })
+                            }
+                            className="w-full bg-white border border-sky-200 rounded px-1 py-0.5 font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      {fDesign && !fDesign.isConcrete && fDesign.steelDetail && (
+                        <div className={`p-2 rounded border text-[9.5px] space-y-1 ${fDesign.status === 'Pass' ? 'bg-emerald-50/70 border-emerald-300' : 'bg-rose-50/80 border-rose-300'}`}>
+                          <div className="flex justify-between font-bold">
+                            <span className={fDesign.status === 'Pass' ? 'text-emerald-800' : 'text-rose-800'}>
+                              IS 800 U.C. = {(fDesign.ratio * 100).toFixed(1)}% ({fDesign.status})
+                            </span>
+                            <span className="text-slate-600">{fDesign.governingForce}</span>
+                          </div>
+                          <div className="text-slate-700 font-mono text-[9px]">
+                            {fDesign.steelDetail.sectionClass} · Curve {fDesign.steelDetail.bucklingClassZ}/{fDesign.steelDetail.bucklingClassY}
+                          </div>
+                          <div className="grid grid-cols-2 gap-x-2 text-[9px] font-mono text-slate-600">
+                            <span>Pd: {fDesign.steelDetail.pdCompKN.toFixed(0)} kN</span>
+                            <span>Td: {fDesign.steelDetail.pdTensKN.toFixed(0)} kN</span>
+                            <span>Mdz(LTB): {fDesign.steelDetail.mdzLTB_KNm.toFixed(1)} kNm</span>
+                            <span>VdY: {fDesign.steelDetail.vdY_KN.toFixed(1)} kN</span>
+                            <span>KL/r max: {fDesign.steelDetail.klrMax.toFixed(1)}</span>
+                            <span>Defl: {fDesign.steelDetail.maxDeflMm.toFixed(1)}mm</span>
+                          </div>
+                          {fDesign.steelDetail.recommendedSectionName && onOptimizeSteel && (
+                            <button
+                              type="button"
+                              onClick={onOptimizeSteel}
+                              className="w-full mt-1 py-1 bg-[#004A99] hover:bg-[#003366] text-white font-bold rounded text-[9px] cursor-pointer"
+                            >
+                              Auto-Size Steel Sections (Rec: {fDesign.steelDetail.recommendedSectionName})
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Element loads list */}
                 <div className="space-y-1.5 pt-1">
@@ -1005,10 +1308,76 @@ export default function PropertyPanel({
               </div>
             </div>
 
+            {/* ETABS / Indian Standard Steel Catalog Importer */}
+            <div className="bg-sky-50/60 border border-sky-200 rounded p-2.5 space-y-2">
+              <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider block border-b border-sky-200 pb-0.5">
+                Standard Steel Catalog Import (IS 808 / Tata / JSPL)
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={catalogFilterSource}
+                  onChange={(e: any) => {
+                    const src = e.target.value;
+                    setCatalogFilterSource(src);
+                    const filtered = src === 'ALL' ? STEEL_CATALOG : STEEL_CATALOG.filter((c) => c.catalogSource === src);
+                    if (filtered[0]) setSelectedCatalogEntryName(filtered[0].designation);
+                  }}
+                  className="bg-white border border-sky-300 rounded px-1.5 py-1 text-[10px] font-semibold"
+                >
+                  <option value="ALL">All Indian Catalogs</option>
+                  <option value="IS 808">IS 808 (ISMB / ISHB / ISLB / ISMC / ISA)</option>
+                  <option value="Tata Steel">Tata Structura (SHS / RHS / CHS)</option>
+                  <option value="Jindal Steel">Jindal Steel JSPL (NPB / WPB)</option>
+                </select>
+                <select
+                  value={newSectMatId || materials.find((m) => m.type === 'Steel')?.id || materials[0]?.id || ''}
+                  onChange={(e) => setNewSectMatId(e.target.value)}
+                  className="bg-white border border-sky-300 rounded px-1.5 py-1 text-[10px]"
+                >
+                  {materials.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.f_yield_or_c}MPa)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex gap-1.5">
+                <select
+                  value={selectedCatalogEntryName}
+                  onChange={(e) => setSelectedCatalogEntryName(e.target.value)}
+                  className="flex-1 bg-white border border-sky-300 rounded px-1.5 py-1 text-[10px] font-mono font-bold text-slate-800"
+                >
+                  {(catalogFilterSource === 'ALL' ? STEEL_CATALOG : STEEL_CATALOG.filter((c) => c.catalogSource === catalogFilterSource)).map((entry) => (
+                    <option key={entry.designation} value={entry.designation}>
+                      {entry.designation} ({entry.massKgPerM} kg/m · {entry.shape})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const entry = STEEL_CATALOG.find((c) => c.designation === selectedCatalogEntryName);
+                    const steelMat = materials.find((m) => m.id === newSectMatId && m.type === 'Steel')
+                      || materials.find((m) => m.type === 'Steel')
+                      || materials[0];
+                    if (entry && steelMat) {
+                      const existing = sections.find((s) => s.name === entry.designation && s.materialId === steelMat.id);
+                      if (!existing) {
+                        onAddSection(catalogEntryToSection(entry, steelMat.id, `S_CAT_${Date.now().toString(36).slice(-4)}`));
+                      }
+                    }
+                  }}
+                  className="px-2.5 py-1 bg-[#004A99] hover:bg-[#003366] text-white text-[10px] font-bold rounded cursor-pointer whitespace-nowrap"
+                >
+                  + Import
+                </button>
+              </div>
+            </div>
+
             {/* Create new Section form */}
             <form id="create-section-form" onSubmit={handleCreateSection} className="space-y-3 pt-3 border-t border-[#D1D1D1]">
               <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider block border-b border-[#EAEAEA] pb-0.5">
-                Define New Property
+                Define Custom Property
               </span>
 
               <div>
@@ -1029,7 +1398,7 @@ export default function PropertyPanel({
                     id="sect-form-shape"
                     value={newSectShape}
                     onChange={(e: any) => {
-                      const shape = e.target.value;
+                      const shape = e.target.value as SectionShape;
                       setNewSectShape(shape);
                       if (shape === 'I-Shape') {
                         setNewSectName('ISMB 250 Steel');
@@ -1037,6 +1406,27 @@ export default function PropertyPanel({
                         setNewSectDepth('0.250');
                         setNewSectTw('0.0069');
                         setNewSectTf('0.0125');
+                      } else if (shape === 'Channel') {
+                        setNewSectName('ISMC 200 Channel');
+                        setNewSectWidth('0.075');
+                        setNewSectDepth('0.200');
+                        setNewSectTw('0.0062');
+                        setNewSectTf('0.0114');
+                      } else if (shape === 'Angle') {
+                        setNewSectName('ISA 75x75x8 Angle');
+                        setNewSectWidth('0.075');
+                        setNewSectDepth('0.075');
+                        setNewSectWallT('0.008');
+                      } else if (shape === 'HollowRect') {
+                        setNewSectName('SHS 150x150x6.0');
+                        setNewSectWidth('0.150');
+                        setNewSectDepth('0.150');
+                        setNewSectWallT('0.006');
+                      } else if (shape === 'HollowCirc') {
+                        setNewSectName('CHS 165.1x5.4');
+                        setNewSectWidth('0.1651');
+                        setNewSectDepth('0.1651');
+                        setNewSectWallT('0.0054');
                       } else if (shape === 'Circular') {
                         setNewSectName('Circular Column 300 (IS 456)');
                         setNewSectWidth('0.30');
@@ -1049,9 +1439,13 @@ export default function PropertyPanel({
                     }}
                     className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800"
                   >
-                    <option value="Rectangular">Rectangular</option>
-                    <option value="Circular">Circular</option>
-                    <option value="I-Shape">I-Shape (Steel)</option>
+                    <option value="Rectangular">Rectangular (Concrete/Solid)</option>
+                    <option value="Circular">Circular Solid</option>
+                    <option value="I-Shape">I-Shape (ISMB/ISHB/NPB)</option>
+                    <option value="Channel">Channel (ISMC)</option>
+                    <option value="Angle">Equal/Unequal Angle (ISA)</option>
+                    <option value="HollowRect">Box / Tube (SHS / RHS)</option>
+                    <option value="HollowCirc">Pipe / Circular Tube (CHS)</option>
                   </select>
                 </div>
                 <div>
@@ -1096,7 +1490,7 @@ export default function PropertyPanel({
                 </div>
               </div>
 
-              {newSectShape === 'I-Shape' && (
+              {(newSectShape === 'I-Shape' || newSectShape === 'Channel') && (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[10px] text-slate-500 block mb-0.5">Web tw (m)</label>
@@ -1120,6 +1514,20 @@ export default function PropertyPanel({
                       className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs font-mono text-slate-800"
                     />
                   </div>
+                </div>
+              )}
+
+              {(newSectShape === 'HollowRect' || newSectShape === 'HollowCirc' || newSectShape === 'Angle') && (
+                <div>
+                  <label className="text-[10px] text-slate-500 block mb-0.5">Wall / Leg Thickness t (m)</label>
+                  <input
+                    id="sect-form-wall-t"
+                    type="number"
+                    step="0.001"
+                    value={newSectWallT}
+                    onChange={(e) => setNewSectWallT(e.target.value)}
+                    className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs font-mono text-slate-800"
+                  />
                 </div>
               )}
 
@@ -1157,13 +1565,64 @@ export default function PropertyPanel({
               <p className="text-[10px] text-slate-500 leading-normal italic mt-0.5">
                 New joint/member loads you draw will belong to this active case.
               </p>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newLcName.trim()) return;
+                  const newId = `LC_${Date.now().toString(36).slice(-4)}`;
+                  onAddLoadCase({
+                    id: newId,
+                    name: newLcName.trim().toUpperCase(),
+                    type: newLcType,
+                    selfWeightMultiplier: parseFloat(newLcSelfWt) || 0,
+                  });
+                  setActiveLoadCaseId(newId);
+                  setNewLcName('');
+                }}
+                className="flex gap-1 pt-1"
+              >
+                <input
+                  type="text"
+                  placeholder="Case Name (e.g. WLZ)"
+                  value={newLcName}
+                  onChange={(e) => setNewLcName(e.target.value)}
+                  className="flex-1 bg-white border border-[#C5C5C5] rounded-sm px-1.5 py-0.5 text-[10px]"
+                />
+                <select
+                  value={newLcType}
+                  onChange={(e: any) => setNewLcType(e.target.value)}
+                  className="bg-white border border-[#C5C5C5] rounded-sm px-1 py-0.5 text-[10px]"
+                >
+                  <option value="Dead">Dead</option>
+                  <option value="Live">Live</option>
+                  <option value="Wind">Wind</option>
+                  <option value="Quake">Quake</option>
+                </select>
+                <button
+                  type="submit"
+                  className="px-2 py-0.5 bg-[#004A99] text-white text-[10px] font-bold rounded-sm cursor-pointer hover:bg-[#003366]"
+                >
+                  +Case
+                </button>
+              </form>
             </div>
 
             {/* Load Combinations manager */}
             <div className="space-y-1.5 pt-2 border-t border-[#D1D1D1]">
-              <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider block border-b border-[#EAEAEA] pb-0.5">
-                Active Analysis Combination
-              </span>
+              <div className="flex items-center justify-between border-b border-[#EAEAEA] pb-0.5">
+                <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider">
+                  Active Analysis Combination
+                </span>
+                {onAutoGenerateCombos && (
+                  <button
+                    type="button"
+                    onClick={onAutoGenerateCombos}
+                    className="text-[9px] px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded cursor-pointer"
+                  >
+                    Auto IS Combos
+                  </button>
+                )}
+              </div>
               <select
                 id="active-combo-select"
                 value={activeComboId}
@@ -1271,6 +1730,40 @@ export default function PropertyPanel({
                 onChange={(e) => handleGridChange('yLines', parseInt(e.target.value) || 1)}
                 className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
               />
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-[#D1D1D1]">
+              <label className="text-xs font-semibold text-slate-600 block">Z Grid Spacing &amp; Lines (Depth)</label>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  step="1"
+                  value={gridSettings.zSpacing ?? gridSettings.xSpacing}
+                  onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(1, parseFloat(e.target.value) || 1) })}
+                  className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
+                />
+                <input
+                  type="number"
+                  value={gridSettings.zLines ?? gridSettings.xLines}
+                  onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(1, parseInt(e.target.value) || 1) })}
+                  className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-[#D1D1D1]">
+              <label className="flex items-start gap-2 cursor-pointer bg-indigo-50/70 border border-indigo-200 rounded p-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(gridSettings.rigidDiaphragm)}
+                  onChange={(e) => setGridSettings({ ...gridSettings, rigidDiaphragm: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span className="text-[10px] leading-tight text-slate-700">
+                  <strong className="text-indigo-900 block">Rigid Floor Diaphragm (ETABS)</strong>
+                  Constrains floor joints at each story level to translate/rotate rigidly in X-Z plane during lateral loads.
+                </span>
+              </label>
             </div>
             
             <p className="text-[10px] text-slate-500 leading-normal italic pt-2">
@@ -2191,9 +2684,15 @@ export default function PropertyPanel({
                           )}
 
                           {takeoff.totalStructuralSteelWeight > 0 && (
-                            <div className="flex justify-between items-center font-semibold text-slate-800 pt-1 border-t border-slate-100">
-                              <span>Structural Steel (Sections):</span>
-                              <span className="font-mono font-bold text-slate-950">{takeoff.totalStructuralSteelWeight.toFixed(0)} kg</span>
+                            <div className="space-y-1 pt-1 border-t border-slate-100">
+                              <div className="flex justify-between items-center font-semibold text-slate-800">
+                                <span>Structural Steel (Sections):</span>
+                                <span className="font-mono font-bold text-slate-950">{takeoff.totalStructuralSteelWeight.toFixed(0)} kg</span>
+                              </div>
+                              <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                <span>• Surface Paint / Primer Area:</span>
+                                <span className="font-mono">{takeoff.totalSteelPaintAreaM2.toFixed(1)} m²</span>
+                              </div>
                             </div>
                           )}
 
@@ -2273,6 +2772,8 @@ export default function PropertyPanel({
               results={results}
               isDesigned={isDesigned}
               onRunDesign={onRunDesign}
+              displayedCaseId={displayedCaseId}
+              onSelectCaseOrCombo={onSelectCaseOrCombo}
             />
           </div>
         )}

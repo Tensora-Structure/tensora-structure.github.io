@@ -16,6 +16,7 @@ import {
   HelpCircle,
   Eye,
   Settings,
+  RotateCcw,
 } from 'lucide-react';
 
 interface CanvasProps {
@@ -27,13 +28,16 @@ interface CanvasProps {
   viewMode: ViewMode;
   selectedJointId: string | null;
   selectedFrameId: string | null;
+  selectedFrameIds?: string[];
   results: AnalysisResults;
+  displayedCaseId?: string;
   setSelectedJointId: (id: string | null) => void;
   setSelectedFrameId: (id: string | null) => void;
+  onToggleFrameSelection?: (id: string, additive: boolean) => void;
   selectedSlabId?: string | null;
   setSelectedSlabId?: (id: string | null) => void;
   onAddJoint: (x: number, y: number, z?: number) => string;
-  onAddFrame: (nodeIId: string, nodeJId: string, type: 'Beam' | 'Column') => void;
+  onAddFrame: (nodeIId: string, nodeJId: string, type: 'Beam' | 'Column' | 'Brace') => void;
   onAddSlab?: (nodeIds: string[]) => void;
   slabs?: any[];
   onDeleteJoint: (id: string) => void;
@@ -68,10 +72,13 @@ export default function Canvas({
   viewMode,
   selectedJointId,
   selectedFrameId,
+  selectedFrameIds = [],
   selectedSlabId,
   results,
+  displayedCaseId,
   setSelectedJointId,
   setSelectedFrameId,
+  onToggleFrameSelection,
   setSelectedSlabId,
   onAddJoint,
   onAddFrame,
@@ -99,6 +106,10 @@ export default function Canvas({
   const [panY, setPanY] = useState<number>(300);
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
+  const [isOrbiting, setIsOrbiting] = useState<boolean>(false);
+  const [orbitStart, setOrbitStart] = useState({ x: 0, y: 0, rot: 35, tilt: 22 });
+  const [viewRotDeg, setViewRotDeg] = useState<number>(35);
+  const [viewTiltDeg, setViewTiltDeg] = useState<number>(22);
 
   // Active Floor Height (Y), Frame Depth (Z), and Width (X) coordinates for modeling
   const [activeYLevel, setActiveYLevel] = useState<number>(0);
@@ -135,9 +146,36 @@ export default function Canvas({
   const [diagramScale, setDiagramScale] = useState<number>(1.0);
   const isDiagram = ['Axial', 'Shear', 'Moment', 'Deflection', 'Design'].includes(viewMode);
 
-  // 3D Dimetric isometric projection rotation angles
-  const angleRot = 35 * Math.PI / 180; // 35 degrees rotation
-  const angleTilt = 22 * Math.PI / 180; // 22 degrees tilt
+  // 3D Dimetric isometric / orbitable projection rotation angles
+  const angleRot = (viewRotDeg * Math.PI) / 180;
+  const angleTilt = (viewTiltDeg * Math.PI) / 180;
+
+  // Dynamic coordinate lists supporting custom non-uniform grid spacing
+  const gridXCoords = (gridSettings.customXCoords && gridSettings.customXCoords.length > 0)
+    ? gridSettings.customXCoords
+    : Array.from({ length: Math.max(2, gridSettings.xLines) }, (_, i) => Number((i * gridSettings.xSpacing).toFixed(3)));
+  const gridYCoords = (gridSettings.customYCoords && gridSettings.customYCoords.length > 0)
+    ? gridSettings.customYCoords
+    : Array.from({ length: Math.max(2, gridSettings.yLines) }, (_, i) => Number((i * gridSettings.ySpacing).toFixed(3)));
+  const zLinesCount = gridSettings.zLines || gridSettings.xLines;
+  const zSpaceVal = gridSettings.zSpacing || gridSettings.xSpacing;
+  const gridZCoords = (gridSettings.customZCoords && gridSettings.customZCoords.length > 0)
+    ? gridSettings.customZCoords
+    : Array.from({ length: Math.max(2, zLinesCount) }, (_, i) => Number((i * zSpaceVal).toFixed(3)));
+
+  const snapCoordList = (val: number, coords: number[], fallbackStep: number) => {
+    if (coords.length === 0) return Math.round(val / fallbackStep) * fallbackStep;
+    let best = coords[0];
+    let bestD = Math.abs(val - best);
+    for (const c of coords) {
+      const d = Math.abs(val - c);
+      if (d < bestD) { bestD = d; best = c; }
+    }
+    if (bestD > fallbackStep * 0.65) {
+      return Math.round(val / fallbackStep) * fallbackStep;
+    }
+    return best;
+  };
 
   // 3D/View-specific coordinate transformations
   const toScreen3D = (x: number, y: number, z: number) => {
@@ -292,9 +330,9 @@ export default function Canvas({
 
     // 2. Snap to grid intersections
     const eng = toEngineering3D(scrX, scrY);
-    const snappedX = Math.round(eng.x / gridSettings.xSpacing) * gridSettings.xSpacing;
-    const snappedY = Math.round(eng.y / gridSettings.ySpacing) * gridSettings.ySpacing;
-    const snappedZ = Math.round((eng.z || 0) / gridSettings.xSpacing) * gridSettings.xSpacing;
+    const snappedX = snapCoordList(eng.x, gridXCoords, gridSettings.xSpacing);
+    const snappedY = snapCoordList(eng.y, gridYCoords, gridSettings.ySpacing);
+    const snappedZ = snapCoordList(eng.z || 0, gridZCoords, zSpaceVal);
 
     if (viewpoint === 'Top') {
       const pSnap = toScreen3D(snappedX, activeYLevel, snappedZ);
@@ -392,6 +430,10 @@ export default function Canvas({
     activeXLevel,
     activeLoadCaseId,
     gridSettings,
+    viewRotDeg,
+    viewTiltDeg,
+    selectedFrameIds,
+    displayedCaseId,
   ]);
 
   // Center model view across any active viewpoint (Top, Front, Side, 3D)
@@ -457,9 +499,12 @@ export default function Canvas({
     ctx.fillStyle = '#0f172a'; // Deep slate dark blue dark background
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const maxGridX = (gridSettings.xLines - 1) * gridSettings.xSpacing;
-    const maxGridY = (gridSettings.yLines - 1) * gridSettings.ySpacing;
-    const maxGridZ = maxGridX; // match depth lines to horizontal bounds
+    const maxGridX = gridXCoords.length > 0 ? gridXCoords[gridXCoords.length - 1] : (gridSettings.xLines - 1) * gridSettings.xSpacing;
+    const minGridX = gridXCoords.length > 0 ? gridXCoords[0] : 0;
+    const maxGridY = gridYCoords.length > 0 ? gridYCoords[gridYCoords.length - 1] : (gridSettings.yLines - 1) * gridSettings.ySpacing;
+    const minGridY = gridYCoords.length > 0 ? gridYCoords[0] : 0;
+    const maxGridZ = gridZCoords.length > 0 ? gridZCoords[gridZCoords.length - 1] : maxGridX;
+    const minGridZ = gridZCoords.length > 0 ? gridZCoords[0] : 0;
 
     // 1. Draw Grid Lines depending on selected Viewpoint
     ctx.lineWidth = 0.5;
@@ -467,9 +512,8 @@ export default function Canvas({
 
     if (viewpoint === 'Top') {
       // Top Plan View (X-Z plane grid)
-      for (let gx = 0; gx < gridSettings.xLines; gx++) {
-        const engX = gx * gridSettings.xSpacing;
-        const p1 = toScreen3D(engX, activeYLevel, 0);
+      for (const engX of gridXCoords) {
+        const p1 = toScreen3D(engX, activeYLevel, minGridZ);
         const p2 = toScreen3D(engX, activeYLevel, maxGridZ);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -480,9 +524,8 @@ export default function Canvas({
         ctx.font = '10px monospace';
         ctx.fillText(`X:${engX}m`, p1.x + 5, p1.y + 12);
       }
-      for (let gz = 0; gz < gridSettings.xLines; gz++) {
-        const engZ = gz * gridSettings.xSpacing;
-        const p1 = toScreen3D(0, activeYLevel, engZ);
+      for (const engZ of gridZCoords) {
+        const p1 = toScreen3D(minGridX, activeYLevel, engZ);
         const p2 = toScreen3D(maxGridX, activeYLevel, engZ);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -495,9 +538,8 @@ export default function Canvas({
       }
     } else if (viewpoint === 'Front') {
       // Front Elevation View (X-Y plane grid)
-      for (let gx = 0; gx < gridSettings.xLines; gx++) {
-        const engX = gx * gridSettings.xSpacing;
-        const p1 = toScreen3D(engX, 0, activeZLevel);
+      for (const engX of gridXCoords) {
+        const p1 = toScreen3D(engX, minGridY, activeZLevel);
         const p2 = toScreen3D(engX, maxGridY, activeZLevel);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -508,9 +550,8 @@ export default function Canvas({
         ctx.font = '10px monospace';
         ctx.fillText(`X:${engX}m`, p1.x + 5, canvas.height - 20);
       }
-      for (let gy = 0; gy < gridSettings.yLines; gy++) {
-        const engY = gy * gridSettings.ySpacing;
-        const p1 = toScreen3D(0, engY, activeZLevel);
+      for (const engY of gridYCoords) {
+        const p1 = toScreen3D(minGridX, engY, activeZLevel);
         const p2 = toScreen3D(maxGridX, engY, activeZLevel);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -523,9 +564,8 @@ export default function Canvas({
       }
     } else if (viewpoint === 'Side') {
       // Side Elevation View (Z-Y plane grid)
-      for (let gz = 0; gz < gridSettings.xLines; gz++) {
-        const engZ = gz * gridSettings.xSpacing;
-        const p1 = toScreen3D(activeXLevel, 0, engZ);
+      for (const engZ of gridZCoords) {
+        const p1 = toScreen3D(activeXLevel, minGridY, engZ);
         const p2 = toScreen3D(activeXLevel, maxGridY, engZ);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -536,9 +576,8 @@ export default function Canvas({
         ctx.font = '10px monospace';
         ctx.fillText(`Z:${engZ}m`, p1.x + 5, canvas.height - 20);
       }
-      for (let gy = 0; gy < gridSettings.yLines; gy++) {
-        const engY = gy * gridSettings.ySpacing;
-        const p1 = toScreen3D(activeXLevel, engY, 0);
+      for (const engY of gridYCoords) {
+        const p1 = toScreen3D(activeXLevel, engY, minGridZ);
         const p2 = toScreen3D(activeXLevel, engY, maxGridZ);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -554,20 +593,16 @@ export default function Canvas({
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = 0.5;
 
-      // X lines on current floor
-      for (let gx = 0; gx < gridSettings.xLines; gx++) {
-        const engX = gx * gridSettings.xSpacing;
-        const p1 = toScreen3D(engX, activeYLevel, 0);
+      for (const engX of gridXCoords) {
+        const p1 = toScreen3D(engX, activeYLevel, minGridZ);
         const p2 = toScreen3D(engX, activeYLevel, maxGridZ);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
         ctx.lineTo(p2.x, p2.y);
         ctx.stroke();
       }
-      // Z lines on current floor
-      for (let gz = 0; gz < gridSettings.xLines; gz++) {
-        const engZ = gz * gridSettings.xSpacing;
-        const p1 = toScreen3D(0, activeYLevel, engZ);
+      for (const engZ of gridZCoords) {
+        const p1 = toScreen3D(minGridX, activeYLevel, engZ);
         const p2 = toScreen3D(maxGridX, activeYLevel, engZ);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -578,13 +613,13 @@ export default function Canvas({
       // Draw light structural frame guidelines at outer grid limits
       ctx.strokeStyle = '#1e293b';
       const guidelines = [
-        { x: 0, z: 0 },
-        { x: maxGridX, z: 0 },
-        { x: 0, z: maxGridZ },
+        { x: minGridX, z: minGridZ },
+        { x: maxGridX, z: minGridZ },
+        { x: minGridX, z: maxGridZ },
         { x: maxGridX, z: maxGridZ },
       ];
       guidelines.forEach((gl) => {
-        const p1 = toScreen3D(gl.x, 0, gl.z);
+        const p1 = toScreen3D(gl.x, minGridY, gl.z);
         const p2 = toScreen3D(gl.x, maxGridY, gl.z);
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -642,7 +677,7 @@ export default function Canvas({
       const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
       const pJ = toScreen3D(nodeJ.x, nodeJ.y, nodeJ.z || 0);
 
-      const isSelected = frame.id === selectedFrameId;
+      const isSelected = frame.id === selectedFrameId || selectedFrameIds.includes(frame.id);
       const opacity = getFrameOpacity(frame);
 
       const isVerticalColumn = Math.abs(nodeI.x - nodeJ.x) < 0.05 && Math.abs((nodeI.z || 0) - (nodeJ.z || 0)) < 0.05;
@@ -654,22 +689,37 @@ export default function Canvas({
       if (viewMode === 'Extruded') {
         const sect = sections.find((s) => s.id === frame.sectionId);
         if (sect) {
-          const depthPx = sect.depth * scale;
+          const depthPx = Math.max(4, sect.depth * scale);
           const dx = pJ.x - pI.x;
           const dy = pJ.y - pI.y;
           const len = Math.hypot(dx, dy);
           const angle = Math.atan2(dy, dx);
+          const isSteelShape = sect.shape === 'I-Shape' || sect.shape === 'Channel' || sect.shape === 'Angle' || sect.shape === 'HollowRect' || sect.shape === 'HollowCirc' || sect.name.includes('IS');
 
           ctx.save();
           ctx.globalAlpha = opacity;
           ctx.translate(pI.x, pI.y);
           ctx.rotate(angle);
 
-          ctx.fillStyle = sect.name.includes('Steel') ? '#334155' : '#475569';
-          ctx.fillRect(0, -depthPx / 2, len, depthPx);
+          if (sect.shape === 'HollowCirc' || sect.shape === 'Circular') {
+            ctx.fillStyle = isSteelShape ? '#0284c7' : '#64748b';
+            ctx.fillRect(0, -depthPx / 2, len, depthPx);
+            ctx.fillStyle = 'rgba(255,255,255,0.22)';
+            ctx.fillRect(0, -depthPx * 0.25, len, depthPx * 0.25);
+          } else if (sect.shape === 'I-Shape' || sect.shape === 'Channel') {
+            const tfPx = Math.max(2, (sect.flangeThickness || sect.depth * 0.08) * scale);
+            ctx.fillStyle = '#0ea5e9';
+            ctx.fillRect(0, -depthPx / 2, len, tfPx);
+            ctx.fillRect(0, depthPx / 2 - tfPx, len, tfPx);
+            ctx.fillStyle = '#0369a1';
+            ctx.fillRect(0, -depthPx / 2 + tfPx, len, Math.max(1, depthPx - 2 * tfPx));
+          } else {
+            ctx.fillStyle = isSteelShape ? '#0369a1' : '#64748b';
+            ctx.fillRect(0, -depthPx / 2, len, depthPx);
+          }
 
-          ctx.strokeStyle = isSelected ? '#38bdf8' : '#94a3b8';
-          ctx.lineWidth = isSelected ? 2.5 : 1;
+          ctx.strokeStyle = isSelected ? '#38bdf8' : '#e2e8f0';
+          ctx.lineWidth = isSelected ? 2.5 : 0.9;
           ctx.strokeRect(0, -depthPx / 2, len, depthPx);
 
           ctx.restore();
@@ -680,9 +730,43 @@ export default function Canvas({
         ctx.moveTo(pI.x, pI.y);
         ctx.lineTo(pJ.x, pJ.y);
 
-        ctx.strokeStyle = isSelected ? '#38bdf8' : `rgba(71, 85, 105, ${opacity})`;
-        ctx.lineWidth = isSelected ? 4 : 2;
+        const baseColor = frame.type === 'Brace'
+          ? `rgba(6, 182, 212, ${opacity})`
+          : `rgba(100, 116, 139, ${opacity})`;
+        ctx.strokeStyle = isSelected ? '#38bdf8' : baseColor;
+        ctx.lineWidth = isSelected ? 4 : frame.type === 'Brace' ? 1.75 : 2.2;
+        if (frame.type === 'Brace') ctx.setLineDash([6, 3]);
         ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Moment Release Green Hinge Dots (ETABS style)
+        if (frame.releases) {
+          const dx = pJ.x - pI.x;
+          const dy = pJ.y - pI.y;
+          const Lpx = Math.hypot(dx, dy);
+          if (Lpx > 16) {
+            const ux = dx / Lpx;
+            const uy = dy / Lpx;
+            if (frame.releases.m3I || frame.releases.m2I) {
+              ctx.beginPath();
+              ctx.arc(pI.x + ux * 10, pI.y + uy * 10, 3.2, 0, Math.PI * 2);
+              ctx.fillStyle = '#0f172a';
+              ctx.fill();
+              ctx.strokeStyle = '#22c55e';
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+            }
+            if (frame.releases.m3J || frame.releases.m2J) {
+              ctx.beginPath();
+              ctx.arc(pJ.x - ux * 10, pJ.y - uy * 10, 3.2, 0, Math.PI * 2);
+              ctx.fillStyle = '#0f172a';
+              ctx.fill();
+              ctx.strokeStyle = '#22c55e';
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+            }
+          }
+        }
 
         // mid label
         const midX = (pI.x + pJ.x) / 2;
@@ -751,7 +835,7 @@ export default function Canvas({
         ctx.fillText('CLICK TO PLACE COLUMN', size / 2 + 6, 3);
         ctx.restore();
       }
-    } else if ((drawingMode === 'AddBeam' || drawingMode === 'AddColumn') && drawStartJointId) {
+    } else if ((drawingMode === 'AddBeam' || drawingMode === 'AddColumn' || drawingMode === 'AddBrace') && drawStartJointId) {
       const startNode = joints.find((j) => j.id === drawStartJointId);
       if (startNode) {
         const pI = toScreen3D(startNode.x, startNode.y, startNode.z || 0);
@@ -1182,6 +1266,8 @@ export default function Canvas({
 
   // Diagrams drawer for all 3D or multiaxial elements
   const drawAnalysisDiagrams3D = (ctx: CanvasRenderingContext2D) => {
+    const activeFrameForcesMap = (displayedCaseId && results.caseResults?.[displayedCaseId]?.frameForces) || results.frameForces;
+
     // Auto-normalize diagram scales across all frames so diagrams stay crisp at any magnitude
     let globalMaxDef = 1e-6;
     let globalMaxMoment = 1e-6;
@@ -1189,7 +1275,7 @@ export default function Canvas({
     let globalMaxAxial = 1e-6;
 
     frames.forEach((f) => {
-      const ff = results.frameForces[f.id];
+      const ff = activeFrameForcesMap[f.id] || results.frameForces[f.id];
       if (!ff) return;
       globalMaxDef = Math.max(globalMaxDef, ff.maxDeflection || 0);
       globalMaxMoment = Math.max(globalMaxMoment, ff.maxMoment || 0);
@@ -1217,7 +1303,7 @@ export default function Canvas({
       if (L_px < 2) return;
       const angle = Math.atan2(dy, dx);
 
-      const fForces = results.frameForces[frame.id];
+      const fForces = activeFrameForcesMap[frame.id] || results.frameForces[frame.id];
       if (!fForces) return;
 
       const stations = fForces.stations;
@@ -1321,12 +1407,15 @@ export default function Canvas({
         ctx.fillText(`${stations[0].axial.toFixed(1)}`, 5, -stations[0].axial * aScale - 4);
         ctx.fillText(`${stations[stations.length - 1].axial.toFixed(1)}`, L_px - 25, -stations[stations.length - 1].axial * aScale - 4);
       } else if (viewMode === 'Design') {
-        const dResult = fForces.design;
-        let color = '#22c55e';
+        // Governing envelope design ratio always lives on results.frameForces[frame.id]?.design
+        const dResult = results.frameForces[frame.id]?.design || fForces.design;
+        let color = '#06b6d4'; // Cyan <= 0.50
         if (dResult) {
-          if (dResult.ratio > 1.0) color = '#ef4444';
-          else if (dResult.ratio > 0.7) color = '#eab308';
-          else color = '#3b82f6';
+          if (dResult.ratio > 1.0) color = '#ef4444';       // Red > 1.00 (Fail)
+          else if (dResult.ratio > 0.90) color = '#f97316'; // Orange 0.90 - 1.00
+          else if (dResult.ratio > 0.70) color = '#eab308'; // Yellow 0.70 - 0.90
+          else if (dResult.ratio > 0.50) color = '#22c55e'; // Green 0.50 - 0.70
+          else color = '#06b6d4';                           // Cyan <= 0.50
         }
 
         ctx.beginPath();
@@ -1399,7 +1488,9 @@ export default function Canvas({
           setSlabDrawNodes([...slabDrawNodes, snap.jointId]);
         }
       }
-    } else if (drawingMode === 'AddBeam' || drawingMode === 'AddColumn') {
+    } else if (drawingMode === 'AddBeam' || drawingMode === 'AddColumn' || drawingMode === 'AddBrace') {
+      const targetFrameType: 'Beam' | 'Column' | 'Brace' =
+        drawingMode === 'AddBrace' ? 'Brace' : drawingMode === 'AddBeam' ? 'Beam' : 'Column';
       if (drawingMode === 'AddColumn' && viewpoint === 'Top') {
         const snap = calculateSnap3D(clickX, clickY);
         const targetX = snap ? snap.x : Math.round(engPt.x * 2) / 2;
@@ -1457,7 +1548,7 @@ export default function Canvas({
             setDrawStartJointId(nodeIId);
           } else {
             if (drawStartJointId !== nodeIId) {
-              onAddFrame(drawStartJointId, nodeIId, drawingMode === 'AddBeam' ? 'Beam' : 'Column');
+              onAddFrame(drawStartJointId, nodeIId, targetFrameType);
             }
             setDrawStartJointId(null);
           }
@@ -1471,7 +1562,7 @@ export default function Canvas({
           if (!drawStartJointId) {
             setDrawStartJointId(newJointId);
           } else {
-            onAddFrame(drawStartJointId, newJointId, drawingMode === 'AddBeam' ? 'Beam' : 'Column');
+            onAddFrame(drawStartJointId, newJointId, targetFrameType);
             setDrawStartJointId(null);
           }
         }
@@ -1521,7 +1612,11 @@ export default function Canvas({
       }
 
       if (clickedFrame) {
-        setSelectedFrameId(clickedFrame.id);
+        if (onToggleFrameSelection) {
+          onToggleFrameSelection(clickedFrame.id, e.shiftKey || e.ctrlKey || e.metaKey);
+        } else {
+          setSelectedFrameId(clickedFrame.id);
+        }
         setSelectedJointId(null);
         if (setSelectedSlabId) setSelectedSlabId(null);
         return;
@@ -1709,6 +1804,14 @@ export default function Canvas({
     const snap = calculateSnap3D(x, y);
     setSnappedPos(snap);
 
+    if (isOrbiting && viewpoint === '3D') {
+      const dxRot = x - orbitStart.x;
+      const dyTilt = y - orbitStart.y;
+      setViewRotDeg((orbitStart.rot + dxRot * 0.45) % 360);
+      setViewTiltDeg(Math.max(4, Math.min(82, orbitStart.tilt + dyTilt * 0.35)));
+      return;
+    }
+
     if (isPanning) {
       setPanX(x - panStart.x);
       setPanY(y - panStart.y);
@@ -1716,17 +1819,30 @@ export default function Canvas({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (e.button === 1 || e.shiftKey || (drawingMode === 'Select' && e.ctrlKey)) {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    if (viewpoint === '3D' && (e.button === 2 || e.altKey)) {
+      e.preventDefault();
+      setIsOrbiting(true);
+      setOrbitStart({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        rot: viewRotDeg,
+        tilt: viewTiltDeg,
+      });
+      return;
+    }
+    if (e.button === 1 || (e.button === 0 && e.shiftKey && drawingMode !== 'Select')) {
       setIsPanning(true);
       setPanStart({
-        x: e.clientX - canvasRef.current!.getBoundingClientRect().left - panX,
-        y: e.clientY - canvasRef.current!.getBoundingClientRect().top - panY,
+        x: e.clientX - rect.left - panX,
+        y: e.clientY - rect.top - panY,
       });
     }
   };
 
   const handleMouseUp = () => {
     setIsPanning(false);
+    setIsOrbiting(false);
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -2031,6 +2147,19 @@ export default function Canvas({
             >
               <Maximize className="w-4 h-4" />
             </button>
+            {viewpoint === '3D' && (
+              <button
+                id="btn-reset-orbit"
+                onClick={() => {
+                  setViewRotDeg(35);
+                  setViewTiltDeg(22);
+                }}
+                className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200 rounded transition cursor-pointer"
+                title="Reset 3D Isometric Angle (Right-drag or Alt+drag to orbit)"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -2042,11 +2171,29 @@ export default function Canvas({
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
+          onContextMenu={(e) => e.preventDefault()}
           onWheel={handleWheel}
           onClick={handleCanvasClick}
           className="block w-full h-full"
         />
       </div>
+
+      {/* ETABS 5-Tier Unity Check Legend Bar in Design Mode */}
+      {viewMode === 'Design' && results.isAnalyzed && (
+        <div className="absolute bottom-3 left-3 bg-[#0f172a]/90 border border-[#1e293b] rounded px-2.5 py-1.5 flex items-center gap-3 text-[9px] font-mono text-slate-200 pointer-events-none shadow">
+          <span className="font-bold text-slate-400 uppercase">P-M / LTB Ratio:</span>
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#06b6d4] inline-block"></span>≤0.50</span>
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#22c55e] inline-block"></span>0.50–0.70</span>
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#eab308] inline-block"></span>0.70–0.90</span>
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#f97316] inline-block"></span>0.90–1.00</span>
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#ef4444] inline-block"></span>&gt;1.00 (Fail)</span>
+        </div>
+      )}
+      {viewpoint === '3D' && (
+        <div className="absolute bottom-3 right-3 bg-[#0f172a]/80 border border-[#1e293b] rounded px-2 py-1 text-[9px] text-slate-400 pointer-events-none">
+          3D Orbit: Right-Drag or Alt+Drag · Middle-Drag: Pan · Wheel: Zoom
+        </div>
+      )}
 
       {/* FLOATING QUICK SETTING OVERLAYS / MODALS FOR ASSIGNING */}
       {activeJointModal && (

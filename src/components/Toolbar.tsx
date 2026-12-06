@@ -7,6 +7,7 @@ import {
   Trash2,
   Anchor,
   SquareDot,
+  TrendingUp,
   Wrench, Square } from 'lucide-react';
 import { DrawingMode } from '../types';
 
@@ -47,6 +48,13 @@ export default function Toolbar({
       description: 'Draw a vertical frame column member snapped to grid heights',
       icon: SquareDot,
       color: 'hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 dark:text-slate-200',
+    },
+    {
+      id: 'AddBrace' as DrawingMode,
+      name: 'Draw Brace',
+      description: 'Click two joints to draw a pin-ended diagonal brace / truss strut',
+      icon: TrendingUp,
+      color: 'hover:bg-cyan-50 hover:text-cyan-600 text-slate-700 dark:text-slate-200',
     },
     {
       id: 'AddSlab' as DrawingMode,

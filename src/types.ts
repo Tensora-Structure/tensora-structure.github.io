@@ -44,6 +44,26 @@ export interface Slab {
   loads: SlabLoad[];
 }
 
+export interface FrameEndReleases {
+  m2I?: boolean; // Minor moment release at start node I
+  m3I?: boolean; // Major moment release at start node I
+  m2J?: boolean; // Minor moment release at end node J
+  m3J?: boolean; // Major moment release at end node J
+  torsionI?: boolean;
+  torsionJ?: boolean;
+  axial?: boolean; // Axial release (rare, kept for completeness)
+}
+
+export interface SteelDesignOverrides {
+  ky?: number; // Effective length factor about minor axis y-y (0 = auto)
+  kz?: number; // Effective length factor about major axis z-z (0 = auto)
+  unbracedLengthRatioLTB?: number; // Fraction of L (0 = continuously laterally braced, >0 = unbraced ratio)
+  isSwayFrame?: boolean;
+  framingType?: 'SMF' | 'OMF' | 'SCBF' | 'OCBF' | 'Truss';
+  netAreaFactor?: number; // An / Ag for bolted net-section rupture check (default 0.90)
+  deflectionLimitDenominator?: number; // e.g. 300 for L/300
+}
+
 export interface Frame {
   id: string;
   nodeI: string; // Joint ID
@@ -51,29 +71,53 @@ export interface Frame {
   type: FrameType;
   sectionId: string; // Section ID
   loads: FrameLoad[];
+  releases?: FrameEndReleases;
+  rollAngleDeg?: number; // Local axis beta orientation rotation (degrees)
+  steelOverrides?: SteelDesignOverrides;
 }
 
 export interface Material {
   id: string;
   name: string;
   type: 'Concrete' | 'Steel';
-  E: number; // Young's modulus in GPa (e.g., 200 for steel, 30 for concrete)
+  E: number; // Young's modulus in GPa (e.g., 200 for steel, 25 for concrete)
   unitWeight: number; // Unit Weight in kN/m³ (e.g., 78.5 for steel, 25 for concrete)
-  f_yield_or_c: number; // Yield strength (Fy) for steel or compressive strength (f'c) for concrete in MPa
+  f_yield_or_c: number; // Yield strength (Fy) for steel or characteristic strength (fck) for concrete in MPa
+  fu?: number; // Ultimate tensile strength (Fu) for steel in MPa (e.g. 410 for E250, 490 for E350)
+  poissonRatio?: number;
 }
+
+export type SectionShape =
+  | 'Rectangular'
+  | 'Circular'
+  | 'I-Shape'
+  | 'Channel'
+  | 'Angle'
+  | 'HollowRect'
+  | 'HollowCirc'
+  | 'Slab';
 
 export interface Section {
   id: string;
   name: string;
   materialId: string;
-  shape: 'Rectangular' | 'Circular' | 'I-Shape' | 'Slab';
+  shape: SectionShape;
   // Rectangular: width = b, depth = h
-  // Circular: depth = diameter
-  // I-Shape: depth = overall height, width = flange width, webThickness = tw, flangeThickness = tf
+  // Circular: depth = diameter (width = diameter)
+  // I-Shape / Channel: depth = overall height h, width = flange width b, webThickness = tw, flangeThickness = tf, rootRadius = r1
+  // Angle: depth = leg height h, width = leg width b, wallThickness = leg thickness t
+  // HollowRect (SHS/RHS): width = b, depth = h, wallThickness = t
+  // HollowCirc (CHS/Pipe): depth = outer diameter D, width = D, wallThickness = t
+  // Slab: depth = thickness t, width = 1.0 unit width
   width: number; // meters
   depth: number; // meters
   webThickness?: number; // meters (tw)
   flangeThickness?: number; // meters (tf)
+  wallThickness?: number; // meters (t for SHS/RHS/CHS/Angle)
+  rootRadius?: number; // meters (r1 fillet radius)
+  isWelded?: boolean;
+  isColdFormed?: boolean;
+  catalogSource?: 'IS 808' | 'Tata Steel' | 'Jindal Steel' | 'Custom';
 }
 
 export interface LoadCase {
@@ -87,6 +131,7 @@ export interface LoadCombination {
   id: string;
   name: string;
   factors: Record<string, number>; // loadCaseId -> scale factor
+  isServiceability?: boolean; // true for SLS combos (deflection & bearing checks)
 }
 
 export interface FrameStationResult {
@@ -101,14 +146,81 @@ export interface FrameStationResult {
   deflectionZ?: number; // mm (local Z perpendicular deflection)
 }
 
+export interface SteelDesignBreakdown {
+  codeApplied: string;
+  designPhilosophy: 'LSD' | 'WSD';
+  sectionClass: 'Class 1 (Plastic)' | 'Class 2 (Compact)' | 'Class 3 (Semi-Compact)' | 'Class 4 (Slender)';
+  flangeClass: string;
+  webClass: string;
+  bucklingClassZ: 'a' | 'b' | 'c' | 'd';
+  bucklingClassY: 'a' | 'b' | 'c' | 'd';
+  governingComboId?: string;
+  governingComboName?: string;
+  governingStationM: number;
+  axialDemandKN: number; // signed (+ tension, - compression)
+  shearYDemandKN: number;
+  shearZDemandKN: number;
+  momentZDemandKNm: number;
+  momentYDemandKNm: number;
+  torsionDemandKNm: number;
+  pdCompZ_KN: number;
+  pdCompY_KN: number;
+  pdCompKN: number;
+  pdTensGrossKN: number;
+  pdTensNetKN: number;
+  pdTensKN: number;
+  vdY_KN: number;
+  vdZ_KN: number;
+  mdzPlasticKNm: number;
+  mdzSectionKNm: number;
+  mdzLTB_KNm: number;
+  mdyKNm: number;
+  mcrKNm: number;
+  chiLT: number;
+  lambdaLT: number;
+  cbFactor: number;
+  cmz: number;
+  cmy: number;
+  kyFactor: number;
+  kzFactor: number;
+  kltFactor: number;
+  effectiveLengthZ_M: number;
+  effectiveLengthY_M: number;
+  ltbUnbracedLengthM: number;
+  isLaterallyRestrained: boolean;
+  klrZ: number;
+  klrY: number;
+  klrMax: number;
+  klrLimit: number;
+  highShearReductionApplied: boolean;
+  axialRatio: number;
+  bendZRatio: number;
+  bendYRatio: number;
+  shearRatio: number;
+  sectionStrengthRatio: number;
+  combinedEq1Ratio: number;
+  combinedEq2Ratio: number;
+  slendernessRatio: number;
+  maxDeflMm: number;
+  deflLimitMm: number;
+  deflectionRatio: number;
+  deflectionPass: boolean;
+  recommendedSectionName?: string;
+}
+
 export interface FrameDesignResult {
   ratio: number; // Unity check ratio (demand / capacity)
   status: 'Pass' | 'Fail';
-  governingForce: 'Bending' | 'Shear' | 'Axial' | 'Combined';
+  governingForce: 'Bending' | 'Shear' | 'Axial' | 'Combined' | 'LTB' | 'Slenderness' | 'Deflection';
   capacityValue: number; // kN or kNm capacity
   demandValue: number; // kN or kNm design force
-  detail: string; // design check details (e.g., "IS 800 Cl. 9.3 bending/combined capacity")
-  
+  detail: string;
+  governingComboId?: string;
+  governingComboName?: string;
+
+  // Steel-specific rich output
+  steelDetail?: SteelDesignBreakdown;
+
   ptRequired?: number; // % tension steel required
   astRequired?: number; // mm² tension steel required
   ptProvided?: number; // % tension steel provided
@@ -116,7 +228,7 @@ export interface FrameDesignResult {
   mainBarsText?: string; // e.g., "3-T16 (603 mm² provided)"
   shearStirrupsText?: string; // e.g., "2L-T8 @ 150 c/c"
   isConcrete?: boolean;
-  sectionClass?: string; // "Singly Reinforced", "Doubly Reinforced", "Over Reinforced (Fails Limit State)"
+  sectionClass?: string; // RC section class OR Steel Table 2 class
 
   // Detailed RC Design Output (ETABS-style)
   astTopLeft?: number;
@@ -125,7 +237,7 @@ export interface FrameDesignResult {
   astBotMid?: number;
   astTopRight?: number;
   astBotRight?: number;
-  
+
   astTotal?: number; // For columns
 
   // Exact detailing parameters for synchronized BBS / DXF / Drawings
@@ -174,15 +286,59 @@ export interface JointReactionResult {
   mz: number; // kNm
 }
 
+export interface SingleCaseResult {
+  caseOrComboId: string;
+  label: string;
+  isServiceability?: boolean;
+  displacements: Record<string, JointDisplacementResult>;
+  reactions: Record<string, JointReactionResult>;
+  frameForces: Record<string, FrameForcesResult>;
+  pDeltaActive?: boolean;
+  pDeltaIterations?: number;
+}
+
+export interface ModalResult {
+  mode: number;
+  periodSec: number;
+  frequencyHz: number;
+  omegaRadS: number;
+  uxMassPct: number;
+  uzMassPct: number;
+  rzMassPct: number;
+  modeShape: Record<string, { dx: number; dy: number; dz: number }>;
+}
+
+export interface StoryDriftRow {
+  storyLabel: string;
+  elevationM: number;
+  storyHeightM: number;
+  maxDriftXMm: number;
+  maxDriftZMm: number;
+  driftRatioX: number;
+  driftRatioZ: number;
+  limitRatio: number; // IS 1893: 0.004
+  status: 'PASS' | 'FAIL';
+  governingComboName: string;
+}
+
 export interface AnalysisResults {
   isAnalyzed: boolean;
   is3D?: boolean;
   pDeltaActive?: boolean;
   pDeltaIterations?: number;
+  rigidDiaphragmActive?: boolean;
   selectedCombinationId: string;
-  displacements: Record<string, JointDisplacementResult>; // jointId -> displacements
-  reactions: Record<string, JointReactionResult>; // jointId -> reactions
-  frameForces: Record<string, FrameForcesResult>; // frameId -> internal force stations
+  displacements: Record<string, JointDisplacementResult>; // active view jointId -> displacements
+  reactions: Record<string, JointReactionResult>; // active view jointId -> reactions
+  frameForces: Record<string, FrameForcesResult>; // active view frameId -> internal force stations (+ governed design)
+  caseResults?: Record<string, SingleCaseResult>; // all solved cases + combos + 'ENVELOPE'
+  modalResults?: ModalResult[];
+  storyDrifts?: StoryDriftRow[];
+  massSummary?: {
+    totalDeadWeightKN: number;
+    totalSeismicWeightKN: number;
+    centerOfMass: { x: number; z: number };
+  };
   error?: string;
 }
 
@@ -191,6 +347,9 @@ export interface SolverOptions {
   tolerance?: number;
   maxIterations?: number;
   analysisPlane?: 'XY' | 'XZ' | 'ZY' | '3D';
+  rigidDiaphragm?: boolean;
+  runModal?: boolean;
+  runAllCombinations?: boolean;
 }
 
 export interface DesignSafetyFactors {
@@ -205,6 +364,7 @@ export type DrawingMode =
   | 'AddJoint'
   | 'AddBeam'
   | 'AddColumn'
+  | 'AddBrace'
   | 'AddSlab'
   | 'AssignSupport'
   | 'AssignJointLoad'
@@ -236,8 +396,15 @@ export type ViewMode =
 export interface GridSettings {
   xSpacing: number; // grid lines spacing in X (m)
   xLines: number; // number of grid lines in X
-  ySpacing: number; // grid lines spacing in Y (m)
-  yLines: number; // number of grid lines in Y
+  ySpacing: number; // story height spacing in Y (m)
+  yLines: number; // number of story levels in Y
+  zSpacing?: number; // grid lines spacing in Z (m), defaults to xSpacing
+  zLines?: number; // number of grid lines in Z, defaults to xLines
+  customXCoords?: number[]; // optional non-uniform X grid coordinates (m)
+  customYCoords?: number[]; // optional non-uniform story elevations (m)
+  customZCoords?: number[]; // optional non-uniform Z grid coordinates (m)
+  storyNames?: string[]; // e.g. ['Base', 'GF', 'Story 1', 'Story 2']
+  rigidDiaphragm?: boolean; // ETABS rigid floor diaphragm toggle
 }
 
 export interface RCDesignSpecs {

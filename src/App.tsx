@@ -20,6 +20,8 @@ import {
 import { solveStructure } from './solver';
 import { getSectionProperties3D } from './lib/designEngine';
 import { generateProjectTakeoff } from './lib/projectReportEngine';
+import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catalogEntryToSection } from './lib/steelSections';
+import { optimizeSteelStructure } from './lib/steelOptimizer';
 import ExcelJS from 'exceljs';
 import { shapeToPngBase64 } from './utils/shapeToPng';
 import { AuthUser } from './lib/googleAuth';
@@ -42,11 +44,23 @@ import {
 const INITIAL_MATERIALS: Material[] = [
   {
     id: 'M1',
-    name: 'Fe 250 Steel (IS 800 Structural)',
+    name: 'Fe 250 (E250A) Steel (IS 800 Structural)',
     type: 'Steel',
     E: 200, // GPa
     unitWeight: 78.5, // kN/m³
     f_yield_or_c: 250, // MPa
+    fu: 410,
+    poissonRatio: 0.3,
+  },
+  {
+    id: 'M5',
+    name: 'E350 / Fe 490 High-Strength Steel (IS 2062)',
+    type: 'Steel',
+    E: 200, // GPa
+    unitWeight: 78.5, // kN/m³
+    f_yield_or_c: 350, // MPa
+    fu: 490,
+    poissonRatio: 0.3,
   },
   {
     id: 'M2',
@@ -86,13 +100,15 @@ const INITIAL_SECTIONS: Section[] = [
   },
   {
     id: 'S1',
-    name: 'ISMB 300 (IS 800 Steel I-Beam)',
+    name: 'ISMB 300',
     materialId: 'M1',
     shape: 'I-Shape',
     width: 0.140, // meters (140mm flange width)
     depth: 0.300, // meters (300mm depth)
     webThickness: 0.0075, // tw (7.5mm web)
     flangeThickness: 0.0124, // tf (12.4mm flange)
+    rootRadius: 0.014,
+    catalogSource: 'IS 808',
   },
   {
     id: 'S2',
@@ -120,13 +136,38 @@ const INITIAL_SECTIONS: Section[] = [
   },
   {
     id: 'S5',
-    name: 'ISMB 200 (IS 800 Steel I-Section)',
+    name: 'ISMB 200',
     materialId: 'M1',
     shape: 'I-Shape',
     width: 0.100, // 100mm width
     depth: 0.200, // 200mm depth
     webThickness: 0.0057,
     flangeThickness: 0.0108,
+    rootRadius: 0.011,
+    catalogSource: 'IS 808',
+  },
+  {
+    id: 'S6',
+    name: 'ISHB 250',
+    materialId: 'M1',
+    shape: 'I-Shape',
+    width: 0.250,
+    depth: 0.250,
+    webThickness: 0.0069,
+    flangeThickness: 0.0097,
+    rootRadius: 0.012,
+    catalogSource: 'IS 808',
+  },
+  {
+    id: 'S7',
+    name: 'SHS 150x150x6.0',
+    materialId: 'M5',
+    shape: 'HollowRect',
+    width: 0.150,
+    depth: 0.150,
+    wallThickness: 0.006,
+    isColdFormed: false,
+    catalogSource: 'Tata Steel',
   },
 ];
 
@@ -291,7 +332,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   // Selected item context
   const [selectedJointId, setSelectedJointId] = useState<string | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [selectedFrameIds, setSelectedFrameIds] = useState<string[]>([]);
   const [selectedSlabId, setSelectedSlabId] = useState<string | null>(null);
+  const [displayedCaseId, setDisplayedCaseId] = useState<string>('COMBO_IS_LIMIT_STATE1');
+  const [showModelExplorer, setShowModelExplorer] = useState<boolean>(true);
+  const [showStoriesModal, setShowStoriesModal] = useState<boolean>(false);
+
+  // Active Draw Sections (ETABS Properties of Object box)
+  const [activeDrawBeamSectionId, setActiveDrawBeamSectionId] = useState<string>('S2');
+  const [activeDrawColSectionId, setActiveDrawColSectionId] = useState<string>('S3');
+  const [activeDrawBraceSectionId, setActiveDrawBraceSectionId] = useState<string>('S7');
 
   // Design standard codes (Defaulting to Indian Standards)
   const [steelCode, setSteelCode] = useState<SteelCode>('IS 800 (India) - Recommended');
@@ -354,12 +404,24 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [windK3, setWindK3] = useState(1.0); // topography factor
   const [windK4, setWindK4] = useState(1.0); // cyclonic factor
   const [windCf, setWindCf] = useState(1.2); // force coefficient
+  const [windDirection, setWindDirection] = useState<'X' | 'Z'>('X');
 
   // 2. Seismic Parameters (IS 1893 Part 1:2016)
   const [seismicZone, setSeismicZone] = useState<'II' | 'III' | 'IV' | 'V'>('III');
   const [seismicI, setSeismicI] = useState(1.2); // Importance factor
   const [seismicR, setSeismicR] = useState(5.0); // Response Reduction (SMRF = 5, OMRF = 3)
   const [seismicSoil, setSeismicSoil] = useState<'I' | 'II' | 'III'>('II'); // Type II Medium Soil
+  const [seismicDirection, setSeismicDirection] = useState<'X' | 'Z'>('X');
+
+  // Editable Define Modal quick form states
+  const [newMatName, setNewMatName] = useState('Fe 300 (E300) Steel');
+  const [newMatType, setNewMatType] = useState<'Steel' | 'Concrete'>('Steel');
+  const [newMatFy, setNewMatFy] = useState('300');
+  const [newMatFu, setNewMatFu] = useState('440');
+  const [newMatE, setNewMatE] = useState('200');
+  const [modalLcName, setModalLcName] = useState('WL_Z (+Z Wind)');
+  const [modalLcType, setModalLcType] = useState<'Dead' | 'Live' | 'Wind' | 'Quake'>('Wind');
+  const [modalLcSw, setModalLcSw] = useState('0');
 
   // 3. Replicate Parameters
   const [repDx, setRepDx] = useState('0.0');
@@ -401,7 +463,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
   const [reportTab, setReportTab] = useState<'summary' | 'analysis' | 'slab' | 'boq' | 'bbs' | 'detailing'>('summary');
 
-  // Reset stale analysis & design outputs whenever model, codes, or solver settings change
+  // Reset stale analysis & design outputs whenever structural geometry, loads, codes, or solver settings change
+  // NOTE: Switching activeComboId or displayedCaseId does NOT invalidate multi-case solved results!
   useEffect(() => {
     setResults((prev) => ({
       ...prev,
@@ -416,7 +479,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     sections,
     loadCases,
     combinations,
-    activeComboId,
+    gridSettings,
     steelCode,
     concreteCode,
     rcConcreteGrade,
@@ -434,6 +497,32 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     concreteGammaC,
     concreteGammaS,
   ]);
+
+  // Instant ETABS-style Load Case / Combination switcher without re-solving FEM
+  const handleSelectCaseOrCombo = (caseOrComboId: string) => {
+    setDisplayedCaseId(caseOrComboId);
+    if (combinations.some((c) => c.id === caseOrComboId)) {
+      setActiveComboId(caseOrComboId);
+    }
+    if (results.isAnalyzed && results.caseResults?.[caseOrComboId]) {
+      const picked = results.caseResults[caseOrComboId];
+      // Preserve envelope governed design checks on each frame
+      const mergedFrameForces: typeof picked.frameForces = {};
+      for (const fId of Object.keys(picked.frameForces)) {
+        mergedFrameForces[fId] = {
+          ...picked.frameForces[fId],
+          design: results.frameForces[fId]?.design ?? picked.frameForces[fId].design,
+        };
+      }
+      setResults((prev) => ({
+        ...prev,
+        selectedCombinationId: caseOrComboId,
+        displacements: picked.displacements,
+        reactions: picked.reactions,
+        frameForces: mergedFrameForces,
+      }));
+    }
+  };
 
   // Shared active RC Design Specifications object
   const rcDesignSpecs: RCDesignSpecs = {
@@ -470,6 +559,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           pDelta: solverPDelta,
           tolerance: solverTol,
           analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
+          rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
+          runModal: true,
+          runAllCombinations: true,
         },
         {
           steelGammaM0,
@@ -483,6 +575,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         return;
       }
       setResults(solverResults);
+      setDisplayedCaseId(solverResults.selectedCombinationId || activeComboId);
       setPropertyTab('results');
       setViewMode('Deflection');
     } catch (e: unknown) {
@@ -522,6 +615,80 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
     setFrames(updatedFrames);
     alert(`Auto-assigned IS 875 Masonry Wall Load (${wallLoad.toFixed(2)} kN/m) in LC1 to ${assignedCount} beams.\n(Beam self-weight is automatically included via Dead Load multiplier.)`);
+  };
+
+  // ETABS-style Automated Steel Section Optimizer (Design -> Re-analyze -> Converge)
+  const handleOptimizeSteel = () => {
+    if (joints.length === 0 || frames.length === 0) {
+      alert('Please build a structural model before optimizing steel sections.');
+      return;
+    }
+    const steelFramesCount = frames.filter((f) => {
+      const s = sections.find((sec) => sec.id === f.sectionId);
+      const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+      return m?.type !== 'Concrete';
+    }).length;
+    if (steelFramesCount === 0) {
+      alert('No structural steel members found to optimize. Assign steel sections (e.g. ISMB, ISHB, SHS) first.');
+      return;
+    }
+
+    const opt = optimizeSteelStructure({
+      joints,
+      frames,
+      slabs,
+      materials,
+      sections,
+      loadCases,
+      combinations,
+      activeComboId,
+      steelCode,
+      concreteCode,
+      designSpecs: rcDesignSpecs,
+      solverOptions: {
+        pDelta: solverPDelta,
+        tolerance: solverTol,
+        analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
+        rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
+        runModal: true,
+        runAllCombinations: true,
+      },
+      safetyFactors: {
+        steelGammaM0,
+        steelGammaM1,
+        concreteGammaC,
+        concreteGammaS,
+      },
+      targetMaxRatio: 0.90,
+      allowDownsize: true,
+    });
+
+    setSections(opt.sections);
+    setFrames(opt.frames);
+    // Defer result restore slightly so the reset effect on [frames, sections] runs first, then show converged ETABS results:
+    setTimeout(() => {
+      setResults(opt.results);
+      setDisplayedCaseId(opt.results.selectedCombinationId || activeComboId);
+      setIsDesigned(true);
+      setViewMode('Design');
+      setPropertyTab('results');
+    }, 30);
+
+    const anyFail = opt.frames.some((f) => {
+      const ratio = opt.results.frameForces[f.id]?.design?.ratio ?? 0;
+      const isSteel = (() => {
+        const s = opt.sections.find((sec) => sec.id === f.sectionId);
+        const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+        return m?.type !== 'Concrete';
+      })();
+      return isSteel && ratio > 0.90;
+    });
+    const changedSummary = opt.changedMembers.length > 0
+      ? opt.changedMembers.slice(0, 8).map((c) => `• ${c.frameId}: ${c.oldSectionName} -> ${c.newSectionName} (U.C. ${(c.newRatio * 100).toFixed(0)}%)`).join('\n')
+      : 'All steel members already near optimum.';
+    alert(
+      `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} FEM pass(es) (${!anyFail ? 'All Steel PASS <= 0.90' : 'Max available catalog reached'}):\n${changedSummary}`
+    );
   };
 
   // CAD Action: Perform code member design checking (IS 800 / IS 456)
@@ -1214,8 +1381,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setSlabs(prev => [...prev, newSlab]);
   };
 
-  // CAD Action: Add a frame element (Beam / Column)
-  const handleAddFrame = (nodeI: string, nodeJ: string, type: 'Beam' | 'Column') => {
+  // CAD Action: Add a frame element (Beam / Column / Brace)
+  const handleAddFrame = (nodeI: string, nodeJ: string, type: 'Beam' | 'Column' | 'Brace') => {
     // Check if member already exists
     const exists = frames.find(
       (f) =>
@@ -1224,14 +1391,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     if (exists) return;
 
     let num = 1;
-    const prefix = type === 'Column' ? 'Column_C' : 'Beam_B';
+    const prefix = type === 'Column' ? 'Column_C' : type === 'Brace' ? 'Brace_BR' : 'Beam_B';
     let id = `${prefix}${num}`;
     while (frames.some((f) => f.id === id || f.id === `${type}_${num}`)) {
       num++;
       id = `${prefix}${num}`;
     }
 
-    const defaultSect = type === 'Column' ? 'S3' : 'S2'; // S3 column concrete, S2 beam concrete default
+    const defaultSect = type === 'Column'
+      ? (sections.some(s => s.id === activeDrawColSectionId) ? activeDrawColSectionId : 'S3')
+      : type === 'Brace'
+        ? (sections.some(s => s.id === activeDrawBraceSectionId) ? activeDrawBraceSectionId : 'S7')
+        : (sections.some(s => s.id === activeDrawBeamSectionId) ? activeDrawBeamSectionId : 'S2');
 
     const newFrame: Frame = {
       id,
@@ -1240,6 +1411,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       type,
       sectionId: defaultSect,
       loads: [],
+      releases: type === 'Brace' ? { m3I: true, m3J: true, m2I: true, m2J: true } : undefined,
     };
     setFrames((prev) => [...prev, newFrame]);
   };
@@ -1319,7 +1491,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             nodeI: jBottomId,
             nodeJ: jTopId,
             type: 'Column',
-            sectionId: 'S3', // standard concrete column section
+            sectionId: sections.some(s => s.id === activeDrawColSectionId) ? activeDrawColSectionId : 'S3',
             loads: [],
           }
         ];
@@ -1343,6 +1515,124 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   
   const handleDeleteFrame = (frameId: string) => {
     setFrames((prev) => prev.filter((f) => f.id !== frameId));
+    setSelectedFrameIds((prev) => prev.filter((id) => id !== frameId));
+  };
+
+  // Multi-select frame toggle (ETABS Shift/Ctrl click)
+  const handleToggleFrameSelection = (frameId: string, additive: boolean) => {
+    setSelectedFrameId(frameId);
+    if (additive) {
+      setSelectedFrameIds((prev) =>
+        prev.includes(frameId) ? prev.filter((id) => id !== frameId) : [...prev, frameId]
+      );
+    } else {
+      setSelectedFrameIds([frameId]);
+    }
+  };
+
+  // ETABS Batch Assign properties to multiple selected frames
+  const handleBatchAssignFrames = (frameIds: string[], patch: Partial<Frame>) => {
+    const idSet = new Set(frameIds);
+    setFrames((prev) =>
+      prev.map((f) => (idSet.has(f.id) ? { ...f, ...patch } : f))
+    );
+  };
+
+  // Add Material Property
+  const handleAddMaterial = (material: Material) => {
+    setMaterials((prev) => [...prev, material]);
+  };
+
+  // Add Load Case Pattern
+  const handleAddLoadCase = (lc: LoadCase) => {
+    setLoadCases((prev) => (prev.some((x) => x.id === lc.id) ? prev : [...prev, lc]));
+  };
+
+  // Auto-generate complete IS 800:2007 Table 4 / IS 456 ULS + SLS Load Combinations
+  const handleAutoGenerateCombos = () => {
+    const dlIds = loadCases.filter((c) => c.type === 'Dead').map((c) => c.id);
+    const llIds = loadCases.filter((c) => c.type === 'Live').map((c) => c.id);
+    const wlCases = loadCases.filter((c) => c.type === 'Wind');
+    const eqCases = loadCases.filter((c) => c.type === 'Quake');
+
+    const baseFactors = (): Record<string, number> => {
+      const f: Record<string, number> = {};
+      loadCases.forEach((c) => { f[c.id] = 0; });
+      return f;
+    };
+    const nextCombos: LoadCombination[] = [];
+    const pushCombo = (id: string, name: string, mut: (f: Record<string, number>) => void, isServiceability = false) => {
+      const f = baseFactors();
+      mut(f);
+      nextCombos.push({ id, name, factors: f, isServiceability });
+    };
+
+    pushCombo('COMBO_IS_LIMIT_STATE1', 'IS ULS: 1.5 DL + 1.5 LL', (f) => {
+      dlIds.forEach((id) => { f[id] = 1.5; });
+      llIds.forEach((id) => { f[id] = 1.5; });
+    });
+    pushCombo('COMBO_IS_LIMIT_STATE_DL', 'IS ULS: 1.5 DL', (f) => {
+      dlIds.forEach((id) => { f[id] = 1.5; });
+    });
+
+    wlCases.forEach((w, idx) => {
+      const tag = w.name.split(' ')[0] || w.id;
+      pushCombo(`COMBO_ULS_WL_${idx}_A`, `IS ULS: 1.2 DL + 1.2 LL + 1.2 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.2; });
+        llIds.forEach((id) => { f[id] = 1.2; });
+        f[w.id] = 1.2;
+      });
+      pushCombo(`COMBO_ULS_WL_${idx}_B`, `IS ULS: 1.5 DL + 1.5 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.5; });
+        f[w.id] = 1.5;
+      });
+      pushCombo(`COMBO_ULS_WL_${idx}_REV`, `IS ULS: 1.5 DL - 1.5 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.5; });
+        f[w.id] = -1.5;
+      });
+      pushCombo(`COMBO_ULS_UPLIFT_WL_${idx}`, `IS Stability: 0.9 DL + 1.5 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 0.9; });
+        f[w.id] = 1.5;
+      });
+    });
+
+    eqCases.forEach((eq, idx) => {
+      const tag = eq.name.split(' ')[0] || eq.id;
+      pushCombo(`COMBO_ULS_EQ_${idx}_A`, `IS ULS: 1.2 DL + 1.2 LL + 1.2 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.2; });
+        llIds.forEach((id) => { f[id] = 1.2; });
+        f[eq.id] = 1.2;
+      });
+      pushCombo(`COMBO_ULS_EQ_${idx}_B`, `IS ULS: 1.5 DL + 1.5 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.5; });
+        f[eq.id] = 1.5;
+      });
+      pushCombo(`COMBO_ULS_EQ_${idx}_REV`, `IS ULS: 1.5 DL - 1.5 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.5; });
+        f[eq.id] = -1.5;
+      });
+      pushCombo(`COMBO_ULS_UPLIFT_EQ_${idx}`, `IS Stability: 0.9 DL + 1.5 ${tag}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 0.9; });
+        f[eq.id] = 1.5;
+      });
+    });
+
+    pushCombo('COMBO_IS_SERVICE1', 'IS SLS: 1.0 DL + 1.0 LL', (f) => {
+      dlIds.forEach((id) => { f[id] = 1.0; });
+      llIds.forEach((id) => { f[id] = 1.0; });
+    }, true);
+
+    if (wlCases[0]) {
+      pushCombo('COMBO_IS_SERVICE_WL', `IS SLS: 1.0 DL + 0.8 LL + 0.8 ${wlCases[0].name.split(' ')[0]}`, (f) => {
+        dlIds.forEach((id) => { f[id] = 1.0; });
+        llIds.forEach((id) => { f[id] = 0.8; });
+        f[wlCases[0].id] = 0.8;
+      }, true);
+    }
+
+    setCombinations(nextCombos);
+    setActiveComboId(nextCombos[0].id);
+    alert(`Generated ${nextCombos.length} IS 800 / IS 456 ULS & SLS load combinations covering all active Load Cases.`);
   };
 
   // Assign Support condition to Joint
@@ -1437,8 +1727,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     );
   };
 
-  // Auto-Generate Wind Loads (IS 875 Part 3:2015)
-  const handleGenerateWindLoads = () => {
+  // Auto-Generate Wind Loads (IS 875 Part 3:2015) for +X or +Z direction
+  const handleGenerateWindLoads = (dir: 'X' | 'Z' = windDirection) => {
     if (joints.length === 0) {
       alert('Please define structural joints first.');
       return;
@@ -1453,9 +1743,21 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       return;
     }
 
-    const zValues = joints.map(j => j.z || 0);
-    const zSpan = Math.max(...zValues) - Math.min(...zValues);
+    const xVals = joints.map(j => j.x);
+    const zVals = joints.map(j => j.z || 0);
+    const xSpan = Math.max(...xVals) - Math.min(...xVals);
+    const zSpan = Math.max(...zVals) - Math.min(...zVals);
     const is3DModel = zSpan > 0.1;
+
+    if (dir === 'Z' && !is3DModel) {
+      alert('Z-direction wind load requires a 3D model with non-zero Z depth. Switch to a 3D frame or use +X Wind.');
+      return;
+    }
+
+    const targetLcId = dir === 'X' ? 'LC3' : 'LC_WLZ';
+    if (dir === 'Z' && !loadCases.some(c => c.id === 'LC_WLZ')) {
+      handleAddLoadCase({ id: 'LC_WLZ', name: 'Wind Load Z (Wz)', type: 'Wind', selfWeightMultiplier: 0 });
+    }
 
     // IS 875 Part 3:2015 Table 2 Terrain Category 2 piecewise linear k2 lookup
     const getIS875K2 = (h: number): number => {
@@ -1472,59 +1774,77 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       const jointsAtHeight = joints.filter(j => Math.abs(j.y - y) < 0.05);
       if (jointsAtHeight.length === 0) return;
 
-      const minX = Math.min(...jointsAtHeight.map(j => j.x));
-      const windwardJoints = jointsAtHeight
-        .filter(j => Math.abs(j.x - minX) < 0.05)
-        .sort((a, b) => (a.z || 0) - (b.z || 0));
-
       const hBelow = index === 0 ? y : (y - heights[index - 1]);
       const hAbove = index === heights.length - 1 ? 0 : (heights[index + 1] - y);
       const hTrib = hBelow / 2 + hAbove / 2;
 
       const k2 = windAutoK2 ? getIS875K2(y) : windK2;
       const Vz = windVb * windK1 * k2 * windK3 * windK4;
-      const pz = 0.6 * Vz * Vz * 1e-3; // design wind pressure in kN/m2
+      const pz = 0.6 * Vz * Vz * 1e-3; // kN/m2
 
-      if (!is3DModel || windwardJoints.length === 1) {
-        const tribWidth = is3DModel ? Math.max(zSpan, 1.0) : 5.0; // Default 5m bay spacing in 2D frame
-        const Fw = windCf * (hTrib * tribWidth) * pz;
-        const perJoint = Fw / windwardJoints.length;
-        windwardJoints.forEach(j => {
-          targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + perJoint).toFixed(2));
-        });
+      if (dir === 'X') {
+        const minX = Math.min(...jointsAtHeight.map(j => j.x));
+        const windwardJoints = jointsAtHeight
+          .filter(j => Math.abs(j.x - minX) < 0.05)
+          .sort((a, b) => (a.z || 0) - (b.z || 0));
+
+        if (!is3DModel || windwardJoints.length === 1) {
+          const tribWidth = is3DModel ? Math.max(zSpan, 1.0) : 5.0;
+          const Fw = windCf * (hTrib * tribWidth) * pz;
+          const perJoint = Fw / Math.max(1, windwardJoints.length);
+          windwardJoints.forEach(j => {
+            targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + perJoint).toFixed(2));
+          });
+        } else {
+          windwardJoints.forEach((j, idx) => {
+            const zPrev = idx > 0 ? (windwardJoints[idx - 1].z || 0) : (j.z || 0);
+            const zNext = idx < windwardJoints.length - 1 ? (windwardJoints[idx + 1].z || 0) : (j.z || 0);
+            const tribZ = ((j.z || 0) - zPrev) / 2 + (zNext - (j.z || 0)) / 2;
+            const Fw = windCf * (hTrib * Math.max(tribZ, 0.5)) * pz;
+            targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + Fw).toFixed(2));
+          });
+        }
       } else {
-        // Distribute across actual Z tributary widths of each windward column line
-        windwardJoints.forEach((j, idx) => {
-          const zPrev = idx > 0 ? ((windwardJoints[idx - 1].z || 0)) : (j.z || 0);
-          const zNext = idx < windwardJoints.length - 1 ? ((windwardJoints[idx + 1].z || 0)) : (j.z || 0);
-          const tribZ = ((j.z || 0) - zPrev) / 2 + (zNext - (j.z || 0)) / 2;
-          const Fw = windCf * (hTrib * Math.max(tribZ, 0.5)) * pz;
-          targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + Fw).toFixed(2));
-        });
+        const minZ = Math.min(...jointsAtHeight.map(j => j.z || 0));
+        const windwardJoints = jointsAtHeight
+          .filter(j => Math.abs((j.z || 0) - minZ) < 0.05)
+          .sort((a, b) => a.x - b.x);
+        if (windwardJoints.length === 1) {
+          const Fw = windCf * (hTrib * Math.max(xSpan, 1.0)) * pz;
+          targetJointLoads[windwardJoints[0].id] = parseFloat(Fw.toFixed(2));
+        } else {
+          windwardJoints.forEach((j, idx) => {
+            const xPrev = idx > 0 ? windwardJoints[idx - 1].x : j.x;
+            const xNext = idx < windwardJoints.length - 1 ? windwardJoints[idx + 1].x : j.x;
+            const tribX = (j.x - xPrev) / 2 + (xNext - j.x) / 2;
+            const Fw = windCf * (hTrib * Math.max(tribX, 0.5)) * pz;
+            targetJointLoads[j.id] = parseFloat(((targetJointLoads[j.id] || 0) + Fw).toFixed(2));
+          });
+        }
       }
     });
 
     const updatedJoints = joints.map(joint => {
-      const filteredLoads = joint.loads.filter(l => l.loadCaseId !== 'LC3');
+      const filteredLoads = joint.loads.filter(l => l.loadCaseId !== targetLcId);
       if (targetJointLoads[joint.id] !== undefined) {
         filteredLoads.push({
-          fx: targetJointLoads[joint.id],
+          fx: dir === 'X' ? targetJointLoads[joint.id] : 0,
           fy: 0,
-          fz: 0,
+          fz: dir === 'Z' ? targetJointLoads[joint.id] : 0,
           mz: 0,
-          loadCaseId: 'LC3',
+          loadCaseId: targetLcId,
         });
       }
       return { ...joint, loads: filteredLoads };
     });
 
     setJoints(updatedJoints);
-    setActiveLoadCaseId('LC3');
-    alert(`Generated IS 875 Part 3 wind loads (Vb = ${windVb} m/s, ${windAutoK2 ? 'Auto k2 by height' : `Fixed k2 = ${windK2}`}) distributed to windward joints.`);
+    setActiveLoadCaseId(targetLcId);
+    alert(`Generated IS 875 Part 3 (+${dir}) wind loads in ${targetLcId} (Vb = ${windVb} m/s, ${windAutoK2 ? 'Auto k2' : `k2=${windK2}`}).`);
   };
 
-  // Auto-Generate Seismic Loads (IS 1893:2016)
-  const handleGenerateSeismicLoads = () => {
+  // Auto-Generate Seismic Loads (IS 1893:2016) along +X or +Z
+  const handleGenerateSeismicLoads = (dir: 'X' | 'Z' = seismicDirection) => {
     if (joints.length === 0 || frames.length === 0) {
       alert('Please define structural joints and frame elements first.');
       return;
@@ -1627,9 +1947,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
     // Fundamental period T = 0.09h / sqrt(d) (IS 1893:2016 Cl. 7.6.2)
     const hMax = heights[heights.length - 1];
-    const xCoords = joints.map(j => j.x);
-    const dWidth = Math.max(1.0, Math.max(...xCoords) - Math.min(...xCoords));
+    const axisCoords = dir === 'X' ? joints.map(j => j.x) : joints.map(j => j.z || 0);
+    const dWidth = Math.max(1.0, Math.max(...axisCoords) - Math.min(...axisCoords));
     const T = 0.09 * (hMax / Math.sqrt(dWidth));
+    const targetLcId = dir === 'X' ? 'LC4' : 'LC_EQZ';
+    if (dir === 'Z' && !loadCases.some(c => c.id === 'LC_EQZ')) {
+      handleAddLoadCase({ id: 'LC_EQZ', name: 'Seismic Load Z (EqZ)', type: 'Quake', selfWeightMultiplier: 0 });
+    }
 
     let Sa_g = 2.5;
     if (seismicSoil === 'I') {
@@ -1674,22 +1998,22 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     });
 
     const updatedJoints = joints.map(joint => {
-      const filteredLoads = joint.loads.filter(l => l.loadCaseId !== 'LC4');
+      const filteredLoads = joint.loads.filter(l => l.loadCaseId !== targetLcId);
       if (targetJointIdsSeismic[joint.id] !== undefined) {
         filteredLoads.push({
-          fx: targetJointIdsSeismic[joint.id],
+          fx: dir === 'X' ? targetJointIdsSeismic[joint.id] : 0,
           fy: 0,
-          fz: 0,
+          fz: dir === 'Z' ? targetJointIdsSeismic[joint.id] : 0,
           mz: 0,
-          loadCaseId: 'LC4',
+          loadCaseId: targetLcId,
         });
       }
       return { ...joint, loads: filteredLoads };
     });
 
     setJoints(updatedJoints);
-    setActiveLoadCaseId('LC4');
-    alert(`Generated IS 1893 base shear lateral loads:\nTotal Seismic Weight W = ${totalW.toFixed(1)} kN\nBase Shear Vb = ${V_b.toFixed(2)} kN\nPeriod T = ${T.toFixed(3)}s, Sa/g = ${Sa_g.toFixed(2)}, Ah = ${Ah.toFixed(4)}.`);
+    setActiveLoadCaseId(targetLcId);
+    alert(`Generated IS 1893 (+${dir}) base shear in ${targetLcId}:\nTotal Seismic Weight W = ${totalW.toFixed(1)} kN\nBase Shear Vb = ${V_b.toFixed(2)} kN\nPeriod T = ${T.toFixed(3)}s, Sa/g = ${Sa_g.toFixed(2)}, Ah = ${Ah.toFixed(4)}.`);
   };
 
   // Replicate selected element (CAD array tool)
@@ -2015,6 +2339,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   📐 Frame Section Profiles (Steel & RC)
                 </button>
                 <button
+                  id="define-item-stories"
+                  onClick={() => { setShowStoriesModal(true); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE] hover:text-[#004A99] font-semibold"
+                >
+                  🏢 Story Elevations, Grid &amp; Diaphragms...
+                </button>
+                <button
                   id="define-item-loads"
                   onClick={() => { setShowLoadsModal(true); setActiveMenu(null); }}
                   className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE] hover:text-[#004A99]"
@@ -2087,6 +2418,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 >
                   🔳 Draw Vertical Column
                 </button>
+                <button
+                  id="draw-item-brace"
+                  onClick={() => { setDrawingMode('AddBrace'); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
+                >
+                  📐 Draw Diagonal Brace / Strut
+                </button>
                 <div className="border-b border-[#E5E5E5] my-1"></div>
                 <button
                   id="draw-item-wizard"
@@ -2094,6 +2432,74 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   className="w-full text-left px-3 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50"
                 >
                   🏢 Structure Generator Wizard...
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* SELECT MENU (ETABS Batch Selection) */}
+          <div className="relative inline-block text-left">
+            <button
+              id="menu-btn-select"
+              onClick={() => setActiveMenu(activeMenu === 'select' ? null : 'select')}
+              className={`cursor-pointer hover:bg-slate-100 px-2 py-0.5 rounded transition ${activeMenu === 'select' ? 'bg-slate-100' : ''}`}
+            >
+              Select
+            </button>
+            {activeMenu === 'select' && (
+              <div className="absolute left-0 mt-1 w-56 rounded-sm bg-white shadow-2xl border border-[#D1D1D1] z-50 py-1 text-slate-800 font-sans">
+                <button
+                  onClick={() => { setSelectedFrameIds(frames.map(f => f.id)); setSelectedFrameId(frames[0]?.id || null); setDrawingMode('Select'); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
+                >
+                  ✅ Select All Frames ({frames.length})
+                </button>
+                <button
+                  onClick={() => {
+                    const ids = frames.filter(f => f.type === 'Beam').map(f => f.id);
+                    setSelectedFrameIds(ids); setSelectedFrameId(ids[0] || null); setDrawingMode('Select'); setActiveMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
+                >
+                  ➖ Select All Beams
+                </button>
+                <button
+                  onClick={() => {
+                    const ids = frames.filter(f => f.type === 'Column').map(f => f.id);
+                    setSelectedFrameIds(ids); setSelectedFrameId(ids[0] || null); setDrawingMode('Select'); setActiveMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
+                >
+                  🔳 Select All Columns
+                </button>
+                <button
+                  onClick={() => {
+                    const ids = frames.filter(f => f.type === 'Brace').map(f => f.id);
+                    setSelectedFrameIds(ids); setSelectedFrameId(ids[0] || null); setDrawingMode('Select'); setActiveMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
+                >
+                  📐 Select All Braces
+                </button>
+                <button
+                  onClick={() => {
+                    const ids = frames.filter(f => {
+                      const s = sections.find(sec => sec.id === f.sectionId);
+                      const m = s ? materials.find(mat => mat.id === s.materialId) : undefined;
+                      return m?.type !== 'Concrete';
+                    }).map(f => f.id);
+                    setSelectedFrameIds(ids); setSelectedFrameId(ids[0] || null); setDrawingMode('Select'); setActiveMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] font-bold text-sky-700 hover:bg-sky-50"
+                >
+                  🔩 Select All Steel Members
+                </button>
+                <div className="border-b border-[#E5E5E5] my-1"></div>
+                <button
+                  onClick={() => { setSelectedFrameIds([]); setSelectedFrameId(null); setSelectedJointId(null); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                >
+                  ✖ Clear Selection
                 </button>
               </div>
             )}
@@ -2360,6 +2766,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   📈 Run Member Design Checks
                 </button>
                 <button
+                  id="design-item-optimize-steel"
+                  onClick={() => { handleOptimizeSteel(); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] font-bold text-sky-700 hover:bg-sky-50"
+                >
+                  ⚡ Auto-Size Steel Sections (Optimizer)...
+                </button>
+                <button
                   id="design-item-prefs"
                   onClick={() => { setShowDesignPrefsModal(true); setActiveMenu(null); }}
                   className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
@@ -2549,6 +2962,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowModelExplorer((prev) => !prev)}
+              className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer transition-all ${showModelExplorer ? 'bg-[#004A99] text-white border-[#004A99]' : 'bg-white border-[#D1D1D1] text-slate-700 hover:bg-slate-50'}`}
+              title="Toggle ETABS Model Explorer Tree"
+            >
+              🗂️ Model Tree
+            </button>
+
+            <button
+              id="btn-optimize-steel-top"
+              onClick={handleOptimizeSteel}
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-sky-700 hover:bg-sky-800 text-white cursor-pointer transition-all shadow-xs"
+              title="ETABS-style iterative Steel Auto-Selection Optimizer (IS 800)"
+            >
+              ⚡ Optimize Steel
+            </button>
+
             {/* Quick Design Report summary trigger */}
             <button
               id="header-btn-report"
@@ -2569,6 +2999,44 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             </button>
           </div>
         </div>
+
+        {/* ETABS Active Properties-of-Object Drawing Strip */}
+        {(drawingMode === 'AddBeam' || drawingMode === 'AddColumn' || drawingMode === 'AddBrace') && (
+          <div className="flex items-center justify-between px-3 py-1 bg-[#E8F0FE] border-b border-[#B8D1F3] text-[10px] text-[#004A99] font-semibold">
+            <div className="flex items-center gap-2">
+              <span className="font-bold uppercase tracking-wider">Properties of Object ({drawingMode}):</span>
+              <select
+                value={
+                  drawingMode === 'AddColumn'
+                    ? activeDrawColSectionId
+                    : drawingMode === 'AddBrace'
+                      ? activeDrawBraceSectionId
+                      : activeDrawBeamSectionId
+                }
+                onChange={(e) => {
+                  if (drawingMode === 'AddColumn') setActiveDrawColSectionId(e.target.value);
+                  else if (drawingMode === 'AddBrace') setActiveDrawBraceSectionId(e.target.value);
+                  else setActiveDrawBeamSectionId(e.target.value);
+                }}
+                className="bg-white border border-[#9BBCE8] rounded px-2 py-0.5 text-[10px] font-mono font-bold text-slate-800"
+              >
+                {sections.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.shape})
+                  </option>
+                ))}
+              </select>
+              {drawingMode === 'AddBrace' && (
+                <span className="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded text-[9px] font-bold">
+                  Auto Pin-Pin Releases Active
+                </span>
+              )}
+            </div>
+            <span className="text-[9px] text-slate-600">
+              Click joints or grid snaps on canvas to draw. Switch section anytime.
+            </span>
+          </div>
+        )}
       </header>
 
       {/* 2. SPLIT WORKSPACE WINDOW */}
@@ -2578,6 +3046,129 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           activeMode={drawingMode}
           setActiveMode={setDrawingMode}
         />
+
+        {/* COLLAPSIBLE ETABS MODEL EXPLORER TREE */}
+        {showModelExplorer && (
+          <aside className="w-52 bg-white border-r border-[#D1D1D1] flex flex-col flex-shrink-0 text-[10px] select-none overflow-hidden">
+            <div className="px-2.5 py-1.5 bg-[#F0F0F0] border-b border-[#D1D1D1] font-bold text-[#004A99] uppercase tracking-wider flex items-center justify-between">
+              <span>Model Explorer</span>
+              <span className="font-mono text-[9px] text-slate-500">{joints.length}J / {frames.length}F</span>
+            </div>
+            <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
+              <div>
+                <div className="font-bold text-slate-700 mb-1 flex items-center justify-between">
+                  <span>▾ Model Summary</span>
+                </div>
+                <div className="pl-2 space-y-0.5 text-slate-600 font-mono text-[9.5px]">
+                  <div className="flex justify-between"><span>Joints:</span><span className="font-bold">{joints.length}</span></div>
+                  <div className="flex justify-between"><span>Beams / Cols:</span><span className="font-bold">{frames.filter(f => f.type === 'Beam').length} / {frames.filter(f => f.type === 'Column').length}</span></div>
+                  <div className="flex justify-between"><span>Braces / Slabs:</span><span className="font-bold">{frames.filter(f => f.type === 'Brace').length} / {slabs.length}</span></div>
+                  <div className="flex justify-between">
+                    <span>Diaphragm:</span>
+                    <button onClick={() => setGridSettings({ ...gridSettings, rigidDiaphragm: !gridSettings.rigidDiaphragm })} className={`font-bold px-1 rounded cursor-pointer ${gridSettings.rigidDiaphragm ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-500'}`}>
+                      {gridSettings.rigidDiaphragm ? 'Rigid' : 'Off'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold text-slate-700 mb-1 flex items-center justify-between">
+                  <span>▾ Story Levels</span>
+                  <button onClick={() => setShowStoriesModal(true)} className="text-[9px] text-[#004A99] hover:underline cursor-pointer">Edit</button>
+                </div>
+                <div className="pl-2 space-y-0.5 font-mono text-[9.5px] text-slate-600">
+                  {Array.from(new Set<number>(joints.map(j => Number(j.y.toFixed(2))))).sort((a, b) => b - a).map((y) => (
+                    <div key={y} className="flex justify-between">
+                      <span>{y === 0 ? 'Base' : `Level @`}</span>
+                      <span className="font-bold">{y.toFixed(2)} m</span>
+                    </div>
+                  ))}
+                  {joints.length === 0 && <div className="text-slate-400 italic">No nodes yet</div>}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold text-slate-700 mb-1 flex items-center justify-between">
+                  <span>▾ Section Profiles ({sections.length})</span>
+                  <button onClick={() => setPropertyTab('sections')} className="text-[9px] text-[#004A99] hover:underline cursor-pointer">+Add</button>
+                </div>
+                <div className="pl-2 space-y-0.5 text-[9.5px] text-slate-600 max-h-28 overflow-y-auto">
+                  {sections.map(s => (
+                    <div
+                      key={s.id}
+                      onClick={() => {
+                        const ids = frames.filter(f => f.sectionId === s.id).map(f => f.id);
+                        if (ids.length > 0) {
+                          setSelectedFrameIds(ids);
+                          setSelectedFrameId(ids[0]);
+                          setPropertyTab('selection');
+                        } else {
+                          setPropertyTab('sections');
+                        }
+                      }}
+                      className="truncate px-1 py-0.5 rounded hover:bg-sky-50 cursor-pointer flex justify-between"
+                      title="Click to select all members using this section"
+                    >
+                      <span className="truncate font-semibold">{s.name}</span>
+                      <span className="font-mono text-slate-400 ml-1">({frames.filter(f => f.sectionId === s.id).length})</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold text-slate-700 mb-1 flex items-center justify-between">
+                  <span>▾ Load Cases ({loadCases.length})</span>
+                  <button onClick={() => setPropertyTab('combos')} className="text-[9px] text-[#004A99] hover:underline cursor-pointer">Edit</button>
+                </div>
+                <div className="pl-2 space-y-0.5 text-[9.5px] text-slate-600">
+                  {loadCases.map(lc => {
+                    const targetCaseKey = results.caseResults?.[`CASE_${lc.id}`] ? `CASE_${lc.id}` : lc.id;
+                    return (
+                      <div
+                        key={lc.id}
+                        onClick={() => {
+                          setActiveLoadCaseId(lc.id);
+                          if (results.isAnalyzed && results.caseResults?.[targetCaseKey]) handleSelectCaseOrCombo(targetCaseKey);
+                        }}
+                        className={`px-1 py-0.5 rounded cursor-pointer flex justify-between ${displayedCaseId === targetCaseKey ? 'bg-sky-100 text-[#004A99] font-bold' : 'hover:bg-slate-100'}`}
+                      >
+                        <span className="truncate">{lc.name}</span>
+                        <span className="font-mono text-[8.5px]">{lc.type}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold text-slate-700 mb-1 flex items-center justify-between">
+                  <span>▾ Load Combos ({combinations.length})</span>
+                </div>
+                <div className="pl-2 space-y-0.5 text-[9.5px] text-slate-600 max-h-32 overflow-y-auto">
+                  {results.isAnalyzed && results.caseResults?.['ENVELOPE'] && (
+                    <div
+                      onClick={() => handleSelectCaseOrCombo('ENVELOPE')}
+                      className={`px-1 py-0.5 rounded cursor-pointer font-bold ${displayedCaseId === 'ENVELOPE' ? 'bg-emerald-100 text-emerald-800' : 'text-emerald-700 hover:bg-emerald-50'}`}
+                    >
+                      ★ Envelope (All Combos)
+                    </div>
+                  )}
+                  {combinations.map(c => (
+                    <div
+                      key={c.id}
+                      onClick={() => handleSelectCaseOrCombo(c.id)}
+                      className={`truncate px-1 py-0.5 rounded cursor-pointer ${displayedCaseId === c.id ? 'bg-[#004A99] text-white font-bold' : 'hover:bg-slate-100'}`}
+                    >
+                      {c.name}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </aside>
+        )}
 
         {/* CENTER VISUAL CAD STAGE & BOTTOM DATA SPLIT */}
         <div id="cad-results-split" className="flex-1 flex flex-col min-h-0 relative">
@@ -2590,10 +3181,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             viewMode={viewMode}
             selectedJointId={selectedJointId}
             selectedFrameId={selectedFrameId}
+            selectedFrameIds={selectedFrameIds}
             selectedSlabId={selectedSlabId}
             results={results}
+            displayedCaseId={displayedCaseId}
             setSelectedJointId={setSelectedJointId}
             setSelectedFrameId={setSelectedFrameId}
+            onToggleFrameSelection={handleToggleFrameSelection}
             setSelectedSlabId={setSelectedSlabId}
             onAddJoint={handleAddJoint}
             onAddFrame={handleAddFrame}
@@ -2635,9 +3229,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           onUpdateFrame={handleUpdateFrame}
           onAddSection={handleAddSection}
           onDeleteSection={handleDeleteSection}
-          onAddMaterial={() => {}}
-          onAddLoadCase={() => {}}
+          onAddMaterial={handleAddMaterial}
+          onAddLoadCase={handleAddLoadCase}
           onUpdateCombination={handleUpdateCombination}
+          selectedFrameIds={selectedFrameIds}
+          onBatchAssignFrames={handleBatchAssignFrames}
+          onClearFrameSelection={() => { setSelectedFrameIds([]); setSelectedFrameId(null); }}
+          displayedCaseId={displayedCaseId}
+          onSelectCaseOrCombo={handleSelectCaseOrCombo}
+          onAutoGenerateCombos={handleAutoGenerateCombos}
+          onOptimizeSteel={handleOptimizeSteel}
           activeLoadCaseId={activeLoadCaseId}
           setActiveLoadCaseId={setActiveLoadCaseId}
           activeComboId={activeComboId}
@@ -2734,7 +3335,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             structuralSteelRate,
           });
 
-          const {
+            const {
             beams,
             columns,
             concreteBeams,
@@ -2751,6 +3352,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             weightByDia,
             totalBbsRebarWeight,
             totalStructuralSteelWeight,
+            totalSteelPaintAreaM2,
             concreteByGrade,
             rccFootingVol,
             rccColumnVol,
@@ -2860,6 +3462,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["Total Concrete Volume (IS 1200 Part II)", parseFloat(totalConcreteVolOverall.toFixed(2)), "m³"],
               ["Total Rebar Steel Weight (IS 1200 Part V)", parseFloat(totalBbsRebarWeight.toFixed(1)), "kg"],
               ["Total Structural Steel Weight (IS 1200 Part XIV)", parseFloat(totalStructuralSteelWeight.toFixed(1)), "kg"],
+              ["Structural Steel Paint / Primer Area (m²)", parseFloat(totalSteelPaintAreaM2.toFixed(1)), "m²"],
               ["Total Formwork / Shuttering Area (IS 1200 Part V)", parseFloat(totalFormworkArea.toFixed(1)), "m²"],
               ["Grand Total Structural Cost Estimate", parseFloat(grandTotalCostVal.toFixed(2)), "INR"],
               [],
@@ -3151,6 +3754,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             const wb = new ExcelJS.Workbook();
             const wsSummary = wb.addWorksheet("Summary & Sizes");
             const wsStress = wb.addWorksheet("Stress & Code Design");
+            const wsSteel = wb.addWorksheet("Steel IS 800 Details");
+            const wsModal = wb.addWorksheet("Modal & Story Drift");
             const wsSlabFooting = wb.addWorksheet("Slab & Footing Design");
             const wsBOQ = wb.addWorksheet("BOQ");
             const wsBBS = wb.addWorksheet("BBS");
@@ -3159,6 +3764,37 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             stressData.forEach(row => wsStress.addRow(row));
             slabFootingData.forEach(row => wsSlabFooting.addRow(row));
             boqData.forEach(row => wsBOQ.addRow(row));
+
+            // Sheet 2B: Steel IS 800 Detailed Breakdown
+            wsSteel.addRow(["TENSORA STRUCTURE - IS 800 STRUCTURAL STEEL DESIGN DETAILS"]);
+            wsSteel.addRow(["Member ID", "Type", "Section", "Class", "Curve Z/Y", "Pd Comp (kN)", "Td Tens (kN)", "VdY (kN)", "Mdz Sec (kNm)", "Mdz LTB (kNm)", "chiLT", "Eq1 Ratio", "Eq2 Ratio", "KL/r Max", "Defl (mm)", "Unity Ratio", "Status", "Governing Combo"]);
+            frames.forEach((f) => {
+              const sd = results.frameForces[f.id]?.design?.steelDetail;
+              const d = results.frameForces[f.id]?.design;
+              const sect = sections.find((s) => s.id === f.sectionId);
+              if (!sd || !d) return;
+              wsSteel.addRow([
+                f.id, f.type, sect?.name || f.sectionId, sd.sectionClass,
+                `${sd.bucklingClassZ}/${sd.bucklingClassY}`,
+                Number(sd.pdCompKN.toFixed(2)), Number(sd.pdTensKN.toFixed(2)), Number(sd.vdY_KN.toFixed(2)),
+                Number(sd.mdzSectionKNm.toFixed(2)), Number(sd.mdzLTB_KNm.toFixed(2)), Number(sd.chiLT.toFixed(3)),
+                Number(sd.combinedEq1Ratio.toFixed(3)), Number(sd.combinedEq2Ratio.toFixed(3)),
+                Number(sd.klrMax.toFixed(1)), Number(sd.maxDeflMm.toFixed(2)),
+                Number(d.ratio.toFixed(3)), d.status.toUpperCase(), sd.governingComboName || "Active"
+              ]);
+            });
+
+            // Sheet 2C: Modal Analysis & Story Drifts
+            wsModal.addRow(["TENSORA STRUCTURE - MODAL PERIODS & IS 1893 STORY DRIFT REPORT"]);
+            wsModal.addRow(["Mode", "Period T (s)", "Frequency (Hz)", "Ux Mass %", "Uz Mass %", "Rz Torsion %"]);
+            (results.modalResults || []).forEach((m) => {
+              wsModal.addRow([`Mode ${m.mode}`, Number(m.periodSec.toFixed(4)), Number(m.frequencyHz.toFixed(3)), Number(m.uxMassPct.toFixed(1)), Number(m.uzMassPct.toFixed(1)), Number(m.rzMassPct.toFixed(1))]);
+            });
+            wsModal.addRow([]);
+            wsModal.addRow(["Story Level", "Elevation (m)", "Story Ht (m)", "Drift X (mm)", "Drift Ratio X", "Drift Z (mm)", "Drift Ratio Z", "Limit Ratio", "Status"]);
+            (results.storyDrifts || []).forEach((sd) => {
+              wsModal.addRow([sd.storyLabel, Number(sd.elevationM.toFixed(2)), Number(sd.storyHeightM.toFixed(2)), Number(sd.maxDriftXMm.toFixed(2)), Number(sd.driftRatioX.toFixed(5)), Number(sd.maxDriftZMm.toFixed(2)), Number(sd.driftRatioZ.toFixed(5)), sd.limitRatio, sd.status]);
+            });
 
             // Write BBS headers
             for (let i = 0; i < bbsData.length; i++) {
@@ -3965,13 +4601,39 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       </div>
                     </div>
                   )}
+
+                  {/* TAB 6: STRUCTURAL DETAILING (Rendered cleanly inside scrollable modal body) */}
+                  {reportTab === 'detailing' && (
+                    <StructuralDetailing
+                      joints={joints}
+                      beams={concreteBeams}
+                      columns={concreteColumns}
+                      steelMembers={frames.filter((f) => {
+                        const s = sections.find((sec) => sec.id === f.sectionId);
+                        const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+                        return m?.type !== 'Concrete';
+                      })}
+                      sections={sections}
+                      materials={materials}
+                      results={results}
+                      bbsRows={bbsRows}
+                      fdnReport={fdnReport}
+                      slabLx={slabLx}
+                      slabLy={slabLy}
+                      slabThickness={slabThickness}
+                      footingDepth={footingDepth}
+                      footingRebarDia={footingRebarDia}
+                      clearCoverBeam={rcDesignSpecs.clearCoverBeam}
+                      clearCoverColumn={rcDesignSpecs.clearCoverColumn}
+                    />
+                  )}
                 </div>
 
                 {/* Footer and print actions */}
                 <div className="flex justify-between items-center pt-3 border-t border-[#D1D1D1]">
                   <div className="flex items-center gap-1.5 text-slate-500 text-[10px]">
                     <Sparkles className="w-4 h-4 text-[#004A99]" />
-                    <span>Generated natively in conformity with IS 456 & IS 1893 guidelines.</span>
+                    <span>Generated natively in conformity with IS 456, IS 800 &amp; IS 1893 guidelines.</span>
                   </div>
                   <div className="flex gap-2">
                     <button
@@ -3991,25 +4653,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   </div>
                 </div>
               </div>
-
-              {/* TAB 6: STRUCTURAL DETAILING */}
-              {reportTab === 'detailing' && (
-                <StructuralDetailing
-                  joints={joints}
-                  beams={concreteBeams}
-                  columns={concreteColumns}
-                  sections={sections}
-                  bbsRows={bbsRows}
-                  fdnReport={fdnReport}
-                  slabLx={slabLx}
-                  slabLy={slabLy}
-                  slabThickness={slabThickness}
-                  footingDepth={footingDepth}
-                  footingRebarDia={footingRebarDia}
-                  clearCoverBeam={rcDesignSpecs.clearCoverBeam}
-                  clearCoverColumn={rcDesignSpecs.clearCoverColumn}
-                />
-              )}
             </div>
           );
         })()}
@@ -4195,13 +4838,89 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   </table>
                 </div>
                 <div className="bg-[#F9F9F9] border border-[#D1D1D1] p-3 rounded-sm space-y-2 font-sans">
-                  <div className="font-bold text-[10px] text-slate-500 uppercase">Standard Indian Grades:</div>
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div>• <strong>M25 Concrete</strong>: fck = 25 MPa</div>
-                    <div>• <strong>M30 Concrete</strong>: fck = 30 MPa</div>
-                    <div>• <strong>Fe250 Steel</strong>: fy = 250 MPa</div>
-                    <div>• <strong>Fe345 Steel</strong>: fy = 345 MPa</div>
+                  <div className="font-bold text-[10px] text-[#004A99] uppercase">Add Standard Grade or Custom Material:</div>
+                  <div className="flex flex-wrap gap-1">
+                    {STEEL_MATERIAL_PRESETS.slice(0, 5).map((preset, i) => (
+                      <button
+                        key={`st-${i}`}
+                        type="button"
+                        onClick={() => {
+                          if (!materials.some((m) => m.name === preset.name)) {
+                            handleAddMaterial({ ...preset, id: `M_${Date.now().toString(36).slice(-3)}_S${i}` });
+                          }
+                        }}
+                        className="px-1.5 py-0.5 bg-white hover:bg-sky-50 border border-sky-200 text-sky-900 rounded text-[9px] font-bold cursor-pointer"
+                      >
+                        + {preset.name.split(' ')[0]} {preset.name.split(' ')[1]} ({preset.f_yield_or_c}MPa)
+                      </button>
+                    ))}
+                    {CONCRETE_MATERIAL_PRESETS.slice(0, 3).map((preset, i) => (
+                      <button
+                        key={`rc-${i}`}
+                        type="button"
+                        onClick={() => {
+                          if (!materials.some((m) => m.name === preset.name)) {
+                            handleAddMaterial({ ...preset, id: `M_${Date.now().toString(36).slice(-3)}_C${i}` });
+                          }
+                        }}
+                        className="px-1.5 py-0.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded text-[9px] font-bold cursor-pointer"
+                      >
+                        + {preset.name.split(' ')[0]} ({preset.f_yield_or_c}MPa)
+                      </button>
+                    ))}
                   </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!newMatName.trim()) return;
+                      const fy = parseFloat(newMatFy) || 250;
+                      const fu = parseFloat(newMatFu) || (newMatType === 'Steel' ? 410 : fy);
+                      const E = parseFloat(newMatE) || (newMatType === 'Steel' ? 200 : 25);
+                      handleAddMaterial({
+                        id: `M_${Date.now().toString(36).slice(-4)}`,
+                        name: newMatName.trim(),
+                        type: newMatType,
+                        E,
+                        unitWeight: newMatType === 'Steel' ? 78.5 : 25.0,
+                        f_yield_or_c: fy,
+                        fu: newMatType === 'Steel' ? fu : undefined,
+                      });
+                    }}
+                    className="grid grid-cols-5 gap-1.5 pt-1"
+                  >
+                    <input
+                      type="text"
+                      placeholder="Name"
+                      value={newMatName}
+                      onChange={(e) => setNewMatName(e.target.value)}
+                      className="col-span-2 bg-white border border-[#D1D1D1] rounded px-1.5 py-1 text-[10px]"
+                    />
+                    <select
+                      value={newMatType}
+                      onChange={(e: any) => {
+                        const t = e.target.value;
+                        setNewMatType(t);
+                        setNewMatE(t === 'Steel' ? '200' : '25');
+                      }}
+                      className="bg-white border border-[#D1D1D1] rounded px-1 py-1 text-[10px]"
+                    >
+                      <option value="Steel">Steel</option>
+                      <option value="Concrete">Concrete</option>
+                    </select>
+                    <input
+                      type="number"
+                      placeholder="Fy/fck"
+                      value={newMatFy}
+                      onChange={(e) => setNewMatFy(e.target.value)}
+                      className="bg-white border border-[#D1D1D1] rounded px-1.5 py-1 text-[10px] font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-[10px] cursor-pointer"
+                    >
+                      + Add
+                    </button>
+                  </form>
                 </div>
               </div>
               <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
@@ -4244,18 +4963,94 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           <td className="p-2 font-bold">{s.name}</td>
                           <td className="p-2">{s.shape}</td>
                           <td className="p-2 text-right font-bold">
-                            {s.shape === 'Circular' ? `Ø ${Math.round(s.depth * 1000)}` : `${Math.round(s.width * 1000)} x ${Math.round(s.depth * 1000)}`} mm
+                            {s.shape === 'Circular' || s.shape === 'HollowCirc'
+                              ? `Ø ${Math.round(s.depth * 1000)}${s.wallThickness ? `×${(s.wallThickness * 1000).toFixed(1)}` : ''}`
+                              : `${Math.round(s.width * 1000)}×${Math.round(s.depth * 1000)}${s.wallThickness ? `×${(s.wallThickness * 1000).toFixed(1)}` : ''}`} mm
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                <div className="bg-sky-50/70 border border-sky-200 p-2.5 rounded-sm space-y-1.5 font-sans">
+                  <div className="font-bold text-[10px] text-[#004A99] uppercase">Quick Import Standard Steel Catalog Section:</div>
+                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                    {STEEL_CATALOG.slice(0, 14).map((entry) => {
+                      const already = sections.some((s) => s.name === entry.designation);
+                      return (
+                        <button
+                          key={entry.designation}
+                          type="button"
+                          disabled={already}
+                          onClick={() => {
+                            const mat = materials.find((m) => m.type === 'Steel') || materials[0];
+                            if (mat && !already) handleAddSection(catalogEntryToSection(entry, mat.id, `S_IMP_${Date.now().toString(36).slice(-4)}`));
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${already ? 'bg-slate-100 text-slate-400 border-slate-200' : 'bg-white text-sky-900 border-sky-300 hover:bg-sky-100 cursor-pointer'}`}
+                        >
+                          {already ? '✓ ' : '+ '}{entry.designation}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
               <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
                 <button onClick={() => setShowSectionsModal(false)} className="bg-[#004A99] text-white text-xs font-bold px-4 py-1.5 rounded-sm hover:bg-[#003B7A] cursor-pointer font-sans">
                   Close Properties
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* --- DEFINE STORY ELEVATIONS, GRID & DIAPHRAGM MODAL --- */}
+        {showStoriesModal && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md flex flex-col text-slate-800 font-sans">
+              <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
+                <span className="font-bold text-xs uppercase tracking-wider">🏢 Story Elevations, Grid &amp; Diaphragms</span>
+                <button onClick={() => setShowStoriesModal(false)} className="text-white hover:text-slate-200 font-bold text-sm cursor-pointer">✕</button>
+              </div>
+              <div className="p-4 space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">X Spacing (m)</label>
+                    <input type="number" step="0.5" value={gridSettings.xSpacing} onChange={(e) => setGridSettings({ ...gridSettings, xSpacing: Math.max(0.5, parseFloat(e.target.value) || 3) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Z Spacing (m)</label>
+                    <input type="number" step="0.5" value={gridSettings.zSpacing ?? gridSettings.xSpacing} onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(0.5, parseFloat(e.target.value) || 3) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Story Ht Y (m)</label>
+                    <input type="number" step="0.2" value={gridSettings.ySpacing} onChange={(e) => setGridSettings({ ...gridSettings, ySpacing: Math.max(0.5, parseFloat(e.target.value) || 3) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">X Grid Lines</label>
+                    <input type="number" min="2" value={gridSettings.xLines} onChange={(e) => setGridSettings({ ...gridSettings, xLines: Math.max(2, parseInt(e.target.value) || 2) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Z Grid Lines</label>
+                    <input type="number" min="2" value={gridSettings.zLines ?? gridSettings.xLines} onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(2, parseInt(e.target.value) || 2) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Story Levels</label>
+                    <input type="number" min="2" value={gridSettings.yLines} onChange={(e) => setGridSettings({ ...gridSettings, yLines: Math.max(2, parseInt(e.target.value) || 2) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                  </div>
+                </div>
+                <label className="flex items-start gap-2 bg-indigo-50 border border-indigo-200 rounded p-2.5 cursor-pointer">
+                  <input type="checkbox" checked={Boolean(gridSettings.rigidDiaphragm)} onChange={(e) => setGridSettings({ ...gridSettings, rigidDiaphragm: e.target.checked })} className="mt-0.5" />
+                  <span className="text-[10.5px] leading-snug text-slate-700">
+                    <strong className="text-indigo-900 block">Enable Rigid Floor Diaphragm Constraint (IS 1893)</strong>
+                    Couples lateral ΔX, ΔZ and floor torsion θY across all nodes on each story level using master-slave rigid transformation.
+                  </span>
+                </label>
+              </div>
+              <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
+                <button onClick={() => setShowStoriesModal(false)} className="bg-[#004A99] text-white text-xs font-bold px-4 py-1.5 rounded-sm hover:bg-[#003B7A] cursor-pointer">Apply &amp; Close</button>
               </div>
             </div>
           </div>
@@ -4297,6 +5092,31 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     </tbody>
                   </table>
                 </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!modalLcName.trim()) return;
+                    const newId = `LC_${Date.now().toString(36).slice(-4)}`;
+                    handleAddLoadCase({
+                      id: newId,
+                      name: modalLcName.trim(),
+                      type: modalLcType,
+                      selfWeightMultiplier: parseFloat(modalLcSw) || 0,
+                    });
+                    setModalLcName('');
+                  }}
+                  className="grid grid-cols-5 gap-1.5 pt-1 font-sans"
+                >
+                  <input type="text" placeholder="Case Name" value={modalLcName} onChange={(e) => setModalLcName(e.target.value)} className="col-span-2 bg-white border border-[#D1D1D1] rounded px-1.5 py-1 text-[10px]" />
+                  <select value={modalLcType} onChange={(e: any) => setModalLcType(e.target.value)} className="bg-white border border-[#D1D1D1] rounded px-1 py-1 text-[10px]">
+                    <option value="Dead">Dead</option>
+                    <option value="Live">Live</option>
+                    <option value="Wind">Wind</option>
+                    <option value="Quake">Quake</option>
+                  </select>
+                  <input type="number" step="0.1" value={modalLcSw} onChange={(e) => setModalLcSw(e.target.value)} className="bg-white border border-[#D1D1D1] rounded px-1.5 py-1 text-[10px] font-mono" title="Self-weight multiplier" />
+                  <button type="submit" className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-[10px] cursor-pointer">+ Add</button>
+                </form>
               </div>
               <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
                 <button onClick={() => setShowLoadsModal(false)} className="bg-[#004A99] text-white text-xs font-bold px-4 py-1.5 rounded-sm hover:bg-[#003B7A] cursor-pointer font-sans">
@@ -4356,7 +5176,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   </table>
                 </div>
               </div>
-              <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
+              <div className="flex justify-between items-center p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
+                <button onClick={handleAutoGenerateCombos} className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-sm cursor-pointer">
+                  ⚡ Auto-Generate IS 800/456 Combos
+                </button>
                 <button onClick={() => setShowCombosModal(false)} className="bg-[#004A99] text-white text-xs font-bold px-4 py-1.5 rounded-sm hover:bg-[#003B7A] cursor-pointer">
                   Close Properties
                 </button>
@@ -4462,13 +5285,21 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       className="w-full bg-white border border-[#D1D1D1] rounded p-1 font-mono text-center font-bold text-slate-800"
                     />
                   </div>
+
+                  <div className="space-y-1 col-span-2">
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Wind Attack Direction</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button type="button" onClick={() => setWindDirection('X')} className={`py-1 rounded border text-[10px] font-bold cursor-pointer ${windDirection === 'X' ? 'bg-[#004A99] text-white border-[#004A99]' : 'bg-white text-slate-700 border-[#D1D1D1]'}`}>+X Axis (LC3)</button>
+                      <button type="button" onClick={() => setWindDirection('Z')} className={`py-1 rounded border text-[10px] font-bold cursor-pointer ${windDirection === 'Z' ? 'bg-[#004A99] text-white border-[#004A99]' : 'bg-white text-slate-700 border-[#D1D1D1]'}`}>+Z Axis (LC_WLZ)</button>
+                    </div>
+                  </div>
                 </div>
 
                 <button
-                  onClick={() => { handleGenerateWindLoads(); setShowWindModal(false); }}
+                  onClick={() => { handleGenerateWindLoads(windDirection); setShowWindModal(false); }}
                   className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded shadow-sm text-center uppercase tracking-wider cursor-pointer"
                 >
-                  ⚡ Apply & Auto-Generate Wind Loads on Left Joints
+                  ⚡ Apply &amp; Auto-Generate +{windDirection} Wind Loads
                 </button>
               </div>
               <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
@@ -4547,13 +5378,21 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       <option value="III">Type III - Soft Soil</option>
                     </select>
                   </div>
+
+                  <div className="space-y-1 col-span-2">
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Seismic Excitation Axis</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button type="button" onClick={() => setSeismicDirection('X')} className={`py-1 rounded border text-[10px] font-bold cursor-pointer ${seismicDirection === 'X' ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-slate-700 border-[#D1D1D1]'}`}>+X Axis (EQX / LC4)</button>
+                      <button type="button" onClick={() => setSeismicDirection('Z')} className={`py-1 rounded border text-[10px] font-bold cursor-pointer ${seismicDirection === 'Z' ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-slate-700 border-[#D1D1D1]'}`}>+Z Axis (EQZ / LC_EQZ)</button>
+                    </div>
+                  </div>
                 </div>
 
                 <button
-                  onClick={() => { handleGenerateSeismicLoads(); setShowSeismicModal(false); }}
+                  onClick={() => { handleGenerateSeismicLoads(seismicDirection); setShowSeismicModal(false); }}
                   className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded shadow-sm text-center uppercase tracking-wider cursor-pointer"
                 >
-                  ⚡ Apply & Auto-Generate Base Shear (IS 1893)
+                  ⚡ Apply &amp; Auto-Generate +{seismicDirection} Base Shear (IS 1893)
                 </button>
               </div>
               <div className="flex justify-end p-3 bg-[#F9F9F9] border-t border-[#D1D1D1]">
@@ -4703,7 +5542,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     <div className="font-bold text-[#004A99] uppercase text-[9px] border-b border-[#D1D1D1] pb-1">Steel (IS 800:2007) Factors</div>
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Yield Resistance (gamma m0)</label>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Yield / Buckling (γ_m0)</label>
                     <input
                       type="number"
                       step="0.05"
@@ -4713,7 +5552,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Buckling Resistance (gamma m1)</label>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase">Ultimate Rupture (γ_m1)</label>
                     <input
                       type="number"
                       step="0.05"

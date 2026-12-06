@@ -21,6 +21,10 @@ export interface MemberTakeoffRecord {
   concreteVol: number;
   rebarWeight: number;
   steelWeight: number;
+  paintAreaM2: number;
+  designRatio?: number;
+  designStatus?: 'Pass' | 'Fail';
+  sectionClass?: string;
   isConcrete: boolean;
   materialGrade: number;
 }
@@ -88,6 +92,7 @@ export interface ProjectTakeoffReport {
   weightByDia: Record<number, number>;
   totalBbsRebarWeight: number;
   totalStructuralSteelWeight: number;
+  totalSteelPaintAreaM2: number;
   concreteByGrade: Record<number, number>;
   rccFootingVol: number;
   rccColumnVol: number;
@@ -242,6 +247,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
   let rccBeamVol = 0;
   let rccColumnVol = 0;
   let totalStructuralSteelWeight = 0;
+  let totalSteelPaintAreaM2 = 0;
   const concreteByGrade: Record<number, number> = {};
   const memberDetails: MemberTakeoffRecord[] = [];
   const bbsRows: BBSRecord[] = [];
@@ -268,14 +274,24 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       sizeLabel = `${Math.round(props.b * 1000)}x${Math.round(props.h * 1000)} mm`;
     } else if (sect.shape === 'Circular') {
       sizeLabel = `Ø${Math.round(props.h * 1000)} mm`;
+    } else if (sect.shape === 'HollowRect') {
+      sizeLabel = `${props.h > props.b ? 'RHS' : 'SHS'} ${Math.round(props.h * 1000)}x${Math.round(props.b * 1000)}x${(props.tw * 1000).toFixed(1)} mm`;
+    } else if (sect.shape === 'HollowCirc') {
+      sizeLabel = `CHS Ø${Math.round(props.h * 1000)}x${(props.tw * 1000).toFixed(1)} mm`;
+    } else if (sect.shape === 'Channel') {
+      sizeLabel = `Channel ${Math.round(props.h * 1000)}x${Math.round(props.b * 1000)}x${(props.tw * 1000).toFixed(1)}/${(props.tf * 1000).toFixed(1)} mm`;
+    } else if (sect.shape === 'Angle') {
+      sizeLabel = `ISA ${Math.round(props.h * 1000)}x${Math.round(props.b * 1000)}x${(props.tw * 1000).toFixed(1)} mm`;
     } else {
-      sizeLabel = `I-Beam ${Math.round(props.h * 1000)}x${Math.round(props.b * 1000)} mm`;
+      sizeLabel = `I-Beam ${Math.round(props.h * 1000)}x${Math.round(props.b * 1000)}x${(props.tw * 1000).toFixed(1)}/${(props.tf * 1000).toFixed(1)} mm`;
     }
 
     const vol = props.A * L;
     const isConcrete = mat.type === 'Concrete';
+    const frameDesign = results.isAnalyzed ? results.frameForces[frame.id]?.design : undefined;
     let memberRebar = 0;
     let memberSteel = 0;
+    let memberPaintArea = 0;
 
     if (isConcrete) {
       const grade = mat.f_yield_or_c || rcDesignSpecs.concreteGrade || 25;
@@ -422,8 +438,12 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         memberRebar = topWeight + botWeight + stWeight;
       }
     } else {
-      memberSteel = vol * (mat.unitWeight > 10 ? (mat.unitWeight * 100) : 7850); // unitWeight 78.5 kN/m³ -> 7850 kg/m³
+      // unitWeight is in kN/m³ (e.g. 78.5 -> 7850 kg/m³ -> weight density factor 1000 / 9.81 ≈ 101.94, use standard 7850 kg/m³ * unitWeight / 78.5)
+      const densityKgM3 = mat.unitWeight > 10 ? (mat.unitWeight / 78.5) * 7850 : 7850;
+      memberSteel = vol * densityKgM3;
+      memberPaintArea = props.perimeter * L;
       totalStructuralSteelWeight += memberSteel;
+      totalSteelPaintAreaM2 += memberPaintArea;
     }
 
     memberRebarMap[frame.id] = memberRebar;
@@ -438,6 +458,10 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       concreteVol: isConcrete ? vol : 0,
       rebarWeight: memberRebar,
       steelWeight: memberSteel,
+      paintAreaM2: memberPaintArea,
+      designRatio: frameDesign?.ratio,
+      designStatus: frameDesign?.status,
+      sectionClass: frameDesign?.sectionClass ?? frameDesign?.steelDetail?.sectionClass,
       isConcrete,
       materialGrade: mat.f_yield_or_c,
     });
@@ -736,6 +760,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     weightByDia,
     totalBbsRebarWeight,
     totalStructuralSteelWeight,
+    totalSteelPaintAreaM2,
     concreteByGrade,
     rccFootingVol,
     rccColumnVol,

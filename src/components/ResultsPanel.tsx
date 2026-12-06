@@ -9,9 +9,11 @@ interface ResultsPanelProps {
   results: AnalysisResults;
   isDesigned: boolean;
   onRunDesign: () => void;
+  displayedCaseId?: string;
+  onSelectCaseOrCombo?: (caseId: string) => void;
 }
 
-type TabType = 'reactions' | 'displacements' | 'forces' | 'design';
+type TabType = 'reactions' | 'displacements' | 'forces' | 'design' | 'modal';
 
 export default function ResultsPanel({
   joints,
@@ -20,6 +22,8 @@ export default function ResultsPanel({
   results,
   isDesigned,
   onRunDesign,
+  displayedCaseId,
+  onSelectCaseOrCombo,
 }: ResultsPanelProps) {
   const [activeTab, setActiveTab] = useState<TabType>('reactions');
 
@@ -38,6 +42,16 @@ export default function ResultsPanel({
   }
 
   const is3D = Boolean(results.is3D);
+  const caseKeys = results.caseResults ? Object.keys(results.caseResults) : [];
+  const activeKey = displayedCaseId && results.caseResults?.[displayedCaseId]
+    ? displayedCaseId
+    : results.selectedCombinationId;
+  const activeCaseData = results.caseResults?.[activeKey] ?? {
+    displacements: results.displacements,
+    reactions: results.reactions,
+    frameForces: results.frameForces,
+    label: activeKey,
+  };
 
   return (
     <div id="results-panel-container" className="flex flex-col min-h-0 text-slate-800 bg-white border border-[#D1D1D1] rounded">
@@ -49,6 +63,7 @@ export default function ResultsPanel({
             { id: 'displacements' as TabType, label: 'Displacements' },
             { id: 'forces' as TabType, label: 'Forces' },
             { id: 'design' as TabType, label: 'Design Checks' },
+            { id: 'modal' as TabType, label: 'Modal & Drift' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -64,15 +79,34 @@ export default function ResultsPanel({
             </button>
           ))}
         </div>
-        <div className="text-[9px] text-emerald-700 font-bold flex items-center justify-between gap-1.5 px-3 py-1 bg-emerald-50/50">
+        <div className="text-[9px] text-emerald-700 font-bold flex flex-wrap items-center justify-between gap-1.5 px-3 py-1 bg-emerald-50/50">
           <span className="flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            {is3D ? '3D Space Frame FEM Solved' : '2D Planar FEM Solved'}
+            {is3D ? '3D FEM Solved' : '2D FEM Solved'}
+            {results.rigidDiaphragmActive && (
+              <span className="text-[8px] bg-indigo-100 text-indigo-800 px-1 py-0.2 rounded">Diaphragm</span>
+            )}
+            {results.pDeltaActive && (
+              <span className="text-[8px] bg-blue-100 text-blue-800 px-1 py-0.2 rounded">
+                P-Δ ({results.pDeltaIterations || 1})
+              </span>
+            )}
           </span>
-          {results.pDeltaActive && (
-            <span className="text-[8px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded">
-              P-Delta ({results.pDeltaIterations || 1} iters)
-            </span>
+          {caseKeys.length > 0 && (
+            <div className="flex items-center gap-1">
+              <span className="text-[8px] text-slate-500 uppercase">View Case:</span>
+              <select
+                value={activeKey}
+                onChange={(e) => onSelectCaseOrCombo?.(e.target.value)}
+                className="text-[9px] font-bold text-[#004A99] bg-white border border-slate-300 rounded px-1.5 py-0.5 cursor-pointer"
+              >
+                {caseKeys.map((k) => (
+                  <option key={k} value={k}>
+                    {results.caseResults?.[k]?.label || k}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
       </div>
@@ -98,7 +132,7 @@ export default function ResultsPanel({
               {joints
                 .filter((j) => j.support !== 'Free')
                 .map((j) => {
-                  const react = results.reactions[j.id] || { fx: 0, fy: 0, fz: 0, mx: 0, my: 0, mz: 0 };
+                  const react = activeCaseData.reactions[j.id] || { fx: 0, fy: 0, fz: 0, mx: 0, my: 0, mz: 0 };
                   return (
                     <tr key={j.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9] text-slate-800">
                       <td className="p-1.5 font-bold text-[#004A99]">{j.id}</td>
@@ -137,7 +171,7 @@ export default function ResultsPanel({
             </thead>
             <tbody>
               {joints.map((j) => {
-                const disp = results.displacements[j.id] || { dx: 0, dy: 0, dz: 0, rz: 0 };
+                const disp = activeCaseData.displacements[j.id] || { dx: 0, dy: 0, dz: 0, rz: 0 };
                 return (
                   <tr key={j.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9] text-slate-800">
                     <td className="p-1.5 font-bold text-[#004A99]">{j.id}</td>
@@ -178,7 +212,7 @@ export default function ResultsPanel({
             </thead>
             <tbody>
               {frames.map((f) => {
-                const forces = results.frameForces[f.id];
+                const forces = activeCaseData.frameForces[f.id] || results.frameForces[f.id];
                 const sect = sections.find((s) => s.id === f.sectionId);
                 if (!forces) return null;
                 const govAxial = Math.abs(forces.minAxial || 0) >= (forces.maxTension || 0)
@@ -285,6 +319,80 @@ export default function ResultsPanel({
                       <td className="p-1.5 font-semibold text-slate-700">{d.governingForce}</td>
                       <td className="p-1.5 text-slate-500 text-[11px] leading-normal font-sans">
                         <div className="font-semibold text-slate-800">{d.detail}</div>
+                        {!d.isConcrete && d.steelDetail && (
+                          <div className="mt-1.5 p-2 bg-sky-50/70 rounded border border-sky-200 grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 text-[9.5px] text-slate-700 font-sans">
+                            <div>
+                              <span className="font-bold text-sky-950">Section Class:</span>{' '}
+                              <span className="font-semibold text-sky-800">{d.steelDetail.sectionClass}</span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Buckling Curve:</span>{' '}
+                              <span className="font-mono font-semibold text-sky-800">
+                                z:{d.steelDetail.bucklingClassZ} / y:{d.steelDetail.bucklingClassY}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Max KL/r:</span>{' '}
+                              <span className={`font-mono font-semibold ${d.steelDetail.slendernessRatio > 1 ? 'text-rose-700' : 'text-sky-800'}`}>
+                                {d.steelDetail.klrMax.toFixed(1)} / {d.steelDetail.klrLimit.toFixed(0)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Axial Cap (Pd / Td):</span>{' '}
+                              <span className="font-mono font-semibold text-sky-800">
+                                {d.steelDetail.pdCompKN.toFixed(1)} / {d.steelDetail.pdTensKN.toFixed(1)} kN
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Moment Cap (Mdz / LTB):</span>{' '}
+                              <span className="font-mono font-semibold text-sky-800">
+                                {d.steelDetail.mdzSectionKNm.toFixed(1)} / {d.steelDetail.mdzLTB_KNm.toFixed(1)} kNm
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Shear Cap (VdY):</span>{' '}
+                              <span className="font-mono font-semibold text-sky-800">
+                                {d.steelDetail.vdY_KN.toFixed(1)} kN
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">LTB χ_LT / Mcr / Cb:</span>{' '}
+                              <span className="font-mono font-semibold text-sky-800">
+                                {d.steelDetail.chiLT.toFixed(2)} / {d.steelDetail.mcrKNm.toFixed(0)}kNm / {d.steelDetail.cbFactor.toFixed(2)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Interaction (Eq1 / Eq2):</span>{' '}
+                              <span className="font-mono font-semibold text-sky-800">
+                                {d.steelDetail.combinedEq1Ratio.toFixed(3)} / {d.steelDetail.combinedEq2Ratio.toFixed(3)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-sky-950">Defl (SLS L/300):</span>{' '}
+                              <span className={`font-mono font-semibold ${d.steelDetail.deflectionPass ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                {d.steelDetail.maxDeflMm.toFixed(1)} / {d.steelDetail.deflLimitMm.toFixed(1)} mm
+                              </span>
+                            </div>
+                            {d.steelDetail.governingComboName && (
+                              <div className="col-span-2 sm:col-span-3 border-t border-sky-200 pt-1 flex flex-wrap justify-between items-center gap-2 text-[9px]">
+                                <span>
+                                  <strong className="text-sky-950">Gov. Combo:</strong>{' '}
+                                  <span className="font-mono text-sky-800">{d.steelDetail.governingComboName}</span>
+                                </span>
+                                {d.steelDetail.highShearReductionApplied && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                                    Cl. 9.2 High-Shear Moment Reduction Active
+                                  </span>
+                                )}
+                                {d.steelDetail.recommendedSectionName && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                                    Suggested: {d.steelDetail.recommendedSectionName}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {d.isConcrete && (
                           <div className="mt-1.5 p-1.5 bg-indigo-50/50 rounded border border-indigo-100 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-slate-700 font-sans">
                             <div>
@@ -356,6 +464,110 @@ export default function ResultsPanel({
               </tbody>
             </table>
           )
+        )}
+
+        {/* TAB 5: MODAL ANALYSIS & IS 1893 STORY DRIFT */}
+        {activeTab === 'modal' && (
+          <div className="p-2.5 space-y-3 text-xs">
+            {results.massSummary && (
+              <div className="grid grid-cols-3 gap-2 bg-slate-50 border border-slate-200 rounded p-2 text-[10px]">
+                <div>
+                  <div className="text-slate-500 font-semibold">Total Dead Weight (DL)</div>
+                  <div className="font-mono font-bold text-[#004A99]">{results.massSummary.totalDeadWeightKN.toFixed(1)} kN</div>
+                </div>
+                <div>
+                  <div className="text-slate-500 font-semibold">Seismic Weight (DL + 25% LL)</div>
+                  <div className="font-mono font-bold text-emerald-700">{results.massSummary.totalSeismicWeightKN.toFixed(1)} kN</div>
+                </div>
+                <div>
+                  <div className="text-slate-500 font-semibold">Center of Mass (CoM)</div>
+                  <div className="font-mono font-bold text-slate-800">
+                    ({results.massSummary.centerOfMass.x.toFixed(2)}m, {results.massSummary.centerOfMass.z.toFixed(2)}m)
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <h5 className="font-bold text-[10px] text-[#004A99] uppercase mb-1">
+                Modal Participating Mass Ratios (Eigenvalue Solution)
+              </h5>
+              <table className="w-full text-left border-collapse text-[10px] font-mono">
+                <thead>
+                  <tr className="bg-[#F0F0F0] text-slate-700 border-b border-[#D1D1D1]">
+                    <th className="p-1.5">Mode</th>
+                    <th className="p-1.5 text-right">Period T (s)</th>
+                    <th className="p-1.5 text-right">Freq f (Hz)</th>
+                    <th className="p-1.5 text-right">Ux Mass %</th>
+                    <th className="p-1.5 text-right">Uz Mass %</th>
+                    <th className="p-1.5 text-right">Rz Tors %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(results.modalResults || []).map((m) => (
+                    <tr key={m.mode} className="border-b border-[#E5E5E5] hover:bg-slate-50">
+                      <td className="p-1.5 font-bold text-[#004A99]">Mode {m.mode}</td>
+                      <td className="p-1.5 text-right font-bold">{m.periodSec.toFixed(4)}</td>
+                      <td className="p-1.5 text-right">{m.frequencyHz.toFixed(3)}</td>
+                      <td className="p-1.5 text-right text-blue-700 font-bold">{m.uxMassPct.toFixed(1)}%</td>
+                      <td className="p-1.5 text-right text-teal-700 font-bold">{m.uzMassPct.toFixed(1)}%</td>
+                      <td className="p-1.5 text-right text-amber-700">{m.rzMassPct.toFixed(1)}%</td>
+                    </tr>
+                  ))}
+                  {(!results.modalResults || results.modalResults.length === 0) && (
+                    <tr>
+                      <td colSpan={6} className="p-3 text-center text-slate-400 italic font-sans">
+                        No lateral mass modes extracted (add mass/elevated stories or enable modal analysis).
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <h5 className="font-bold text-[10px] text-[#004A99] uppercase mb-1">
+                Story Drift Verification (IS 1893:2016 Cl. 7.11.1 — Limit 0.004h)
+              </h5>
+              <table className="w-full text-left border-collapse text-[10px] font-mono">
+                <thead>
+                  <tr className="bg-[#F0F0F0] text-slate-700 border-b border-[#D1D1D1]">
+                    <th className="p-1.5">Story</th>
+                    <th className="p-1.5 text-right">Elev (m)</th>
+                    <th className="p-1.5 text-right">Drift X (mm)</th>
+                    <th className="p-1.5 text-right">Ratio Δx/h</th>
+                    <th className="p-1.5 text-right">Drift Z (mm)</th>
+                    <th className="p-1.5 text-right">Ratio Δz/h</th>
+                    <th className="p-1.5 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(results.storyDrifts || []).map((sd) => (
+                    <tr key={sd.storyLabel} className="border-b border-[#E5E5E5] hover:bg-slate-50">
+                      <td className="p-1.5 font-bold text-[#004A99]">{sd.storyLabel}</td>
+                      <td className="p-1.5 text-right">{sd.elevationM.toFixed(2)}</td>
+                      <td className="p-1.5 text-right">{sd.maxDriftXMm.toFixed(2)}</td>
+                      <td className="p-1.5 text-right font-bold">{sd.driftRatioX.toFixed(5)}</td>
+                      <td className="p-1.5 text-right">{sd.maxDriftZMm.toFixed(2)}</td>
+                      <td className="p-1.5 text-right font-bold">{sd.driftRatioZ.toFixed(5)}</td>
+                      <td className="p-1.5 text-center">
+                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${sd.status === 'PASS' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                          {sd.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!results.storyDrifts || results.storyDrifts.length === 0) && (
+                    <tr>
+                      <td colSpan={7} className="p-3 text-center text-slate-400 italic font-sans">
+                        No elevated stories available for story drift computation.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         )}
       </div>
     </div>
