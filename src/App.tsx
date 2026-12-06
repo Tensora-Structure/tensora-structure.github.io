@@ -129,7 +129,7 @@ const INITIAL_SECTIONS: Section[] = [
   {
     id: 'S4',
     name: 'Concrete Column 230x300 (IS 456 Standard 9"x12")',
-    materialId: 'M3',
+    materialId: 'M2',
     shape: 'Rectangular',
     width: 0.23, // 230mm
     depth: 0.30, // 300mm
@@ -383,6 +383,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     xLines: 7,
     ySpacing: 4,
     yLines: 5,
+    rigidDiaphragm: true,
   });
 
   // CAD Modes
@@ -662,8 +663,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       if (frame.type !== 'Beam') return frame;
       assignedCount++;
 
-      // Remove only prior auto-assigned IS875 wall loads so existing user live/dead loads are preserved
-      const otherLoads = frame.loads.filter((load) => !load.id.startsWith('IS875_WALL_'));
+      // Remove only prior auto-assigned wall loads so user live/dead loads are preserved without double-counting
+      const otherLoads = frame.loads.filter(
+        (load) => !load.id.startsWith('IS875_WALL_') && !load.id.startsWith('L_BX') && !load.id.startsWith('L_BZ')
+      );
       const newWallLoad = {
         id: `IS875_WALL_${frame.id}_${Date.now()}`,
         type: 'UDL' as const,
@@ -1000,11 +1003,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   ? zSpacings[wizardZBays - 1] / 2
                   : (zSpacings[zBay - 1] + zSpacings[zBay]) / 2;
 
-              // Wind pressure ~ 1.2 kN/m2 per IS 875 Part 3 (distributed to windward X & Z faces)
+              // Wind pressure ~ 1.2 kN/m2 per IS 875 Part 3 (applied on primary X windward face in LC3)
               const windFx = bay === 0 ? 1.2 * tribZ * tribY : 0;
-              const windFz = zBay === 0 ? 1.2 * tribX * tribY : 0;
-              if (windFx > 0 || windFz > 0) {
-                newJoint.loads.push({ fx: windFx, fy: 0, fz: windFz, mz: 0, loadCaseId: 'LC3' });
+              if (windFx > 0) {
+                newJoint.loads.push({ fx: windFx, fy: 0, fz: 0, mz: 0, loadCaseId: 'LC3' });
               }
             }
 
@@ -1032,8 +1034,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               loads: [],
             });
 
-            // Superimposed masonry wall DL on beams (beam SW is added automatically via LC1 selfWeightMultiplier = 1.0)
-            const wallHeight = story === wizardStories ? 1.0 : ySpacings[story - 1]; // Parapet on roof, full wall below
+            // Superimposed masonry wall DL on beams (deduct 450mm beam depth from clear story height)
+            const wallHeight = story === wizardStories ? 1.0 : Math.max(0.5, ySpacings[story - 1] - 0.45);
             const wallLoadWizard = 0.23 * 19.0 * wallHeight;
 
             // Beams in X direction
@@ -1136,7 +1138,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       });
 
       const totalSeismicWeight = storyWeights.reduce((s, w) => s + w, 0);
-      const baseShear = 0.08 * totalSeismicWeight; // Ah = 0.08
+      const zZoneMap: Record<'II' | 'III' | 'IV' | 'V', number> = { II: 0.10, III: 0.16, IV: 0.24, V: 0.36 };
+      const ah = ((zZoneMap[seismicZone] || 0.16) / 2) * (seismicI / Math.max(1, seismicR)) * 2.5;
+      const baseShear = ah * totalSeismicWeight; // IS 1893:2016 Design Horizontal Seismic Coefficient Ah
       let sumWh2 = 0;
       for (let i = 1; i <= wizardStories; i++) {
         sumWh2 += storyWeights[i] * Math.pow(yCoords[i], 2);
@@ -3379,7 +3383,21 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           activeTab={propertyTab}
           setActiveTab={setPropertyTab}
           rcConcreteGrade={rcConcreteGrade}
-          setRcConcreteGrade={setRcConcreteGrade}
+          setRcConcreteGrade={(newGrade: number) => {
+            setRcConcreteGrade(newGrade);
+            setMaterials((prev) =>
+              prev.map((m) =>
+                m.id === 'M2'
+                  ? {
+                      ...m,
+                      name: `M${newGrade} Concrete (IS 456 Slab/Beam/Col)`,
+                      f_yield_or_c: newGrade,
+                      E: Number((5 * Math.sqrt(newGrade)).toFixed(2)),
+                    }
+                  : m
+              )
+            );
+          }}
           rcSteelGrade={rcSteelGrade}
           setRcSteelGrade={setRcSteelGrade}
           rcClearCoverBeam={rcClearCoverBeam}
@@ -4284,13 +4302,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                       <span className="text-[9px] text-slate-400 font-normal block mt-0.5 font-sans">Both Ways (Bottom Mesh)</span>
                                     </td>
                                     <td className="p-2 border-r border-slate-200 text-center font-mono">
-                                      <span className={fd.punchingStress <= (0.25 * Math.sqrt(footingConcreteGrade)) ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-bold'}>
+                                      <span className={fd.punchingStress <= fd.punchingLimit ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-bold'}>
                                         {fd.punchingStress.toFixed(2)} MPa
                                       </span>
-                                      <span className="text-[9px] text-slate-400 block font-sans">Limit: {(0.25 * Math.sqrt(footingConcreteGrade)).toFixed(2)} MPa</span>
+                                      <span className="text-[9px] text-slate-400 block font-sans">Limit: {fd.punchingLimit.toFixed(2)} MPa</span>
                                     </td>
                                     <td className="p-2 text-center font-bold font-sans">
-                                      {fd.sbcStatus === 'PASS' && fd.punchingStress <= (0.25 * Math.sqrt(footingConcreteGrade)) ? (
+                                      {(fd.overallStatus ? fd.overallStatus === 'PASS' : fd.sbcStatus === 'PASS' && fd.punchingStress <= fd.punchingLimit) ? (
                                         <span className="text-emerald-700 font-semibold bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded text-[9px] block">
                                           PASS
                                         </span>

@@ -1203,6 +1203,47 @@ export function computeIS456DeflectionFactors(
 }
 
 /**
+ * IS 456:2000 Fig. 23A Design Stress-Strain Curve for Mild Steel (Fe250) and Cold-Worked HYSD Bars (Fe415/500/550).
+ */
+function evalIS456SteelStress(eps: number, fy: number, gammaS: number): number {
+  const fyd = fy / gammaS;
+  const Es = 200000;
+  const absEps = Math.abs(eps);
+  let sig = 0;
+  if (fy <= 250) {
+    sig = Math.min(fyd, Es * absEps);
+  } else {
+    const epsProp = (0.8 * fyd) / Es;
+    if (absEps <= epsProp) {
+      sig = Es * absEps;
+    } else {
+      const pts: [number, number][] = [
+        [epsProp, 0.80 * fyd],
+        [epsProp + (0.05 * fyd) / Es + 0.0001, 0.85 * fyd],
+        [epsProp + (0.10 * fyd) / Es + 0.0003, 0.90 * fyd],
+        [epsProp + (0.15 * fyd) / Es + 0.0007, 0.95 * fyd],
+        [epsProp + (0.175 * fyd) / Es + 0.0010, 0.975 * fyd],
+        [0.002 + fyd / Es, fyd],
+      ];
+      if (absEps >= pts[pts.length - 1][0]) {
+        sig = fyd;
+      } else {
+        sig = fyd;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const [e1, s1] = pts[i];
+          const [e2, s2] = pts[i + 1];
+          if (absEps >= e1 && absEps <= e2) {
+            sig = s1 + ((absEps - e1) / Math.max(1e-9, e2 - e1)) * (s2 - s1);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return eps >= 0 ? sig : -sig;
+}
+
+/**
  * Computes uniaxial moment capacity M_u (kNm), balanced axial load P_ub (kN),
  * squash load P_uz (kN), and short-column capacity P_u0 (kN) of a symmetrical RC column section
  * using IS 456 Cl. 38.1 & Cl. 39 strain compatibility and SP 16 4-face bar placement.
@@ -1232,11 +1273,7 @@ function computeColumnMomentCapacityIS456(
   const fyd = fy / gammaS;
   const Es = 200000; // MPa
 
-  const steelStress = (eps: number): number => {
-    const absEps = Math.abs(eps);
-    const sig = Math.min(fyd, Es * absEps);
-    return eps >= 0 ? sig : -sig;
-  };
+  const steelStress = (eps: number): number => evalIS456SteelStress(eps, fy, gammaS);
 
   const numStrips = 40;
   const dh = h_mm / numStrips;
@@ -1375,7 +1412,7 @@ export function checkFrameCapacity(
   concreteCode: ConcreteCode,
   designSpecs?: RCDesignSpecs,
   safetyFactors?: DesignSafetyFactors,
-  _is3DModel: boolean = false,
+  is3DModel: boolean = false,
   steelOptions?: {
     hasSupportingSlab?: boolean;
     slsMaxDeflectionMm?: number;
@@ -1385,6 +1422,12 @@ export function checkFrameCapacity(
     computedKy?: number;
     computedIsSway?: boolean;
     isCantilever?: boolean;
+    clearLengthM?: number;
+    clearLengthZ?: number;
+    clearLengthY?: number;
+    endSupportDepthI?: number;
+    endSupportDepthJ?: number;
+    pDeltaActive?: boolean;
   }
 ): FrameDesignResult {
   const props = getSectionProperties3D(section);
@@ -1433,14 +1476,17 @@ export function checkFrameCapacity(
   const b_mm = props.b * 1000;
   const isColumn = frame.type === 'Column';
 
+  const getWsdSigmaCbc = (fc: number) =>
+    fc <= 15 ? 5.0 : fc <= 20 ? 7.0 : fc <= 25 ? 8.5 : fc <= 30 ? 10.0 : fc <= 35 ? 11.5 : 13.0;
+
   if (!isColumn) {
-    // --- RC BEAM DESIGN ---
+    // --- RC BEAM DESIGN (ETABS / STAAD / IS 456 Cl. 22.6, 23.2, 26.5, 38, 40, 41) ---
     const clearCover = designSpecs?.clearCoverBeam || 25;
     const barDia = designSpecs?.mainBarDiaBeam || 16;
-    const stirrupDia = designSpecs?.stirrupDia || 8;
-    const stirrupLegs = designSpecs?.stirrupLegs || 2;
+    const stirrupDiaDefault = designSpecs?.stirrupDia || 8;
+    const stirrupLegsDefault = designSpecs?.stirrupLegs || 2;
 
-    const d_prime = clearCover + stirrupDia + barDia / 2;
+    const d_prime = clearCover + stirrupDiaDefault + barDia / 2;
     const d_mm = Math.max(40, h_mm - d_prime);
 
     let xu_max_over_d = 0.46;
@@ -1454,15 +1500,21 @@ export function checkFrameCapacity(
     const Ru_lim = alphaBlock * xu_max_over_d * (1 - 0.416 * xu_max_over_d);
     const Mu_lim = Ru_lim * fck * b_mm * d_mm * d_mm * 1e-6; // kNm
 
-    const sigmaCbc = fck / 3.0;
+    const sigmaCbc = getWsdSigmaCbc(fck);
     const mModular = 280 / (3 * sigmaCbc);
-    const sigmaSt = fy <= 250 ? 140 : 230;
+    const sigmaSt = fy <= 250 ? 140 : fy <= 415 ? 230 : 275; // IS 456 Table 22 (Fe500 tension = 275 MPa)
+    const sigmaCompWsd = fy <= 250 ? 130 : 190;
     const kBal = (mModular * sigmaCbc) / (mModular * sigmaCbc + sigmaSt);
     const jBal = 1 - kBal / 3;
     const M_bal_wsd = 0.5 * sigmaCbc * kBal * jBal * b_mm * d_mm * d_mm * 1e-6;
 
     const astMin = (0.85 * b_mm * d_mm) / fy;
     const astMax = 0.04 * b_mm * h_mm;
+
+    // Exact IS 456 Cl. 38.1 / Fig. 23A compression steel stress at xu = xu_max
+    const xuMax_mm = xu_max_over_d * d_mm;
+    const epsScBeam = 0.0035 * Math.max(0, 1 - d_prime / Math.max(1, xuMax_mm));
+    const fscBeam = Math.max(200, Math.abs(evalIS456SteelStress(epsScBeam, fy, gammaS)));
 
     const getAstRequired = (Mu_val: number): { ast: number; asc: number; cls: string } => {
       const mAbs = Math.abs(Mu_val);
@@ -1482,8 +1534,11 @@ export function checkFrameCapacity(
         const M2 = mAbs - M_bal_wsd;
         const ast1 = (M_bal_wsd * 1e6) / (sigmaSt * jBal * d_mm);
         const ast2 = (M2 * 1e6) / (sigmaSt * (d_mm - d_prime));
-        const sigmaSc = (1.5 * mModular - 1) * sigmaCbc * ((kBal * d_mm - d_prime) / Math.max(1, kBal * d_mm));
-        const ascReq = (M2 * 1e6) / (Math.max(50, sigmaSc) * (d_mm - d_prime));
+        const sigmaScElastic = Math.min(
+          sigmaCompWsd,
+          (1.5 * mModular - 1) * sigmaCbc * ((kBal * d_mm - d_prime) / Math.max(1, kBal * d_mm))
+        );
+        const ascReq = (M2 * 1e6) / (Math.max(50, sigmaScElastic) * (d_mm - d_prime));
         const astReq = Math.max(astMin, ast1 + ast2);
         const cls = (astReq > astMax || ascReq > astMax)
           ? 'Over Reinforced (Fails Limit State)'
@@ -1506,10 +1561,9 @@ export function checkFrameCapacity(
       }
 
       const Mu2 = mAbs - Mu_lim;
-      const fsc = Math.min(fyd, Math.max(250, 0.87 * fy * (1 - 0.4 * (d_prime / d_mm))));
-      const ascReq = (Mu2 * 1e6) / (Math.max(50, fsc - 0.447 * fck) * (d_mm - d_prime));
-      const ast1 = (alphaBlock * fck * b_mm * (xu_max_over_d * d_mm)) / fyd;
-      const ast2 = (ascReq * fsc) / fyd;
+      const ascReq = (Mu2 * 1e6) / (Math.max(50, fscBeam - 0.447 * fck) * Math.max(20, d_mm - d_prime));
+      const ast1 = (alphaBlock * fck * b_mm * xuMax_mm) / fyd;
+      const ast2 = (ascReq * fscBeam) / fyd;
       const astReq = Math.max(astMin, ast1 + ast2);
       const cls = (astReq > astMax || ascReq > astMax)
         ? 'Over Reinforced (Fails Limit State)'
@@ -1517,16 +1571,99 @@ export function checkFrameCapacity(
       return { ast: astReq, asc: ascReq, cls };
     };
 
+    // Interpolate design moments at face of support (Cl. 22.6.1) and shear at d from face (Cl. 22.6.2 / 40.3)
+    const interpStationAt = (xTarget: number): FrameStationResult => {
+      if (stations.length === 0) return { x: xTarget, axial: 0, shear: 0, shearZ: 0, torsion: 0, moment: 0, momentY: 0, deflection: 0 };
+      if (xTarget <= stations[0].x) return stations[0];
+      if (xTarget >= stations[stations.length - 1].x) return stations[stations.length - 1];
+      for (let i = 0; i < stations.length - 1; i++) {
+        const s1 = stations[i], s2 = stations[i + 1];
+        if (xTarget >= s1.x && xTarget <= s2.x) {
+          const t = (xTarget - s1.x) / Math.max(1e-9, s2.x - s1.x);
+          return {
+            x: xTarget,
+            axial: s1.axial + t * (s2.axial - s1.axial),
+            shear: s1.shear + t * (s2.shear - s1.shear),
+            shearZ: (s1.shearZ || 0) + t * ((s2.shearZ || 0) - (s1.shearZ || 0)),
+            torsion: (s1.torsion || 0) + t * ((s2.torsion || 0) - (s1.torsion || 0)),
+            moment: s1.moment + t * (s2.moment - s1.moment),
+            momentY: (s1.momentY || 0) + t * ((s2.momentY || 0) - (s1.momentY || 0)),
+            deflection: s1.deflection + t * (s2.deflection - s1.deflection),
+          };
+        }
+      }
+      return stations[0];
+    };
+
+    const cI = Math.max(0, steelOptions?.endSupportDepthI || 0);
+    const cJ = Math.max(0, steelOptions?.endSupportDepthJ || 0);
+    const xFaceI = Math.min(0.12 * L, cI * 0.5);
+    const xFaceJ = L - Math.min(0.12 * L, cJ * 0.5);
+
+    const hasPointLoadNearFace = (fromLeft: boolean): boolean =>
+      frame.loads.some((ld) => {
+        if (ld.type !== 'Point') return false;
+        const pos = (ld.offset ?? 0.5) * L;
+        return fromLeft ? pos < xFaceI + 1.5 * (d_mm / 1000) : pos > xFaceJ - 1.5 * (d_mm / 1000);
+      });
+
+    const xCritShearI = cI > 0 && !hasPointLoadNearFace(true) ? Math.min(0.25 * L, xFaceI + d_mm / 1000) : xFaceI;
+    const xCritShearJ = cJ > 0 && !hasPointLoadNearFace(false) ? Math.max(0.75 * L, xFaceJ - d_mm / 1000) : xFaceJ;
+
+    const momEvalStations: FrameStationResult[] = [];
+    const shearEvalStations: FrameStationResult[] = [];
+    if (stations.length > 0) {
+      momEvalStations.push(interpStationAt(xFaceI));
+      for (const st of stations) {
+        if (st.x > xFaceI + 1e-6 && st.x < xFaceJ - 1e-6) momEvalStations.push(st);
+      }
+      momEvalStations.push(interpStationAt(xFaceJ));
+
+      shearEvalStations.push(interpStationAt(xCritShearI));
+      for (const st of stations) {
+        if (st.x > xCritShearI + 1e-6 && st.x < xCritShearJ - 1e-6) shearEvalStations.push(st);
+      }
+      shearEvalStations.push(interpStationAt(xCritShearJ));
+    }
+
+    const minorBendFactor = steelOptions?.hasSupportingSlab ? 0 : h_mm / Math.max(1, b_mm);
+    let maxConcurrentDirectM = 0;
+    for (const st of momEvalStations) {
+      const mConc = Math.abs(st.moment) + Math.abs(st.momentY || 0) * minorBendFactor;
+      if (mConc > maxConcurrentDirectM) maxConcurrentDirectM = mConc;
+    }
+
+    let designShearY = 0;
+    let designShearZ = 0;
+    for (const st of shearEvalStations) {
+      designShearY = Math.max(designShearY, Math.abs(st.shear));
+      designShearZ = Math.max(designShearZ, Math.abs(st.shearZ || 0));
+    }
+    if (shearEvalStations.length === 0) {
+      designShearY = maxShearY;
+      designShearZ = maxShearZ;
+    }
+
+    // IS 456 Cl. 41 Torsion & Equivalent Bending / Shear
+    // Threshold: ignore minor monolithic frame compatibility twist (Tu <= 0.15 * T_cr or <= 1.0 kNm; with cracked 0.1J compatibility is ~0.2–1.5 kNm)
+    const tCrApproxKNm = 0.08 * Math.sqrt(fck) * b_mm * b_mm * h_mm * 1e-6;
+    const Tu_kNm = maxTorsion;
+    const hasSignificantTorsion = Tu_kNm > Math.max(1.0, 0.20 * tCrApproxKNm);
+    const Mt_kNm = hasSignificantTorsion ? Tu_kNm * ((1 + h_mm / Math.max(1, b_mm)) / 1.7) : 0;
+
     let astTopLeft = astMin, astBotLeft = astMin;
     let astTopMid = astMin, astBotMid = astMin;
     let astTopRight = astMin, astBotRight = astMin;
+    let ascTopNeeded = 0;
+    let ascBotNeeded = 0;
+    let midSpanAstReq = astMin;
 
-    if (stations.length > 0) {
+    if (momEvalStations.length > 0) {
       let M_L_pos = 0, M_L_neg = 0;
       let M_M_pos = 0, M_M_neg = 0;
       let M_R_pos = 0, M_R_neg = 0;
 
-      for (const st of stations) {
+      for (const st of momEvalStations) {
         const m = st.moment;
         if (st.x <= L / 3) {
           if (m > M_L_pos) M_L_pos = m;
@@ -1540,20 +1677,25 @@ export function checkFrameCapacity(
         }
       }
 
-      astBotLeft = getAstRequired(M_L_pos).ast;
-      astTopLeft = getAstRequired(M_L_neg).ast;
-      astBotMid = getAstRequired(M_M_pos).ast;
-      astTopMid = getAstRequired(M_M_neg).ast;
-      astBotRight = getAstRequired(M_R_pos).ast;
-      astTopRight = getAstRequired(M_R_neg).ast;
+      const effM = (mv: number) => Math.abs(mv) > 1e-4 ? Math.abs(mv) + Mt_kNm : Mt_kNm;
+      const rLP = getAstRequired(effM(M_L_pos));
+      const rLN = getAstRequired(effM(M_L_neg));
+      const rMP = getAstRequired(effM(M_M_pos));
+      const rMN = getAstRequired(effM(M_M_neg));
+      const rRP = getAstRequired(effM(M_R_pos));
+      const rRN = getAstRequired(effM(M_R_neg));
+
+      astBotLeft = rLP.ast; astTopLeft = rLN.ast;
+      astBotMid = rMP.ast;  astTopMid = rMN.ast;
+      astBotRight = rRP.ast; astTopRight = rRN.ast;
+      midSpanAstReq = Math.max(rMP.ast, astMin);
+
+      // Place compression steel strictly in the compressed face! (+M compresses Top; -M compresses Bottom)
+      ascTopNeeded = Math.max(rLP.asc, rMP.asc, rRP.asc);
+      ascBotNeeded = Math.max(rLN.asc, rMN.asc, rRN.asc);
     }
 
-    // IS 456 Cl. 41 Torsion & Equivalent Bending / Shear (distinguish design torsion > 1.0 kNm from minor compatibility twist)
-    const Tu_kNm = maxTorsion;
-    const hasSignificantTorsion = Tu_kNm > 1.0;
-    const Mt_kNm = hasSignificantTorsion ? Tu_kNm * ((1 + h_mm / Math.max(1, b_mm)) / 1.7) : 0;
-
-    const Mu_direct = maxMomentZ + maxMomentY * (h_mm / Math.max(1, b_mm));
+    const Mu_direct = maxConcurrentDirectM;
     const Mu_design = Mu_direct + Mt_kNm;
     const resMax = getAstRequired(Mu_design);
     const torsionRevAst = hasSignificantTorsion && Mt_kNm > Mu_direct ? getAstRequired(Mt_kNm - Mu_direct).ast : 0;
@@ -1562,39 +1704,44 @@ export function checkFrameCapacity(
     const sectionClass = hasSignificantTorsion ? `${resMax.cls} (+Cl.41 Torsion)` : resMax.cls;
 
     const singleBarArea = (Math.PI * barDia * barDia) / 4;
-    const astBotMax = Math.max(astBotLeft, astBotMid, astBotRight, astMin);
-    const astTopMax = Math.max(astTopLeft, astTopMid, astTopRight, astMin);
+    const minHangerArea = 2 * ((Math.PI * 12 * 12) / 4); // Standard 2-T12 hanger steel in beams
+    const astBotMax = Math.max(astBotLeft, astBotMid, astBotRight, ascBotNeeded, astMin);
+    const astTopMax = Math.max(astTopLeft, astTopMid, astTopRight, ascTopNeeded, astMin);
 
-    const botBarsCount = Math.max(2, Math.ceil(astBotMax / singleBarArea), Math.ceil(ascRequired / singleBarArea));
+    const botBarsCount = Math.max(2, Math.ceil(astBotMax / singleBarArea));
     const topBarsCount = Math.max(2, Math.ceil(astTopMax / singleBarArea));
     const numBarsMax = Math.max(botBarsCount, topBarsCount, Math.ceil(astRequired / singleBarArea));
 
     const astProvided = numBarsMax * singleBarArea;
-    const ascProvided = Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea;
+    const ascProvided = Math.max(
+      ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : minHangerArea
+    );
     const ptRequired = (astRequired / (b_mm * d_mm)) * 100;
     const ptProvided = (astProvided / (b_mm * d_mm)) * 100;
-    const pcProvided = ascRequired > 0 ? (ascProvided / (b_mm * d_mm)) * 100 : 0;
+    const ptMidProvided = Math.max(2, Math.ceil(midSpanAstReq / singleBarArea)) * singleBarArea / (b_mm * d_mm) * 100;
+    const pcProvided = (ascProvided / (b_mm * d_mm)) * 100;
     const mainBarsText = `${numBarsMax}-T${barDia} (${astProvided.toFixed(0)} mm² provided)`;
 
-    // True provided moment capacity (IS 456 Cl. 38.1, no clamp bug)
     const Mu_ref = isConcreteWSD ? M_bal_wsd : Mu_lim;
-    const fscBeam = Math.min(fyd, Math.max(250, 0.87 * fy * (1 - 0.4 * (d_prime / d_mm))));
-    const xuProvLim = xu_max_over_d * d_mm;
-    const xuProv = Math.min(xuProvLim, (fyd * astProvided) / (alphaBlock * fck * b_mm));
-    const astEffSingle = Math.min(astProvided, (alphaBlock * fck * b_mm * xuProvLim) / fyd);
+    const astEffSingle = Math.min(astProvided, (alphaBlock * fck * b_mm * xuMax_mm) / fyd);
+    const xuProv = Math.min(xuMax_mm, (fyd * astEffSingle) / (alphaBlock * fck * b_mm));
+    const ascProvForCap = Math.min(
+      Math.max(0, astProvided * fyd - alphaBlock * fck * b_mm * xuMax_mm) / Math.max(1, fscBeam),
+      ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : 0
+    );
     const Mu_prov = isConcreteWSD
       ? (ascRequired > 0
-          ? M_bal_wsd + (ascProvided * 230 * Math.max(20, d_mm - d_prime)) * 1e-6
+          ? M_bal_wsd + (Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea * sigmaCompWsd * Math.max(20, d_mm - d_prime)) * 1e-6
           : (sigmaSt * astProvided * jBal * d_mm) * 1e-6)
       : (ascRequired > 0
-          ? Mu_lim + (ascProvided * Math.max(50, fscBeam - 0.447 * fck) * Math.max(20, d_mm - d_prime)) * 1e-6
+          ? Mu_lim + (ascProvForCap * Math.max(50, fscBeam - 0.447 * fck) * Math.max(20, d_mm - d_prime)) * 1e-6
           : (fyd * astEffSingle * Math.max(20, d_mm - 0.416 * xuProv)) * 1e-6);
 
-    // IS 456 Cl. 40 + Cl. 41.3 Shear & Torsion with Cl. 26.5.1.6 / Cl. 40.4 stirrup yield cap min(415, fy)
+    // IS 456 Cl. 40 + Cl. 41.3 Shear & Torsion with auto-stepping stirrup diameter & legs (never false-fail below tau_c_max)
     const fyShear = Math.min(415, fy);
     const fydShear = isConcreteWSD ? (fy <= 250 ? 140 : 230) : fyShear / gammaS;
 
-    const Vu_abs = Math.hypot(maxShearY, maxShearZ);
+    const Vu_abs = Math.hypot(designShearY, designShearZ);
     const Ve_kN = hasSignificantTorsion ? Vu_abs + 1.6 * (Tu_kNm / Math.max(0.05, b_mm / 1000)) : Vu_abs;
     const tau_v = (Ve_kN * 1000) / (b_mm * d_mm);
     let tau_c = getIS456TauC(fck, ptProvided);
@@ -1604,49 +1751,73 @@ export function checkFrameCapacity(
       tau_c_max *= 0.62;
     }
 
-    const Asv = stirrupLegs * ((Math.PI * stirrupDia * stirrupDia) / 4);
-    const b1_mm = Math.max(30, b_mm - 2 * clearCover - stirrupDia - barDia);
-    const d1_mm = Math.max(30, h_mm - 2 * clearCover - stirrupDia - barDia);
-    const x1_mm = b1_mm + stirrupDia + barDia;
-    const y1_mm = d1_mm + stirrupDia + barDia;
-    const svMax = hasSignificantTorsion
-      ? Math.min(x1_mm, (x1_mm + y1_mm) / 4, 0.75 * d_mm, 300, (fydShear * Asv) / (0.4 * b_mm))
-      : Math.min(0.75 * d_mm, 300, (fydShear * Asv) / (0.4 * b_mm));
+    let chosenStirrupDia = stirrupDiaDefault;
+    let chosenStirrupLegs = stirrupLegsDefault;
+    const evalStirrupSpacing = (sDia: number, sLegs: number) => {
+      const Asv = sLegs * ((Math.PI * sDia * sDia) / 4);
+      const AsvClosed = 2 * ((Math.PI * sDia * sDia) / 4);
+      // IS 456 Cl. 41.4.3 exact b1/d1 corner-bar C/C and x1/y1 stirrup dimensions
+      const b1_mm = Math.max(30, b_mm - 2 * clearCover - 2 * sDia - barDia);
+      const d1_mm = Math.max(30, h_mm - 2 * clearCover - 2 * sDia - barDia);
+      const x1_mm = b1_mm + sDia + barDia;
+      const y1_mm = d1_mm + sDia + barDia;
+      const svMax = hasSignificantTorsion
+        ? Math.min(x1_mm, (x1_mm + y1_mm) / 4, 0.75 * d_mm, 300, (fydShear * Asv) / (0.4 * b_mm))
+        : Math.min(0.75 * d_mm, 300, (fydShear * Asv) / (0.4 * b_mm));
+      let svReq = svMax;
+      if (tau_v > tau_c) {
+        if (hasSignificantTorsion) {
+          const asvOverSv_T = (Tu_kNm * 1e6) / (b1_mm * d1_mm * fydShear) + (Vu_abs * 1e3) / (2.5 * d1_mm * fydShear);
+          const asvOverSv_Vmin = ((Math.max(0, tau_v - tau_c)) * b_mm) / fydShear;
+          svReq = Math.min(AsvClosed / Math.max(1e-6, asvOverSv_T), Asv / Math.max(1e-6, asvOverSv_Vmin, (0.4 * b_mm) / fydShear));
+        } else {
+          const Vus = Vu_abs - tau_c * b_mm * d_mm * 1e-3;
+          svReq = (fydShear * Asv * d_mm) / (Math.max(0.5, Vus) * 1000);
+        }
+      }
+      return { svReq, svMax };
+    };
+
+    let { svReq, svMax } = evalStirrupSpacing(chosenStirrupDia, chosenStirrupLegs);
+    if (tau_v > tau_c && tau_v <= tau_c_max && svReq < 75) {
+      const candidates: [number, number][] = [
+        [chosenStirrupDia, Math.max(4, chosenStirrupLegs)],
+        [10, chosenStirrupLegs],
+        [10, Math.max(4, chosenStirrupLegs)],
+        [12, Math.max(4, chosenStirrupLegs)],
+      ];
+      for (const [tryDia, tryLegs] of candidates) {
+        if (tryDia < chosenStirrupDia && tryLegs <= chosenStirrupLegs) continue;
+        const resTry = evalStirrupSpacing(tryDia, tryLegs);
+        chosenStirrupDia = tryDia;
+        chosenStirrupLegs = tryLegs;
+        svReq = resTry.svReq;
+        svMax = resTry.svMax;
+        if (svReq >= 75) break;
+      }
+    }
+
     let svRounded = Math.max(75, Math.floor(svMax / 10) * 10);
     let shearStirrupsText = '';
     let shear_ratio = tau_v / tau_c_max;
 
     if (tau_v > tau_c_max) {
-      shearStirrupsText = `Shear/Torsion fails tau_ve > tau_c,max (${tau_v.toFixed(2)} > ${tau_c_max.toFixed(2)} MPa). Increase depth.`;
+      shearStirrupsText = `Shear/Torsion fails tau_ve > tau_c,max (${tau_v.toFixed(2)} > ${tau_c_max.toFixed(2)} MPa). Increase section.`;
       svRounded = 75;
     } else if (tau_v <= tau_c) {
-      // IS 456 Cl. 40.3 & Cl. 41.3.2: if tau_v (or tau_ve) <= tau_c, minimum nominal shear reinforcement suffices
-      shearStirrupsText = `${stirrupLegs}L-T${stirrupDia} @ ${svRounded} c/c (Nominal)`;
+      shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (Nominal)`;
+    } else if (svReq < 75) {
+      svRounded = 75;
+      shear_ratio = Math.max(shear_ratio, 75 / Math.max(1, svReq));
+      shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ 75 c/c (Congested, req ${svReq.toFixed(0)}mm)`;
     } else {
-      let svReq: number;
-      if (hasSignificantTorsion) {
-        // Closed two-leg stirrup Asv_2L = 2 * bar area for Cl. 41.4.3 torsion closed loop
-        const AsvClosed = 2 * ((Math.PI * stirrupDia * stirrupDia) / 4);
-        const asvOverSv_T = (Tu_kNm * 1e6) / (b1_mm * d1_mm * fydShear) + (Vu_abs * 1e3) / (2.5 * d1_mm * fydShear);
-        const asvOverSv_Vmin = ((Math.max(0, tau_v - tau_c)) * b_mm) / fydShear;
-        const asvOverSv_req = Math.max(asvOverSv_T, asvOverSv_Vmin, (0.4 * b_mm) / fydShear);
-        svReq = AsvClosed / Math.max(1e-6, asvOverSv_req);
-      } else {
-        const Vus = Vu_abs - tau_c * b_mm * d_mm * 1e-3;
-        svReq = (fydShear * Asv * d_mm) / (Math.max(0.5, Vus) * 1000);
-      }
-      if (svReq < 75) {
-        svRounded = 75;
-        shear_ratio = Math.max(shear_ratio, 75 / Math.max(1, svReq));
-        shearStirrupsText = `${stirrupLegs}L-T${stirrupDia} @ 75 c/c (Congested, req ${svReq.toFixed(0)}mm)`;
-      } else {
-        svRounded = Math.max(75, Math.floor(Math.min(svReq, svMax) / 10) * 10);
-        const desc = hasSignificantTorsion ? `Torsion Ve=${Ve_kN.toFixed(1)} kN` : `Shear Vus=${(Ve_kN - tau_c * b_mm * d_mm * 1e-3).toFixed(1)} kN`;
-        shearStirrupsText = `${stirrupLegs}L-T${stirrupDia} @ ${svRounded} c/c (${desc})`;
-      }
+      svRounded = Math.max(75, Math.floor(Math.min(svReq, svMax) / 10) * 10);
+      const desc = hasSignificantTorsion ? `Torsion Ve=${Ve_kN.toFixed(1)} kN` : `Shear Vus=${(Ve_kN - tau_c * b_mm * d_mm * 1e-3).toFixed(1)} kN`;
+      shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (${desc})`;
     }
 
-    // IS 456 Cl. 23.2.1 Span / Effective Depth Deflection Check (with Fig. 4 kt & Fig. 5 kc)
+    // IS 456 Cl. 23.2.1 Span / Effective Depth Serviceability Check (reported cleanly; does NOT artificially FAIL beam ULS strength like ETABS/STAAD)
+    const clearL_mm = (steelOptions?.clearLengthM || L) * 1000;
     const mStart = stations.length > 0 ? Math.abs(stations[0].moment) : 0;
     const mEnd = stations.length > 0 ? Math.abs(stations[stations.length - 1].moment) : 0;
     const vStart = stations.length > 0 ? Math.abs(stations[0].shear) : 0;
@@ -1661,31 +1832,31 @@ export function checkFrameCapacity(
       (Boolean(frame.releases?.m3I && frame.releases?.m3J) ||
        (stations.length >= 2 && mStart < 0.05 * Math.max(0.1, maxMomentZ) && mEnd < 0.05 * Math.max(0.1, maxMomentZ)));
     const basicLd = isCantilever ? 7 : isSimplySupported ? 20 : 26;
-    const { kt, kc } = computeIS456DeflectionFactors(fy, ptProvided, pcProvided, astRequired, astProvided);
+    const midProvArea = Math.max(2, Math.ceil(midSpanAstReq / singleBarArea)) * singleBarArea;
+    const { kt, kc } = computeIS456DeflectionFactors(fy, ptMidProvided, pcProvided, midSpanAstReq, midProvArea);
     const ldLimit = Number((basicLd * kt * kc).toFixed(2));
-    const ldActual = Number(((L * 1000) / d_mm).toFixed(2));
+    const ldActual = Number((clearL_mm / d_mm).toFixed(2));
     const ldRatio = ldActual / Math.max(1, ldLimit);
+    const deflectionPass = ldActual <= ldLimit;
 
     const maxSteelRatio = Math.max(astRequired, ascRequired) / astMax;
     const bending_ratio = maxSteelRatio > 1.0
       ? maxSteelRatio
       : Mu_design / Math.max(0.1, Mu_prov);
 
-    const ratio = Math.max(bending_ratio, shear_ratio, ldRatio);
+    // ETABS / STAAD parity: Strength check governs PASS/FAIL; L/d is tracked cleanly as serviceability warning
+    const ratio = Math.max(bending_ratio, shear_ratio);
     const governingForce: FrameDesignResult['governingForce'] =
-      shear_ratio >= Math.max(bending_ratio, ldRatio) && shear_ratio > bending_ratio
-        ? 'Shear'
-        : ldRatio > Math.max(bending_ratio, shear_ratio) && ldRatio > 1.0
-          ? 'Deflection'
-          : 'Bending';
+      shear_ratio > bending_ratio ? 'Shear' : 'Bending';
     const design_Vn = (tau_c_max * b_mm * d_mm) / 1000;
+    const ldWarn = !deflectionPass ? `L/d serviceability note: ${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)} (Cl. 23.2.1).` : undefined;
 
     return {
       ratio,
       status: ratio <= 1.0 ? 'Pass' : 'Fail',
       governingForce,
-      capacityValue: governingForce === 'Shear' ? design_Vn : governingForce === 'Deflection' ? ldLimit : Mu_prov,
-      demandValue: governingForce === 'Shear' ? Ve_kN : governingForce === 'Deflection' ? ldActual : Mu_design,
+      capacityValue: governingForce === 'Shear' ? design_Vn : Mu_prov,
+      demandValue: governingForce === 'Shear' ? Ve_kN : Mu_design,
       governingComboId: steelOptions?.governingComboId,
       governingComboName: steelOptions?.governingComboName,
       detail: `${sectionClass}. Mu = ${Mu_design.toFixed(1)} kNm, Mu_lim = ${Mu_ref.toFixed(1)} kNm${hasSignificantTorsion ? `, Tu = ${Tu_kNm.toFixed(1)} kNm, Ve = ${Ve_kN.toFixed(1)} kN` : ''}. Ast Req = ${astRequired.toFixed(0)} mm² (${ptRequired.toFixed(2)}%). Stirrups: ${shearStirrupsText}. L/d=${ldActual.toFixed(1)}/${ldLimit.toFixed(1)}.${steelOptions?.governingComboName ? ` @ ${steelOptions.governingComboName}` : ''} (Concrete Code: ${concreteCode}, fck = ${fck} MPa, fy = ${fy} MPa)`,
@@ -1709,21 +1880,27 @@ export function checkFrameCapacity(
       topBarsCount,
       botBarDia: barDia,
       botBarsCount,
-      stirrupDia,
-      stirrupLegs,
+      stirrupDia: chosenStirrupDia,
+      stirrupLegs: chosenStirrupLegs,
       stirrupSpacingMm: svRounded,
       clearCoverMm: clearCover,
       torsionMomentKNm: hasSignificantTorsion ? Tu_kNm : undefined,
       eqShearKN: hasSignificantTorsion ? Ve_kN : undefined,
       ldActual,
       ldLimit,
+      bendingRatio: bending_ratio,
+      shearRatio: shear_ratio,
+      ldRatio,
+      deflectionPass,
+      clearLengthM: clearL_mm / 1000,
+      steelRatioNote: ldWarn,
     };
   }
 
-  // --- RC COLUMN DESIGN (IS 456 Cl. 25.4, 39.3, 39.5, 39.6, 39.7, 40.2.2 Amendments 1–6) ---
+  // --- RC COLUMN DESIGN (IS 456 Cl. 25.1.3, 25.4, 26.5.3, 39.3, 39.5, 39.6, 39.7, 40.2.2, ETABS/STAAD parity) ---
   const clearCover = designSpecs?.clearCoverColumn || 40;
   const barDia = designSpecs?.mainBarDiaColumn || 20;
-  const stirrupDia = designSpecs?.stirrupDia || 8;
+  const stirrupDia = Math.max(designSpecs?.stirrupDia || 8, Math.ceil(barDia / 4));
   const stirrupLegs = designSpecs?.stirrupLegs || 2;
   const isCircular = section.shape === 'Circular';
   const Ag_mm2 = props.A * 1e6;
@@ -1735,60 +1912,159 @@ export function checkFrameCapacity(
   const colOv = frame.steelOverrides || {};
   const kz = colOv.kz && colOv.kz > 0 ? colOv.kz : (steelOptions?.computedKz && steelOptions.computedKz > 0 ? steelOptions.computedKz : 1.0);
   const ky = colOv.ky && colOv.ky > 0 ? colOv.ky : (steelOptions?.computedKy && steelOptions.computedKy > 0 ? steelOptions.computedKy : 1.0);
+  const isSwayCol = colOv.isSwayFrame ?? (steelOptions?.pDeltaActive ? false : (steelOptions?.computedIsSway ?? false));
 
-  const L_mm = L * 1000;
-  const LeffZ_mm = kz * L_mm;
-  const LeffY_mm = ky * L_mm;
+  // IS 456 Cl. 25.1.3 & ETABS clear unsupported column heights
+  const L_clearZ_mm = (steelOptions?.clearLengthZ ?? steelOptions?.clearLengthM ?? L) * 1000;
+  const L_clearY_mm = (steelOptions?.clearLengthY ?? steelOptions?.clearLengthM ?? L) * 1000;
+  const LeffZ_mm = kz * L_clearZ_mm;
+  const LeffY_mm = ky * L_clearY_mm;
 
-  // Cl. 25.4 Minimum eccentricity uses unsupported length
-  const eMinZ_mm = Math.max(L_mm / 500 + h_mm / 30, 20);
-  const eMinY_mm = Math.max(L_mm / 500 + b_mm / 30, 20);
+  // Cl. 25.4 Minimum eccentricity uses clear unsupported length
+  const eMinZ_mm = Math.max(L_clearZ_mm / 500 + h_mm / 30, 20);
+  const eMinY_mm = Math.max(L_clearY_mm / 500 + b_mm / 30, 20);
 
   // Cl. 39.7.1 Additional slender moments use effective lengths Leff / D
   const slendernessZ = LeffZ_mm / h_mm;
   const slendernessY = LeffY_mm / b_mm;
   const eAddBaseZ_mm = slendernessZ >= 12 ? (h_mm * slendernessZ * slendernessZ) / 2000 : 0;
-  const eAddBaseY_mm = slendernessY >= 12 ? (b_mm * slendernessY * slendernessY) / 2000 : 0;
+  const eAddBaseY_mm = (is3DModel || maxMomentY > 1e-4) && slendernessY >= 12 ? (b_mm * slendernessY * slendernessY) / 2000 : 0;
   const maxSlendernessRatio = Math.max(LeffZ_mm, LeffY_mm) / Math.min(b_mm, h_mm);
-  const slendernessLimitUtil = maxSlendernessRatio > 60 ? maxSlendernessRatio / 60 : 0; // IS 456 Cl. 25.3.1
+  const slendernessLimitUtil = maxSlendernessRatio > 60 ? maxSlendernessRatio / 60 : 0;
 
-  const checkColumnInteraction = (ptPct: number, numBarsHint: number = 8) => {
+  // Signed end moments for braced Cl. 39.7.1 Note 2 initial moment M_i = 0.6 M2 + 0.4 M1 >= 0.4 M2
+  const mStartZ = stations.length > 0 ? stations[0].moment : 0;
+  const mEndZ = stations.length > 0 ? stations[stations.length - 1].moment : 0;
+  const mStartY = stations.length > 0 ? (stations[0].momentY || 0) : 0;
+  const mEndY = stations.length > 0 ? (stations[stations.length - 1].momentY || 0) : 0;
+
+  const getAxisInitialMoment = (mMaxAbs: number, mS: number, mE: number, braced: boolean): number => {
+    if (!braced) return mMaxAbs;
+    const m1 = Math.min(Math.abs(mS), Math.abs(mE));
+    const m2 = Math.max(Math.abs(mS), Math.abs(mE));
+    const sameSign = mS * mE >= 0; // double curvature -> opposite end signs in DSM stations
+    const mInit = Math.max(0.4 * m2, 0.6 * m2 + 0.4 * m1 * (sameSign ? 1 : -1));
+    return mInit;
+  };
+  const mInitZ = getAxisInitialMoment(maxMomentZ, mStartZ, mEndZ, !isSwayCol);
+  const mInitY = getAxisInitialMoment(maxMomentY, mStartY, mEndY, !isSwayCol);
+
+  const oneAxisMinEcc = designSpecs?.oneAxisMinEccentricity !== false;
+  const singleBarAreaCol = (Math.PI * barDia * barDia) / 4;
+  const minBarCount = isCircular ? 6 : 4;
+  const maxColSteelPct = designSpecs?.ductileIS13920 ? 4.0 : (designSpecs?.maxColumnSteelPct || 6.0);
+
+  const checkColumnInteraction = (ptPct: number, numBarsHint?: number) => {
     const Asc = (ptPct / 100) * Ag_mm2;
-    const capZ = computeColumnMomentCapacityIS456(Pu_comp, b_mm, h_mm, d_prime, Asc, fck, fy, gammaC, gammaS, isCircular, numBarsHint);
-    const capY = computeColumnMomentCapacityIS456(Pu_comp, h_mm, b_mm, d_prime, Asc, fck, fy, gammaC, gammaS, isCircular, numBarsHint);
+    const barEst = numBarsHint ?? (() => {
+      let c = Math.max(minBarCount, Math.ceil(Asc / singleBarAreaCol));
+      if (!isCircular && c % 2 !== 0) c += 1;
+      return c;
+    })();
+
+    const mSlenderZ_factor = (kRedZ: number) =>
+      eAddBaseZ_mm > 0
+        ? (!isSwayCol
+            ? Math.max(maxMomentZ, mInitZ + Pu_comp * ((kRedZ * eAddBaseZ_mm) / 1000))
+            : maxMomentZ + Pu_comp * ((kRedZ * eAddBaseZ_mm) / 1000))
+        : maxMomentZ;
+    const mSlenderY_factor = (kRedY: number) =>
+      eAddBaseY_mm > 0
+        ? (!isSwayCol
+            ? Math.max(maxMomentY, mInitY + Pu_comp * ((kRedY * eAddBaseY_mm) / 1000))
+            : maxMomentY + Pu_comp * ((kRedY * eAddBaseY_mm) / 1000))
+        : maxMomentY;
+
+    if (isConcreteWSD) {
+      // IS 456 Annex B Cl. B-3 WSD Column Working Stress Interaction
+      const sigmaCc = fck <= 15 ? 4.0 : fck <= 20 ? 5.0 : fck <= 25 ? 6.0 : fck <= 30 ? 8.0 : 9.0;
+      const sigmaSc = fy <= 250 ? 130 : 190;
+      const sigmaCbc = getWsdSigmaCbc(fck);
+      const mMod = 280 / (3 * sigmaCbc);
+      const Ac_mm2 = Math.max(0, Ag_mm2 - Asc);
+      const Pu0_wsd = (sigmaCc * Ac_mm2 + sigmaSc * Asc) * 1e-3;
+      const Iz_trans = (b_mm * Math.pow(h_mm, 3)) / 12 + (1.5 * mMod - 1) * Asc * Math.pow(h_mm / 2 - d_prime, 2);
+      const Iy_trans = (h_mm * Math.pow(b_mm, 3)) / 12 + (1.5 * mMod - 1) * Asc * Math.pow(b_mm / 2 - d_prime, 2);
+      const MallowZ = (sigmaCbc * (Iz_trans / (h_mm / 2))) * 1e-6;
+      const MallowY = (sigmaCbc * (Iy_trans / (b_mm / 2))) * 1e-6;
+      const Mz_w = Math.max(mSlenderZ_factor(1.0), Pu_comp * (eMinZ_mm / 1000));
+      const My_w = is3DModel || maxMomentY > 1e-4 ? mSlenderY_factor(1.0) : 0;
+      const ratioA = (Pu_comp / Math.max(1, Pu0_wsd)) + (Mz_w / Math.max(0.1, MallowZ)) + (My_w / Math.max(0.1, MallowY));
+      const My_wB = is3DModel ? Math.max(mSlenderY_factor(1.0), Pu_comp * (eMinY_mm / 1000)) : 0;
+      const ratioB = is3DModel ? (Pu_comp / Math.max(1, Pu0_wsd)) + (mSlenderZ_factor(1.0) / Math.max(0.1, MallowZ)) + (My_wB / Math.max(0.1, MallowY)) : 0;
+      const maxWsd = Math.max(ratioA, ratioB);
+      return {
+        ok: maxWsd <= 1.0,
+        interaction: maxWsd,
+        Pu0: Pu0_wsd,
+        Puz: Pu0_wsd,
+        Mux1: MallowZ,
+        Mux_eff: Mz_w,
+        Muy_eff: Math.max(My_w, My_wB),
+      };
+    }
+
+    const capZ = computeColumnMomentCapacityIS456(Pu_comp, b_mm, h_mm, d_prime, Asc, fck, fy, gammaC, gammaS, isCircular, barEst);
+    const capY = computeColumnMomentCapacityIS456(Pu_comp, h_mm, b_mm, d_prime, Asc, fck, fy, gammaC, gammaS, isCircular, barEst);
 
     // IS 456 Cl. 39.7.1.1 Reduction factor k = min(1, (Puz - Pu) / (Puz - Pub))
     const kRedZ = Pu_comp > capZ.Pub_kN ? Math.max(0, Math.min(1.0, (capZ.Puz_kN - Pu_comp) / Math.max(1e-3, capZ.Puz_kN - capZ.Pub_kN))) : 1.0;
     const kRedY = Pu_comp > capY.Pub_kN ? Math.max(0, Math.min(1.0, (capY.Puz_kN - Pu_comp) / Math.max(1e-3, capY.Puz_kN - capY.Pub_kN))) : 1.0;
 
-    const Mux_eff = Math.max(maxMomentZ, Pu_comp * (eMinZ_mm / 1000)) + Pu_comp * ((kRedZ * eAddBaseZ_mm) / 1000);
-    const Muy_eff = Math.max(maxMomentY, Pu_comp * (eMinY_mm / 1000)) + Pu_comp * ((kRedY * eAddBaseY_mm) / 1000);
+    const MzBase = mSlenderZ_factor(kRedZ);
+    const MyBase = mSlenderY_factor(kRedY);
 
-    const ratioP = Pu_comp / Math.max(1, capZ.Pu0_kN);
-    if (Pu_comp > capZ.Puz_kN || capZ.Mcap_kNm <= 0.01 || capY.Mcap_kNm <= 0.01) {
+    // IS 456 Cl. 25.4 & ETABS: Apply minimum eccentricity one axis at a time
+    const caseA_Mux = Math.max(MzBase, Pu_comp * (eMinZ_mm / 1000));
+    const caseA_Muy = oneAxisMinEcc ? (is3DModel || maxMomentY > 1e-4 ? MyBase : 0) : Math.max(MyBase, Pu_comp * (eMinY_mm / 1000));
+    const caseB_Mux = MzBase;
+    const caseB_Muy = is3DModel || maxMomentY > 1e-4 ? Math.max(MyBase, Pu_comp * (eMinY_mm / 1000)) : 0;
+
+    const pureAxialOk =
+      maxMomentZ < 1e-3 &&
+      maxMomentY < 1e-3 &&
+      eAddBaseZ_mm === 0 &&
+      eAddBaseY_mm === 0 &&
+      eMinZ_mm <= 0.05 * h_mm &&
+      eMinY_mm <= 0.05 * b_mm;
+    const ratioP = Pu_comp / Math.max(1, pureAxialOk ? capZ.Pu0_kN : capZ.Puz_kN);
+
+    if (Pu_comp > capZ.Puz_kN || (pureAxialOk && Pu_comp > capZ.Pu0_kN) || capZ.Mcap_kNm <= 0.01 || capY.Mcap_kNm <= 0.01) {
       return {
         ok: false,
         interaction: Math.max(1.05, Pu_comp / Math.max(1, capZ.Pu0_kN)),
         Pu0: capZ.Pu0_kN,
+        Puz: capZ.Puz_kN,
         Mux1: capZ.Mcap_kNm,
-        Mux_eff,
-        Muy_eff,
+        Mux_eff: caseA_Mux,
+        Muy_eff: Math.max(caseA_Muy, caseB_Muy),
       };
     }
 
     const pRatioPuz = Pu_comp / capZ.Puz_kN;
     const alphaN = Math.min(2.0, Math.max(1.0, 1.0 + ((pRatioPuz - 0.2) / 0.6) * 1.0));
-    const biaxial = Math.pow(Mux_eff / capZ.Mcap_kNm, alphaN) + Math.pow(Muy_eff / capY.Mcap_kNm, alphaN);
-    const tensRatio = Pu_tens > 0 ? Pu_tens / Math.max(1, (fy / gammaS) * Asc * 1e-3) : 0;
+    const evalBiax = (mx: number, my: number) =>
+      Math.pow(mx / capZ.Mcap_kNm, alphaN) + (my > 1e-6 ? Math.pow(my / capY.Mcap_kNm, alphaN) : 0);
 
-    const maxUtil = Math.max(ratioP, biaxial, tensRatio);
+    const biaxA = evalBiax(caseA_Mux, caseA_Muy);
+    const biaxB = oneAxisMinEcc && (is3DModel || maxMomentY > 1e-4) ? evalBiax(caseB_Mux, caseB_Muy) : 0;
+    const biaxialGov = Math.max(biaxA, biaxB);
+    const govMux = biaxA >= biaxB ? caseA_Mux : caseB_Mux;
+    const govMuy = biaxA >= biaxB ? caseA_Muy : caseB_Muy;
+
+    // Tension + bending linear interaction (conservative for net tension uplift)
+    const capTensKN = Math.max(1, (fy / gammaS) * Asc * 1e-3);
+    const tensRatio = Pu_tens > 0 ? Pu_tens / capTensKN + (maxMomentZ / Math.max(0.1, capZ.Mcap_kNm)) * 0.5 : 0;
+
+    const maxUtil = Math.max(ratioP, biaxialGov, tensRatio);
     return {
       ok: maxUtil <= 1.0,
       interaction: maxUtil,
       Pu0: capZ.Pu0_kN,
+      Puz: capZ.Puz_kN,
       Mux1: capZ.Mcap_kNm,
-      Mux_eff,
-      Muy_eff,
+      Mux_eff: govMux,
+      Muy_eff: govMuy,
     };
   };
 
@@ -1796,7 +2072,7 @@ export function checkFrameCapacity(
   let found = false;
 
   for (let pTry = 0.8; pTry <= 6.001; pTry += 0.1) {
-    const chk = checkColumnInteraction(pTry, pTry <= 1.0 ? 4 : 8);
+    const chk = checkColumnInteraction(pTry);
     if (chk.ok) {
       pc = Number(pTry.toFixed(1));
       found = true;
@@ -1811,50 +2087,64 @@ export function checkFrameCapacity(
   const astRequired = (pc / 100) * Ag_mm2;
   const ptRequired = pc;
 
-  const singleBarArea = (Math.PI * barDia * barDia) / 4;
-  const minBarCount = isCircular ? 6 : 4;
-  let numBars = Math.max(minBarCount, Math.ceil(astRequired / singleBarArea));
+  let numBars = Math.max(minBarCount, Math.ceil(astRequired / singleBarAreaCol));
   if (!isCircular && numBars % 2 !== 0) numBars += 1;
 
-  const astProvided = numBars * singleBarArea;
+  const astProvided = numBars * singleBarAreaCol;
   const ptProvided = (astProvided / Ag_mm2) * 100;
   const mainBarsText = `${numBars}-T${barDia} (${astProvided.toFixed(0)} mm² provided)`;
 
-  // IS 456 Cl. 26.5.3.2 & Cl. 40.2.2 Column Shear Design (with axial enhancement delta and fyShear cap)
+  // IS 456 Cl. 26.5.3.2 & Cl. 40.2.2 Column Shear Design (evaluated separately on Y & Z axes; Circular area accounted)
   const leastLateralDim = Math.min(b_mm, h_mm);
   const tieSpacingMax = Math.min(leastLateralDim, 16 * barDia, 300);
   let tieSpacingMm = Math.max(75, Math.floor(tieSpacingMax / 10) * 10);
 
   const fyShearCol = Math.min(415, fy);
   const fydShearCol = isConcreteWSD ? (fy <= 250 ? 140 : 230) : fyShearCol / gammaS;
-  const Vu_col = Math.hypot(maxShearY, maxShearZ);
-  const d_col = Math.max(40, h_mm - d_prime);
-  const tau_v_col = (Vu_col * 1000) / (b_mm * d_col);
+  const d_colZ = isCircular ? Math.max(40, 0.85 * h_mm - d_prime) : Math.max(40, h_mm - d_prime);
+  const d_colY = isCircular ? d_colZ : Math.max(40, b_mm - d_prime);
+  const bShearZ = isCircular ? 0.785 * h_mm : b_mm;
+  const bShearY = isCircular ? 0.785 * h_mm : h_mm;
+
+  const tau_vZ = (maxShearY * 1000) / (bShearZ * d_colZ);
+  const tau_vY = (maxShearZ * 1000) / (bShearY * d_colY);
+  const tau_v_col = Math.max(tau_vZ, tau_vY);
   let tau_c_max_col = getIS456TauCMax(fck);
   const deltaAxial = Pu_comp > 0 ? Math.min(1.5, 1.0 + (3.0 * Pu_comp * 1000) / Math.max(1, Ag_mm2 * fck)) : 1.0;
-  let tau_c_col = Math.min(tau_c_max_col, deltaAxial * getIS456TauC(fck, Math.max(0.15, ptProvided / 2)));
+  let tau_c_col = Math.min(tau_c_max_col, deltaAxial * getIS456TauC(fck, Math.max(0.15, ptProvided * 0.35)));
   if (isConcreteWSD) {
     tau_c_col *= 0.62;
     tau_c_max_col *= 0.62;
   }
 
   const AsvCol = stirrupLegs * ((Math.PI * stirrupDia * stirrupDia) / 4);
-  if (tau_v_col > tau_c_col && tau_v_col <= tau_c_max_col) {
-    const VusCol = Vu_col - tau_c_col * b_mm * d_col * 1e-3;
-    const svShearReq = (fydShearCol * AsvCol * d_col) / (Math.max(0.5, VusCol) * 1000);
-    tieSpacingMm = Math.max(75, Math.min(tieSpacingMm, Math.floor(svShearReq / 10) * 10));
+  if (tau_vZ > tau_c_col && tau_vZ <= tau_c_max_col) {
+    const VusZ = maxShearY - tau_c_col * bShearZ * d_colZ * 1e-3;
+    const svReqZ = (fydShearCol * AsvCol * d_colZ) / (Math.max(0.5, VusZ) * 1000);
+    tieSpacingMm = Math.max(75, Math.min(tieSpacingMm, Math.floor(svReqZ / 10) * 10));
   }
-  const Vn_col = tau_c_col * b_mm * d_col * 1e-3 + ((fydShearCol * AsvCol * d_col) / Math.max(75, tieSpacingMm)) * 1e-3;
-  const columnShearRatio = Math.max(
-    tau_v_col / tau_c_max_col,
-    Vu_col > tau_c_col * b_mm * d_col * 1e-3 ? Vu_col / Math.max(0.1, Vn_col) : 0
-  );
+  if (tau_vY > tau_c_col && tau_vY <= tau_c_max_col) {
+    const VusY = maxShearZ - tau_c_col * bShearY * d_colY * 1e-3;
+    const svReqY = (fydShearCol * AsvCol * d_colY) / (Math.max(0.5, VusY) * 1000);
+    tieSpacingMm = Math.max(75, Math.min(tieSpacingMm, Math.floor(svReqY / 10) * 10));
+  }
+  const Vn_colZ = tau_c_col * bShearZ * d_colZ * 1e-3 + ((fydShearCol * AsvCol * d_colZ) / Math.max(75, tieSpacingMm)) * 1e-3;
+  const Vn_colY = tau_c_col * bShearY * d_colY * 1e-3 + ((fydShearCol * AsvCol * d_colY) / Math.max(75, tieSpacingMm)) * 1e-3;
+  const colShearRatioZ = maxShearY > tau_c_col * bShearZ * d_colZ * 1e-3 ? maxShearY / Math.max(0.1, Vn_colZ) : 0;
+  const colShearRatioY = maxShearZ > tau_c_col * bShearY * d_colY * 1e-3 ? maxShearZ / Math.max(0.1, Vn_colY) : 0;
+  const columnShearRatio = Math.max(tau_v_col / tau_c_max_col, colShearRatioZ, colShearRatioY);
+  const Vu_col = Math.hypot(maxShearY, maxShearZ);
+  const Vn_col = tau_vZ >= tau_vY ? Vn_colZ : Vn_colY;
   const shearStirrupsText = `T${stirrupDia} lateral ties @ ${tieSpacingMm} c/c`;
 
   const provCheck = checkColumnInteraction(ptProvided, numBars);
-  // IS 456 Cl. 26.5.3.1 (4% lap limit without mechanical couplers per Amendment 5 IS 16172)
-  const codeLimitUtil = ptRequired > 4.0 ? Math.max(1.01, ptRequired / 4.0) : 0;
+  // IS 456 Cl. 26.5.3.1 allows up to 6.0% longitudinal steel (with couplers/staggered splices >4% per Amd. 5 IS 16172)
+  const codeLimitUtil = ptRequired > maxColSteelPct ? Math.max(1.01, ptRequired / maxColSteelPct) : 0;
   const ratio = Math.max(provCheck.interaction, codeLimitUtil, columnShearRatio, slendernessLimitUtil);
+  const couplerNote =
+    ptRequired > 4.0 && ptRequired <= maxColSteelPct
+      ? '>4.0% steel: stagger laps or use mechanical couplers (IS 16172 / IS 456 Amd. 5).'
+      : undefined;
 
   const axialShare = Pu_comp / Math.max(1, provCheck.Pu0);
   const momentShare = provCheck.Mux_eff / Math.max(0.1, provCheck.Mux1);
@@ -1879,7 +2169,7 @@ export function checkFrameCapacity(
     demandValue: governingForce === 'Shear' ? Vu_col : governingForce === 'Axial' ? Pu_comp : provCheck.Mux_eff,
     governingComboId: steelOptions?.governingComboId,
     governingComboName: steelOptions?.governingComboName,
-    detail: `${sectionClass}. Pu = ${Pu_comp.toFixed(1)} kN, Mux = ${provCheck.Mux_eff.toFixed(1)} kNm${provCheck.Muy_eff > 0.5 ? `, Muy = ${provCheck.Muy_eff.toFixed(1)} kNm` : ''}, Vu = ${Vu_col.toFixed(1)} kN. Ast Req = ${astRequired.toFixed(0)} mm² (${ptRequired.toFixed(2)}%). Ties: ${shearStirrupsText}. Kz=${kz.toFixed(2)}, Ky=${ky.toFixed(2)}.${steelOptions?.governingComboName ? ` @ ${steelOptions.governingComboName}` : ''} (Concrete Code: ${concreteCode}, fck = ${fck} MPa, fy = ${fy} MPa)`,
+    detail: `${sectionClass}. Pu = ${Pu_comp.toFixed(1)} kN, Mux = ${provCheck.Mux_eff.toFixed(1)} kNm${provCheck.Muy_eff > 0.5 ? `, Muy = ${provCheck.Muy_eff.toFixed(1)} kNm` : ''}, Vu = ${Vu_col.toFixed(1)} kN. Ast Req = ${astRequired.toFixed(0)} mm² (${ptRequired.toFixed(2)}%). Ties: ${shearStirrupsText}. Kz=${kz.toFixed(2)}, Ky=${ky.toFixed(2)}, lu=${(Math.min(L_clearZ_mm, L_clearY_mm)/1000).toFixed(2)}m.${steelOptions?.governingComboName ? ` @ ${steelOptions.governingComboName}` : ''} (Concrete Code: ${concreteCode}, fck = ${fck} MPa, fy = ${fy} MPa)`,
     ptRequired,
     astRequired,
     ptProvided,
@@ -1898,6 +2188,16 @@ export function checkFrameCapacity(
     columnShearRatio,
     effectiveLengthFactorZ: kz,
     effectiveLengthFactorY: ky,
+    clearLengthM: Math.min(L_clearZ_mm, L_clearY_mm) / 1000,
+    muxEffKNm: provCheck.Mux_eff,
+    muyEffKNm: provCheck.Muy_eff,
+    pu0KN: provCheck.Pu0,
+    puzKN: provCheck.Puz,
+    eMinZMm: eMinZ_mm,
+    eMinYMm: eMinY_mm,
+    eAddZMm: eAddBaseZ_mm,
+    eAddYMm: eAddBaseY_mm,
+    steelRatioNote: couplerNote,
   };
 }
 
@@ -2033,9 +2333,13 @@ export function designSlabIS456(params: {
   const minRatio = fy <= 250 ? 0.0015 : 0.0012;
   const astMin = minRatio * b * thicknessMm;
 
+  const xuMaxOverD = fy <= 250 ? 0.53 : fy <= 415 ? 0.48 : fy <= 500 ? 0.46 : 0.44;
+  const RuLim = 0.3616 * xuMaxOverD * (1 - 0.416 * xuMaxOverD);
+
   const calcAst = (muVal: number, dEff: number) => {
-    const term = 1 - (4.6 * muVal * 1e6) / (fck * b * dEff * dEff);
-    if (term < 0) return { ast: astMin, fail: true };
+    const muLim = RuLim * fck * b * dEff * dEff * 1e-6;
+    if (muVal > muLim) return { ast: astMin, fail: true };
+    const term = Math.max(0, 1 - (4.6 * muVal * 1e6) / (fck * b * dEff * dEff));
     const ast = ((0.5 * fck * b * dEff) / fy) * (1 - Math.sqrt(term));
     return { ast: Math.max(ast, astMin), fail: false };
   };
@@ -2044,24 +2348,40 @@ export function designSlabIS456(params: {
   const resXNeg = MuxNeg > 0 ? calcAst(MuxNeg, dEffMm) : { ast: astMin, fail: false };
   const dEffY = Math.max(30, dEffMm - params.rebarDia);
   const resY = isTwoWay ? calcAst(Muy, dEffY) : { ast: astMin, fail: false };
+  const resYNeg = isTwoWay && MuyNeg > 0 ? calcAst(MuyNeg, dEffY) : { ast: astMin, fail: false };
 
-  const designFail = resX.fail || resXNeg.fail || resY.fail;
-  const failMessage = designFail ? 'Slab depth is insufficient for bending moment! Increase thickness.' : '';
+  const govAstX = Math.max(resX.ast, resXNeg.ast);
+  const govAstY = Math.max(resY.ast, resYNeg.ast);
 
   const barAreaMain = (Math.PI * params.rebarDia * params.rebarDia) / 4;
   const maxMainSpacing = Math.min(300, Math.floor((3 * dEffMm) / 25) * 25 || 300);
-  const rawSpX = (barAreaMain * 1000) / resX.ast;
+  const rawSpX = (barAreaMain * 1000) / govAstX;
   const spacingMainX = Math.max(75, Math.min(maxMainSpacing, Math.floor(rawSpX / 25) * 25));
 
   const distBarDia = isTwoWay ? params.rebarDia : 8;
   const barAreaDist = (Math.PI * distBarDia * distBarDia) / 4;
   const maxDistSpacing = isTwoWay ? maxMainSpacing : Math.min(450, Math.floor((5 * dEffMm) / 25) * 25 || 300);
-  const rawSpY = (barAreaDist * 1000) / resY.ast;
+  const rawSpY = (barAreaDist * 1000) / govAstY;
   const spacingMainY = Math.max(75, Math.min(Math.min(300, maxDistSpacing), Math.floor(rawSpY / 25) * 25));
 
-  // IS 456 Cl. 23.2.1 Span / Effective Depth Deflection Check with Fig. 4 kt
+  // IS 456 Cl. 40.2.1.1 One-way slab shear check (k * tau_c vs tau_v)
   const astProvX = (1000 / spacingMainX) * barAreaMain;
   const ptProvX = (astProvX / (b * dEffMm)) * 100;
+  const VuSlab_kN = 0.5 * totalFactoredLoad * shortSpan;
+  const tauVSlab = (VuSlab_kN * 1000) / (b * dEffMm);
+  const kSlab = thicknessMm <= 150 ? 1.30 : thicknessMm >= 300 ? 1.00 : 1.30 - (0.30 * (thicknessMm - 150)) / 150;
+  const tauCSlab = kSlab * getIS456TauC(fck, ptProvX);
+  const shearFail = tauVSlab > Math.max(tauCSlab, 0.5 * getIS456TauCMax(fck));
+
+  const momentFail = resX.fail || resXNeg.fail || resY.fail || resYNeg.fail;
+  const designFail = momentFail || shearFail;
+  const failMessage = momentFail
+    ? 'Slab moment exceeds singly-reinforced Mu_lim (IS 456 Cl. 38.1)! Increase thickness or concrete grade.'
+    : shearFail
+      ? `Slab one-way shear stress tau_v (${tauVSlab.toFixed(2)} MPa) exceeds k·tau_c (${tauCSlab.toFixed(2)} MPa). Increase thickness.`
+      : '';
+
+  // IS 456 Cl. 23.2.1 Span / Effective Depth Deflection Check with Fig. 4 kt (and Note 2 for <=3.5m)
   const { kt } = computeIS456DeflectionFactors(fy, ptProvX, 0, resX.ast, astProvX);
   const basicLd =
     edgeCondition === 'simply_supported'
@@ -2069,7 +2389,11 @@ export function designSlabIS456(params: {
       : edgeCondition === 'two_adj_disc'
         ? 23
         : 26;
-  const limitL_d = Number((basicLd * kt).toFixed(2));
+  const note2Limit =
+    shortSpan <= 3.5 && params.liveLoad <= 3.0
+      ? (fy <= 250 ? 35 : 28) * (edgeCondition === 'simply_supported' ? 1.0 : 40 / 35)
+      : 0;
+  const limitL_d = Number(Math.max(note2Limit, basicLd * kt).toFixed(2));
   const actualL_d = (shortSpan * 1000) / dEffMm;
   const deflectionPass = actualL_d <= limitL_d;
 
@@ -2093,8 +2417,8 @@ export function designSlabIS456(params: {
     MuxNeg,
     MuyNeg,
     astMin,
-    astMainX: resX.ast,
-    astMainY: resY.ast,
+    astMainX: govAstX,
+    astMainY: govAstY,
     spacingMainX,
     spacingMainY,
     distBarDia,

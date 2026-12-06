@@ -969,6 +969,8 @@ export default function PropertyPanel({
                         ['m3J', 'Release M3 End (J)'],
                         ['m2I', 'Release M2 Start (I)'],
                         ['m2J', 'Release M2 End (J)'],
+                        ['torsionI', 'Release Torsion (I)'],
+                        ['torsionJ', 'Release Torsion (J)'],
                       ] as const
                     ).map(([key, label]) => (
                       <label key={key} className="flex items-center gap-1 cursor-pointer text-slate-700">
@@ -1010,13 +1012,89 @@ export default function PropertyPanel({
                   </div>
                 </div>
 
-                {/* Steel Design Overwrites (IS 800 Effective Length & LTB) */}
+                {/* Design Overwrites (IS 800 Steel / IS 456 Concrete Effective Length & Sway/Braced) */}
                 {(() => {
                   const sec = sections.find((s) => s.id === selectedFrame.sectionId);
                   const mat = sec ? materials.find((m) => m.id === sec.materialId) : undefined;
-                  if (mat?.type === 'Concrete') return null;
                   const ov = selectedFrame.steelOverrides || {};
                   const fDesign = results.isAnalyzed ? results.frameForces[selectedFrame.id]?.design : undefined;
+                  if (mat?.type === 'Concrete') {
+                    return (
+                      <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
+                        <span className="text-[10px] font-bold text-indigo-800 uppercase tracking-wider block">
+                          IS 456 Concrete Design Overwrites
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5 bg-indigo-50/50 border border-indigo-200 rounded p-2 text-[10px]">
+                          <div>
+                            <label className="text-[9px] text-slate-600 block">Eff. Len Ky (0=Auto)</label>
+                            <input
+                              type="number"
+                              step="0.05"
+                              min="0"
+                              value={ov.ky ?? 0}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  steelOverrides: { ...ov, ky: parseFloat(e.target.value) || 0 },
+                                })
+                              }
+                              className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] text-slate-600 block">Eff. Len Kz (0=Auto)</label>
+                            <input
+                              type="number"
+                              step="0.05"
+                              min="0"
+                              value={ov.kz ?? 0}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  steelOverrides: { ...ov, kz: parseFloat(e.target.value) || 0 },
+                                })
+                              }
+                              className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono"
+                            />
+                          </div>
+                          <div className="col-span-2 flex items-center justify-between pt-0.5">
+                            <span className="text-[9px] text-slate-600">Frame Sway Classification:</span>
+                            <select
+                              value={ov.isSwayFrame === undefined ? 'auto' : ov.isSwayFrame ? 'sway' : 'braced'}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  steelOverrides: {
+                                    ...ov,
+                                    isSwayFrame: e.target.value === 'auto' ? undefined : e.target.value === 'sway',
+                                  },
+                                })
+                              }
+                              className="bg-white border border-indigo-200 rounded px-1 py-0.5 text-[9px]"
+                            >
+                              <option value="auto">Auto (DSM)</option>
+                              <option value="braced">Braced (Non-Sway)</option>
+                              <option value="sway">Unbraced (Sway)</option>
+                            </select>
+                          </div>
+                        </div>
+                        {fDesign && fDesign.isConcrete && (
+                          <div className={`p-2 rounded border text-[9.5px] space-y-0.5 ${fDesign.status === 'Pass' ? 'bg-emerald-50/70 border-emerald-300' : 'bg-rose-50/80 border-rose-300'}`}>
+                            <div className="flex justify-between font-bold">
+                              <span className={fDesign.status === 'Pass' ? 'text-emerald-800' : 'text-rose-800'}>
+                                IS 456 U.C. = {(fDesign.ratio * 100).toFixed(1)}% ({fDesign.status})
+                              </span>
+                              <span className="text-slate-600">{fDesign.governingForce}</span>
+                            </div>
+                            <div className="text-[9px] text-slate-600 font-mono">
+                              Kz={fDesign.effectiveLengthFactorZ?.toFixed(2) ?? '-'}, Ky={fDesign.effectiveLengthFactorY?.toFixed(2) ?? '-'}
+                              {fDesign.clearLengthM ? `, lu=${fDesign.clearLengthM.toFixed(2)}m` : ''}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
                   return (
                     <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
                       <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider block">
@@ -1400,6 +1478,13 @@ export default function PropertyPanel({
                     onChange={(e: any) => {
                       const shape = e.target.value as SectionShape;
                       setNewSectShape(shape);
+                      const concreteMat = materials.find((m) => m.type === 'Concrete');
+                      const steelMat = materials.find((m) => m.type === 'Steel');
+                      if (shape === 'Circular' || shape === 'Rectangular') {
+                        if (concreteMat) setNewSectMatId(concreteMat.id);
+                      } else if (steelMat) {
+                        setNewSectMatId(steelMat.id);
+                      }
                       if (shape === 'I-Shape') {
                         setNewSectName('ISMB 250 Steel');
                         setNewSectWidth('0.125');
@@ -2390,7 +2475,7 @@ export default function PropertyPanel({
                     {report.selectedType === 'Isolated' && (() => {
                       const cd = report.isolated.criticalDesign;
                       const allowablePunching = cd.punchingLimit;
-                      const sizeStatus = cd.sbcStatus === 'PASS' && cd.punchingStress <= allowablePunching;
+                      const sizeStatus = cd.overallStatus ? cd.overallStatus === 'PASS' : (cd.sbcStatus === 'PASS' && cd.punchingStress <= allowablePunching);
                       const dEffActual = Math.max(80, footingDepth - 50 - footingRebarDia / 2);
 
                       return (

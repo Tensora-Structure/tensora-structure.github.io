@@ -478,7 +478,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const shortS = Math.min(slabLx, slabLy);
     const longS = Math.max(slabLx, slabLy);
     drawSlabSection(shortS, 'SECTION ALONG SHORT SPAN (Lx) - MAIN BARS (STRAIGHT & CRANKED)');
-    drawSlabSection(longS, `SECTION ALONG LONG SPAN (Ly) - ${longS / Math.max(0.5, shortS) < 2 ? 'TWO-WAY (MAIN BARS)' : 'ONE-WAY (DISTRIBUTION BARS)'}`);
+    drawSlabSection(longS, `SECTION ALONG LONG SPAN (Ly) - ${longS / Math.max(0.5, shortS) <= 2 ? 'TWO-WAY (MAIN BARS)' : 'ONE-WAY (DISTRIBUTION BARS)'}`);
 
     // FOUNDATIONS (synchronized with fdnReport)
     drawLabel(0, yOffset, `TYPICAL ${fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (SP34)`, 0.3);
@@ -969,13 +969,13 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
               <div className="w-full flex flex-col items-center">
                 <h5 className="font-bold text-[10px] mb-2 text-slate-700">
-                  SECTION ALONG LONG SPAN (Ly = {Math.max(slabLx, slabLy)}m) {Math.max(slabLx, slabLy) / Math.max(0.5, Math.min(slabLx, slabLy)) < 2 ? '(Two-Way)' : '(One-Way)'}
+                  SECTION ALONG LONG SPAN (Ly = {Math.max(slabLx, slabLy)}m) {Math.max(slabLx, slabLy) / Math.max(0.5, Math.min(slabLx, slabLy)) <= 2 ? '(Two-Way)' : '(One-Way)'}
                 </h5>
                 <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
                   <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
                   <line x1="20" y1="50" x2="20" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
                   <line x1="580" y1="50" x2="580" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
-                  {Math.max(slabLx, slabLy) / Math.max(0.5, Math.min(slabLx, slabLy)) < 2 ? (
+                  {Math.max(slabLx, slabLy) / Math.max(0.5, Math.min(slabLx, slabLy)) <= 2 ? (
                     <>
                       <line x1="25" y1="76" x2="575" y2="76" stroke="#166534" strokeWidth="2" />
                       <path d="M 25 60 L 100 60 L 120 76 L 480 76 L 500 60 L 575 60" fill="none" stroke="#059669" strokeWidth="2" />

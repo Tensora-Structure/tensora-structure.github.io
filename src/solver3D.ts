@@ -465,11 +465,11 @@ function distributeSlabLoadsToFrames(
 
       if (isFourEdgeRect && shortLen > 1e-4) {
         const r = longLen / shortLen;
-        const isOneWay = r >= 2.0;
+        const isOneWay = r > 2.0;
 
         perimeterFrames.forEach((pf, idx) => {
           const len = frameLengths[idx];
-          const isShortEdge = Math.abs(len - shortLen) <= 0.05 * longLen && Math.abs(shortLen - longLen) > 1e-3;
+          const isShortEdge = Math.abs(len - shortLen) < Math.abs(len - longLen) && Math.abs(shortLen - longLen) > 1e-3;
           let wPerM = 0;
 
           if (Math.abs(shortLen - longLen) <= 1e-3) {
@@ -806,7 +806,10 @@ function projectSystemToReduced(
   diagMap: DiaphragmConstraintMap
 ): { K_red: number[][]; F_redList: number[][] } {
   if (!diagMap.active) {
-    return { K_red: K_full, F_redList: F_list };
+    return {
+      K_red: K_full.map((row) => [...row]),
+      F_redList: F_list.map((fv) => [...fv]),
+    };
   }
   const nFull = K_full.length;
   const nRed = diagMap.reducedDofCount;
@@ -1146,13 +1149,32 @@ function solveSwayK(GA: number, GB: number): number {
  */
 function computeFrameEffectiveLengths(
   joints: Joint[],
-  frames: Frame[],
+  _frames: Frame[],
   slabs: Slab[],
   memberList: MemberAssemblyData[],
   isPlanarXY: boolean,
-  isPlanarZY: boolean
-): Map<string, { computedKz: number; computedKy: number; computedIsSway: boolean }> {
-  const result = new Map<string, { computedKz: number; computedKy: number; computedIsSway: boolean }>();
+  isPlanarZY: boolean,
+  pDeltaEnabled: boolean = false
+): Map<string, {
+  computedKz: number;
+  computedKy: number;
+  computedIsSway: boolean;
+  clearLengthM: number;
+  clearLengthZ: number;
+  clearLengthY: number;
+  endSupportDepthI: number;
+  endSupportDepthJ: number;
+}> {
+  const result = new Map<string, {
+    computedKz: number;
+    computedKy: number;
+    computedIsSway: boolean;
+    clearLengthM: number;
+    clearLengthZ: number;
+    clearLengthY: number;
+    endSupportDepthI: number;
+    endSupportDepthJ: number;
+  }>();
   const jointsMap = new Map<string, Joint>();
   for (const j of joints) jointsMap.set(j.id, j);
 
@@ -1243,8 +1265,15 @@ function computeFrameEffectiveLengths(
     return false;
   };
 
-  const computeJointG = (joint: Joint, hx: number, hz: number, isBraced: boolean): number => {
-    if (joint.support === 'Fixed') return 1.0;
+  const computeJointG = (
+    joint: Joint,
+    hx: number,
+    hz: number,
+    isBraced: boolean,
+    isConcreteCol: boolean
+  ): number => {
+    // IS 456 Annex E Fig 26/27: monolithic concrete footing base G ≈ 0.25 vs steel baseplate G = 1.0
+    if (joint.support === 'Fixed') return isConcreteCol ? 0.25 : 1.0;
     if (joint.support === 'Pinned' || joint.support === 'RollerX' || joint.support === 'RollerY') return 10.0;
 
     // Moment rotation axis perpendicular to vertical buckling plane [hx, 0, hz] and global Y [0, 1, 0]
@@ -1293,7 +1322,7 @@ function computeFrameEffectiveLengths(
             kb = (E * mem.Iy * dotY * dotY) / L;
           }
         }
-        kbSum += kb * cosPlan;
+        kbSum += kb;
       }
     }
 
@@ -1302,17 +1331,56 @@ function computeFrameEffectiveLengths(
   };
 
   for (const mem of memberList) {
+    const L = mem.axes.L;
     if (mem.frame.type !== 'Column') {
-      result.set(mem.frame.id, { computedKz: 1.0, computedKy: 1.0, computedIsSway: false });
+      // Compute supporting column widths at beam end joints for face-of-support shear/moment cutoff (IS 456 Cl. 22.6)
+      const getSupportColDepthAtJoint = (jId: string, exBeam: number[]): number => {
+        const attached = nodeMembers.get(jId) || [];
+        let maxDim = 0;
+        for (const { mem: other } of attached) {
+          if (other.frame.type !== 'Column') continue;
+          const eyC = other.axes.R[1], ezC = other.axes.R[2];
+          const w = other.section.width || 0.23;
+          const d = other.section.depth || 0.30;
+          const projY = Math.abs(eyC[0] * exBeam[0] + eyC[2] * exBeam[2]);
+          const projZ = Math.abs(ezC[0] * exBeam[0] + ezC[2] * exBeam[2]);
+          const colAlongBeam = Math.max(projY * d + projZ * w, Math.min(w, d));
+          maxDim = Math.max(maxDim, colAlongBeam);
+        }
+        return Math.min(0.15 * L, maxDim);
+      };
+      const endI = getSupportColDepthAtJoint(mem.frame.nodeI, mem.axes.R[0]);
+      const endJ = getSupportColDepthAtJoint(mem.frame.nodeJ, mem.axes.R[0]);
+      const clearSpan = Math.max(0.70 * L, L - 0.5 * (endI + endJ));
+      result.set(mem.frame.id, {
+        computedKz: 1.0,
+        computedKy: 1.0,
+        computedIsSway: false,
+        clearLengthM: clearSpan,
+        clearLengthZ: clearSpan,
+        clearLengthY: clearSpan,
+        endSupportDepthI: endI,
+        endSupportDepthJ: endJ,
+      });
       continue;
     }
 
     const nI = jointsMap.get(mem.frame.nodeI);
     const nJ = jointsMap.get(mem.frame.nodeJ);
     if (!nI || !nJ) {
-      result.set(mem.frame.id, { computedKz: 1.0, computedKy: 1.0, computedIsSway: false });
+      result.set(mem.frame.id, {
+        computedKz: 1.0,
+        computedKy: 1.0,
+        computedIsSway: false,
+        clearLengthM: L,
+        clearLengthZ: L,
+        clearLengthY: L,
+        endSupportDepthI: 0,
+        endSupportDepthJ: 0,
+      });
       continue;
     }
+    const isConcreteCol = mem.material.type === 'Concrete';
     const topJoint = nI.y >= nJ.y ? nI : nJ;
     const botJoint = nI.y >= nJ.y ? nJ : nI;
 
@@ -1328,15 +1396,32 @@ function computeFrameEffectiveLengths(
     const hYx = hYLen > 1e-4 ? ez[0] / hYLen : 0;
     const hYz = hYLen > 1e-4 ? ez[2] / hYLen : 1;
 
+    // IS 456 Cl. 25.1.3 Clear unsupported column height in each plane (subtract deepest framing beam at top joint)
+    const getClearHeightInPlane = (hx: number, hz: number): number => {
+      let topBeamDepth = 0;
+      const topAttached = nodeMembers.get(topJoint.id) || [];
+      for (const { mem: bMem } of topAttached) {
+        if (bMem.frame.type !== 'Beam') continue;
+        const cosB = Math.abs(bMem.axes.R[0][0] * hx + bMem.axes.R[0][2] * hz);
+        if (cosB > 0.30) {
+          topBeamDepth = Math.max(topBeamDepth, bMem.section.depth || 0);
+        }
+      }
+      return Math.max(0.45 * L, L - topBeamDepth);
+    };
+    const clearLengthZ = getClearHeightInPlane(hZx, hZz);
+    const clearLengthY = getClearHeightInPlane(hYx, hYz);
+    const clearLengthM = Math.min(clearLengthZ, clearLengthY);
+
     const planeZActive = !(isPlanarXY && Math.abs(hZz) > 0.9) && !(isPlanarZY && Math.abs(hZx) > 0.9);
     const planeYActive = !(isPlanarXY && Math.abs(hYz) > 0.9) && !(isPlanarZY && Math.abs(hYx) > 0.9);
 
     let computedKz = 1.0;
     let isSwayZ = false;
     if (planeZActive) {
-      const bracedZ = isPlaneBracedForColumn(topJoint, botJoint, hZx, hZz);
-      const gaZ = computeJointG(nI, hZx, hZz, bracedZ);
-      const gbZ = computeJointG(nJ, hZx, hZz, bracedZ);
+      const bracedZ = (pDeltaEnabled && isConcreteCol) || isPlaneBracedForColumn(topJoint, botJoint, hZx, hZz);
+      const gaZ = computeJointG(nI, hZx, hZz, bracedZ, isConcreteCol);
+      const gbZ = computeJointG(nJ, hZx, hZz, bracedZ, isConcreteCol);
       computedKz = bracedZ ? solveNonSwayK(gaZ, gbZ) : solveSwayK(gaZ, gbZ);
       isSwayZ = !bracedZ;
     }
@@ -1344,9 +1429,9 @@ function computeFrameEffectiveLengths(
     let computedKy = 1.0;
     let isSwayY = false;
     if (planeYActive) {
-      const bracedY = isPlaneBracedForColumn(topJoint, botJoint, hYx, hYz);
-      const gaY = computeJointG(nI, hYx, hYz, bracedY);
-      const gbY = computeJointG(nJ, hYx, hYz, bracedY);
+      const bracedY = (pDeltaEnabled && isConcreteCol) || isPlaneBracedForColumn(topJoint, botJoint, hYx, hYz);
+      const gaY = computeJointG(nI, hYx, hYz, bracedY, isConcreteCol);
+      const gbY = computeJointG(nJ, hYx, hYz, bracedY, isConcreteCol);
       computedKy = bracedY ? solveNonSwayK(gaY, gbY) : solveSwayK(gaY, gbY);
       isSwayY = !bracedY;
     }
@@ -1355,6 +1440,11 @@ function computeFrameEffectiveLengths(
       computedKz: Number(computedKz.toFixed(3)),
       computedKy: Number(computedKy.toFixed(3)),
       computedIsSway: isSwayZ || isSwayY,
+      clearLengthM,
+      clearLengthZ,
+      clearLengthY,
+      endSupportDepthI: 0,
+      endSupportDepthJ: 0,
     });
   }
 
@@ -1605,13 +1695,31 @@ function runModalAnalysis(
 function computeStoryDrifts(
   joints: Joint[],
   caseResults: Record<string, SingleCaseResult>,
-  activeComboId: string
+  activeComboId: string,
+  loadCases: LoadCase[] = [],
+  combosSolved: { id: string; factors: Record<string, number>; isServiceability?: boolean; isRawCase?: boolean }[] = []
 ): StoryDriftRow[] {
   const levels = Array.from(new Set(joints.map((j) => Number((j.y).toFixed(2))))).sort((a, b) => a - b);
   if (levels.length < 2) return [];
 
-  const comboEntries = Object.values(caseResults).filter((cr) => cr.caseOrComboId !== 'ENVELOPE');
-  if (comboEntries.length === 0) return [];
+  const comboEntriesAll = Object.values(caseResults).filter((cr) => cr.caseOrComboId !== 'ENVELOPE');
+  if (comboEntriesAll.length === 0) return [];
+
+  // Per IS 1893:2016 Cl. 7.11.1, story drift (0.004h) uses unfactored (partial load factor 1.0) design lateral loads
+  const latIds = new Set(loadCases.filter((lc) => lc.type === 'Wind' || lc.type === 'Quake').map((lc) => lc.id));
+  const rawLatEntries = comboEntriesAll.filter((cr) => {
+    const cMeta = combosSolved.find((c) => c.id === cr.caseOrComboId);
+    if (!cMeta?.isRawCase) return false;
+    return Object.keys(cMeta.factors).some((id) => latIds.has(id) && Math.abs(cMeta.factors[id]) > 1e-4);
+  });
+  const serviceEntries = comboEntriesAll.filter((cr) => {
+    const cMeta = combosSolved.find((c) => c.id === cr.caseOrComboId);
+    return Boolean(cMeta?.isServiceability && !cMeta?.isRawCase);
+  });
+  const driftEntries =
+    rawLatEntries.length > 0
+      ? [...rawLatEntries, ...serviceEntries]
+      : comboEntriesAll;
 
   const rows: StoryDriftRow[] = [];
   for (let i = 1; i < levels.length; i++) {
@@ -1627,14 +1735,22 @@ function computeStoryDrifts(
     let maxDriftZMm = 0;
     let govComboName = caseResults[activeComboId]?.label || activeComboId;
 
-    for (const cr of comboEntries) {
+    for (const cr of driftEntries) {
+      const cMeta = combosSolved.find((c) => c.id === cr.caseOrComboId);
+      // Scale back factored ULS lateral factor if falling back to ULS combinations
+      let latScale = 1.0;
+      if (rawLatEntries.length === 0 && cMeta && !cMeta.isServiceability) {
+        const maxLatF = Math.max(1.0, ...Array.from(latIds).map((id) => Math.abs(cMeta.factors[id] || 0)));
+        latScale = maxLatF;
+      }
+
       const avgTopDx = topJoints.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / topJoints.length;
       const avgTopDz = topJoints.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / topJoints.length;
       const avgBotDx = botJoints.length > 0 ? botJoints.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / botJoints.length : 0;
       const avgBotDz = botJoints.length > 0 ? botJoints.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / botJoints.length : 0;
 
-      const dX = Math.abs(avgTopDx - avgBotDx);
-      const dZ = Math.abs(avgTopDz - avgBotDz);
+      const dX = Math.abs(avgTopDx - avgBotDx) / latScale;
+      const dZ = Math.abs(avgTopDz - avgBotDz) / latScale;
       if (Math.max(dX, dZ) > Math.max(maxDriftXMm, maxDriftZMm)) {
         maxDriftXMm = dX;
         maxDriftZMm = dZ;
@@ -1770,7 +1886,9 @@ export function solveStructure3D(
     const G = E / (2 * (1 + nu));
     const L = axes.L;
 
-    const kLocalRaw = buildLocalStiffness12(props.A, props.Iz, props.Iy, props.J, E, G, L);
+    // Cracked torsional stiffness (0.10 J) for concrete beams prevents artificial 3D compatibility torsion traps
+    const effJ = material.type === 'Concrete' && frame.type === 'Beam' ? 0.10 * props.J : props.J;
+    const kLocalRaw = buildLocalStiffness12(props.A, props.Iz, props.Iy, effJ, E, G, L);
     const relIndices = getReleasedDofIndices(frame);
     const { kEff: kLocalEff, recoverDisplacements, condenseForceVector } = condenseLocalReleases(kLocalRaw, relIndices);
     const kGlobal = transformMatrix12ToGlobal(kLocalEff, axes.R);
@@ -1811,7 +1929,8 @@ export function solveStructure3D(
     jointDegrees.set(f.nodeI, (jointDegrees.get(f.nodeI) || 0) + 1);
     jointDegrees.set(f.nodeJ, (jointDegrees.get(f.nodeJ) || 0) + 1);
   }
-  const effLengthMap = computeFrameEffectiveLengths(joints, frames, slabs, memberList, isPlanarXY, isPlanarZY);
+  const pDeltaEnabled = Boolean(solverOptions?.pDelta);
+  const effLengthMap = computeFrameEffectiveLengths(joints, frames, slabs, memberList, isPlanarXY, isPlanarZY, pDeltaEnabled);
 
   // Check unloaded orphan joint loads once
   for (const j of joints) {
@@ -2023,7 +2142,6 @@ export function solveStructure3D(
   }
 
   // P-Delta refinement
-  const pDeltaEnabled = Boolean(solverOptions?.pDelta);
   const tol = Math.max(1e-8, solverOptions?.tolerance || 1e-5);
   const maxIter = solverOptions?.maxIterations || 15;
 
@@ -2033,6 +2151,7 @@ export function solveStructure3D(
     const combo = combosToSolve[cIdx];
     const { F_uncon, memberFefs } = builtForces[cIdx];
     let U = U_linearList[cIdx];
+    let K_react = K_elastic;
     let pDeltaIterations = 0;
 
     if (pDeltaEnabled && !combo.isRawCase) {
@@ -2080,6 +2199,7 @@ export function solveStructure3D(
             error: `Structure buckled or became unstable under P-Delta effects (${combo.label}).`,
           };
         }
+        K_react = K_total;
         const U_next = nextList[0];
         let maxDiff = 0;
         let maxNorm = 0;
@@ -2092,12 +2212,12 @@ export function solveStructure3D(
       }
     }
 
-    // Reactions: R = K_elastic * U - F_uncon
+    // Reactions: R = K_react * U - F_uncon (using pristine unmutated stiffness + force vectors)
     const R_vec = Array(numDof).fill(0);
     for (let r = 0; r < numDof; r++) {
       let sum = 0;
       for (let c = 0; c < numDof; c++) {
-        sum += K_elastic[r][c] * U[c];
+        sum += K_react[r][c] * U[c];
       }
       R_vec[r] = sum - F_uncon[r];
     }
@@ -2159,6 +2279,11 @@ export function solveStructure3D(
   const strengthCombos = ulsCombos.length > 0 ? ulsCombos : combosToSolve.filter((c) => !c.isRawCase);
   const slsCombos = combosToSolve.filter((c) => c.isServiceability && !c.isRawCase);
 
+  const isConcreteWSD = concreteCode === 'IS 456 (India) - Working Stress Design';
+  const isSteelWSD = steelCode === 'IS 800 (India) - Working Stress Design';
+  const nonRawCombos = combosToSolve.filter((c) => !c.isRawCase);
+  const wsdCombos = slsCombos.length > 0 ? slsCombos : nonRawCombos;
+
   const governingDesignByFrame: Record<string, FrameDesignResult> = {};
 
   for (const mem of memberList) {
@@ -2168,6 +2293,10 @@ export function solveStructure3D(
     const isCantilever =
       ((jointDegrees.get(mem.frame.nodeJ) || 0) <= 1 && jointsMap.get(mem.frame.nodeJ)?.support === 'Free') ||
       ((jointDegrees.get(mem.frame.nodeI) || 0) <= 1 && jointsMap.get(mem.frame.nodeI)?.support === 'Free');
+    const useWsdCombos =
+      (mem.material.type === 'Concrete' && isConcreteWSD) ||
+      (mem.material.type === 'Steel' && isSteelWSD);
+    const evalCombos = useWsdCombos ? wsdCombos : strengthCombos;
 
     // Find worst chord-relative SLS deflection across serviceability combinations
     let slsMaxDeflMm: number | undefined = undefined;
@@ -2180,7 +2309,7 @@ export function solveStructure3D(
     }
 
     let worstDesign: FrameDesignResult | null = null;
-    for (const uc of strengthCombos) {
+    for (const uc of evalCombos) {
       const ff = caseResults[uc.id]?.frameForces[fId];
       if (!ff) continue;
       const dRes = checkFrameCapacity(
@@ -2203,6 +2332,12 @@ export function solveStructure3D(
           computedKy: kInfo?.computedKy,
           computedIsSway: kInfo?.computedIsSway,
           isCantilever,
+          clearLengthM: kInfo?.clearLengthM,
+          clearLengthZ: kInfo?.clearLengthZ,
+          clearLengthY: kInfo?.clearLengthY,
+          endSupportDepthI: kInfo?.endSupportDepthI,
+          endSupportDepthJ: kInfo?.endSupportDepthJ,
+          pDeltaActive: pDeltaEnabled,
         }
       );
       ff.design = dRes;
@@ -2302,7 +2437,7 @@ export function solveStructure3D(
     ? runModalAnalysis(joints, frames, slabs, materials, sections, K_elastic, solverLockedDofs, isPlanarXY, isPlanarZY, solveReducedMulti)
     : { modalResults: [], massSummary: { totalDeadWeightKN: 0, totalSeismicWeightKN: 0, centerOfMass: { x: 0, z: 0 } } };
 
-  const storyDrifts = computeStoryDrifts(joints, caseResults, selectedCombo.id);
+  const storyDrifts = computeStoryDrifts(joints, caseResults, selectedCombo.id, loadCases, combosToSolve);
   const activeRes = caseResults[selectedCombo.id];
 
   return {

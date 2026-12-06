@@ -301,7 +301,7 @@ export default function ResultsPanel({
                             ></div>
                           </div>
                           <span className={`font-bold ${isFail ? 'text-rose-700' : 'text-slate-800'}`}>
-                            {d.ratio.toFixed(2)}
+                            {d.ratio > 0.99 && d.ratio < 1.05 ? d.ratio.toFixed(3) : d.ratio.toFixed(2)}
                           </span>
                         </div>
                       </td>
@@ -429,11 +429,38 @@ export default function ResultsPanel({
                                 </span>
                               </div>
                             )}
+                            {(d.effectiveLengthFactorZ !== undefined || d.ldActual !== undefined) && (
+                              <div className="col-span-2 flex flex-wrap gap-1.5 text-[9px]">
+                                {d.effectiveLengthFactorZ !== undefined && (
+                                  <span className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-indigo-800">
+                                    Kz={d.effectiveLengthFactorZ.toFixed(2)}, Ky={(d.effectiveLengthFactorY ?? 1).toFixed(2)}
+                                  </span>
+                                )}
+                                {d.clearLengthM !== undefined && (
+                                  <span className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-slate-700">
+                                    lu={d.clearLengthM.toFixed(2)}m
+                                  </span>
+                                )}
+                                {d.ldActual !== undefined && d.ldLimit !== undefined && (
+                                  <span className={`px-1.5 py-0.5 rounded border font-mono ${d.deflectionPass === false ? 'bg-amber-50 border-amber-300 text-amber-800 font-bold' : 'bg-white border-emerald-200 text-emerald-700'}`}>
+                                    L/d={d.ldActual.toFixed(1)}/{d.ldLimit.toFixed(1)} ({d.deflectionPass === false ? 'Note' : 'OK'})
+                                  </span>
+                                )}
+                                {d.steelRatioNote && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800">
+                                    {d.steelRatioNote}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {(d.astTopLeft !== undefined || d.astTotal !== undefined) && (
                               <div className="col-span-2 mt-1 pt-1 border-t border-indigo-200">
                                 <div className="font-bold text-indigo-900 mb-1">Detailed Ast (mm²):</div>
                                 {d.astTotal !== undefined ? (
-                                  <div className="text-slate-600">Column Total Ast: <span className="font-mono font-semibold text-indigo-700">{d.astTotal.toFixed(0)}</span></div>
+                                  <div className="text-slate-600">
+                                    Column Total Ast: <span className="font-mono font-semibold text-indigo-700">{(d.astProvided ?? d.astTotal).toFixed(0)}</span>{' '}
+                                    <span className="text-[9px] text-slate-400">(Req: {d.astTotal.toFixed(0)})</span>
+                                  </div>
                                 ) : (
                                   <div className="grid grid-cols-3 gap-2 text-[9px] text-center">
                                     <div className="bg-white p-1 rounded border border-indigo-50">

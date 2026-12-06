@@ -17,6 +17,10 @@ export interface FootingDesign {
   punchingStress: number; // MPa
   punchingLimit: number; // MPa
   oneWayShearStress: number; // MPa
+  oneWayShearLimit?: number; // MPa
+  oneWayShearFail?: boolean;
+  momentFail?: boolean;
+  overallStatus?: 'PASS' | 'FAIL';
   concreteVol: number; // m³
   steelWeight: number; // kg
   colSizeM: number; // m
@@ -120,12 +124,41 @@ export function calculateFoundationDesign(
   const depthMm = Math.max(150, footingDepth || 350);
   const rebarDia = Math.max(8, footingRebarDia || 12);
 
-  // 1. Determine vertical load at each support
+  // 1. Determine unfactored SERVICE vertical load & base moments at each support
+  const serviceCaseEntries = results.caseResults
+    ? Object.values(results.caseResults).filter(
+        (cr) => cr.isServiceability && !cr.caseOrComboId.startsWith('CASE_') && cr.caseOrComboId !== 'ENVELOPE'
+      )
+    : [];
+  const activeIsService = Boolean(
+    results.caseResults?.[results.selectedCombinationId]?.isServiceability ||
+    results.selectedCombinationId.toLowerCase().includes('service')
+  );
+  const reactionServiceScale = activeIsService ? 1.0 : 1.0 / 1.5;
+
   const individualLoads: Record<string, number> = {};
+  const individualMoments: Record<string, number> = {};
   supportJoints.forEach((j) => {
     let P = footingP;
-    if (results.isAnalyzed && results.reactions[j.id]) {
-      P = Math.max(25.0, Math.abs(results.reactions[j.id].fy));
+    let mBase = 0;
+    if (results.isAnalyzed) {
+      if (serviceCaseEntries.length > 0) {
+        let maxServiceP = 0;
+        let maxServiceM = 0;
+        for (const sc of serviceCaseEntries) {
+          const r = sc.reactions[j.id];
+          if (r && Math.abs(r.fy) >= maxServiceP) {
+            maxServiceP = Math.abs(r.fy);
+            maxServiceM = Math.abs(r.mx || 0) + Math.abs(r.mz || 0);
+          }
+        }
+        P = Math.max(25.0, maxServiceP);
+        mBase = maxServiceM;
+      } else if (results.reactions[j.id]) {
+        const r = results.reactions[j.id];
+        P = Math.max(25.0, Math.abs(r.fy) * reactionServiceScale);
+        mBase = (Math.abs(r.mx || 0) + Math.abs(r.mz || 0)) * reactionServiceScale;
+      }
     } else {
       const xs = supportJoints.map((s) => s.x);
       const zs = supportJoints.map((s) => s.z || 0);
@@ -151,6 +184,7 @@ export function calculateFoundationDesign(
       }
     }
     individualLoads[j.id] = P;
+    individualMoments[j.id] = mBase;
   });
 
   // 2. Isolated Footing Design (IS 456 Cl. 34)
@@ -161,16 +195,25 @@ export function calculateFoundationDesign(
 
   const isolatedDesigns: FootingDesign[] = supportJoints.map((j) => {
     const P = individualLoads[j.id] || footingP;
+    const mServiceBase = individualMoments[j.id] || 0;
     const Pu = 1.5 * P;
     const A_req = (1.10 * P) / sbc; // including 10% self-weight surcharge
     const side = Math.sqrt(A_req);
-    const sideRounded = (isolatedWidthManual && isolatedWidthManual > 0)
+    let sideRounded = (isolatedWidthManual && isolatedWidthManual > 0)
       ? isolatedWidthManual
       : Math.max(1.0, Math.ceil(side * 10) / 10);
+
+    const calcMaxPressure = (w: number) =>
+      (1.10 * P) / (w * w) + (6 * mServiceBase) / Math.pow(w, 3);
+    if (!isolatedWidthManual || isolatedWidthManual <= 0) {
+      while (calcMaxPressure(sideRounded) > sbc && sideRounded < 6.0) {
+        sideRounded = Number((sideRounded + 0.1).toFixed(1));
+      }
+    }
     const area = sideRounded * sideRounded;
 
-    // Gross soil pressure including 10% self-weight surcharge, consistent with A_req
-    const actualPressure = (1.10 * P) / area;
+    // Gross soil pressure including 10% self-weight surcharge + uniaxial base moments
+    const actualPressure = calcMaxPressure(sideRounded);
     const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
 
     const colDims = getSupportColumnDims(j.id, frames, sections);
@@ -179,18 +222,19 @@ export function calculateFoundationDesign(
     const ks = Math.min(1.0, 0.5 + betaC);
     const punchingLimit = ks * 0.25 * Math.sqrt(fck);
 
-    const qu = Pu / area; // Net upward factored pressure from column load
+    const qu = Pu / area + (6 * 1.5 * mServiceBase) / Math.pow(sideRounded, 3); // Net peak factored upward pressure
     const projection = Math.max(0, (sideRounded - Math.min(colDims.b, colDims.h)) / 2);
     const Mu = (qu * projection * projection) / 2; // kNm/m
 
     const b = 1000;
     const d_eff = Math.max(80, depthMm - 50 - rebarDia / 2);
     let astRequired = minAst;
+    let momentFail = false;
     const term = 1 - (4.6 * Mu * 1e6) / (fck * b * d_eff * d_eff);
     if (term > 0) {
       astRequired = Math.max(minAst, ((0.5 * fck * b * d_eff) / fy) * (1 - Math.sqrt(term)));
     } else {
-      // Depth insufficient for flexure alone — flag via high required steel
+      momentFail = true;
       astRequired = Math.max(minAst, (Mu * 1e6) / (0.87 * fy * 0.8 * d_eff));
     }
 
@@ -211,6 +255,11 @@ export function calculateFoundationDesign(
       300,
       Math.max(75, Math.floor(((barArea * 1000) / astRequired) / 25) * 25)
     );
+    const astProvided = (1000 / spacingRounded) * barArea;
+    const oneWayShearLimit = getIS456TauC(fck, (astProvided / (b * d_eff)) * 100);
+    const oneWayShearFail = oneWayShearStress > oneWayShearLimit;
+    const overallStatus: 'PASS' | 'FAIL' =
+      sbcStatus === 'PASS' && punchingStress <= punchingLimit && !oneWayShearFail && !momentFail ? 'PASS' : 'FAIL';
 
     const numBars = Math.ceil((sideRounded * 1000) / spacingRounded) + 1;
     const lenBar = Math.max(0.5, sideRounded - 0.1 + 0.3); // width - 2*50mm cover + end hooks
@@ -232,6 +281,10 @@ export function calculateFoundationDesign(
       punchingStress,
       punchingLimit,
       oneWayShearStress,
+      oneWayShearLimit,
+      oneWayShearFail,
+      momentFail,
+      overallStatus,
       concreteVol: area * (depthMm / 1000),
       steelWeight,
       colSizeM: colSize,
@@ -450,9 +503,7 @@ export function calculateFoundationDesign(
   }
 
   const anyPunchingFail = isolatedDesigns.some((d) => d.punchingStress > d.punchingLimit);
-  const anyOneWayShearFail = isolatedDesigns.some(
-    (d) => d.oneWayShearStress > getIS456TauC(fck, (d.astRequired / (1000 * Math.max(80, depthMm - 50 - rebarDia / 2))) * 100)
-  );
+  const anyOneWayShearFail = isolatedDesigns.some((d) => Boolean(d.oneWayShearFail));
 
   if (sbc < 75) {
     autoSelectedType = 'Pile';

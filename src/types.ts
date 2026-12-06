@@ -260,6 +260,20 @@ export interface FrameDesignResult {
   columnShearRatio?: number; // Column shear D/C ratio (IS 456 Cl. 40.2.2)
   effectiveLengthFactorZ?: number; // Computed or overridden Kz
   effectiveLengthFactorY?: number; // Computed or overridden Ky
+  bendingRatio?: number; // Flexure D/C ratio
+  shearRatio?: number; // Beam shear / torsion D/C ratio
+  ldRatio?: number; // Span / effective depth ratio check (serviceability indicator)
+  deflectionPass?: boolean; // Whether beam passed L/d serviceability check
+  clearLengthM?: number; // Clear unsupported span / column height (IS 456 Cl. 25.1.3)
+  muxEffKNm?: number; // Effective design moment Mux including e_min & e_add
+  muyEffKNm?: number; // Effective design moment Muy including e_min & e_add
+  pu0KN?: number; // Pure axial column capacity (kN)
+  puzKN?: number; // Squash load (kN)
+  eMinZMm?: number; // Minimum eccentricity Z (mm)
+  eMinYMm?: number; // Minimum eccentricity Y (mm)
+  eAddZMm?: number; // Slender additional eccentricity Z (mm)
+  eAddYMm?: number; // Slender additional eccentricity Y (mm)
+  steelRatioNote?: string; // Detailing advisory note (e.g. >4% couplers, L/d)
 }
 
 export interface FrameForcesResult {
@@ -426,4 +440,7 @@ export interface RCDesignSpecs {
   mainBarDiaColumn: number; // mm
   stirrupDia: number; // mm
   stirrupLegs: number; // 2 or 4
+  maxColumnSteelPct?: number; // IS 456 Cl. 26.5.3.1 default 6.0% (4.0% if IS 13920)
+  oneAxisMinEccentricity?: boolean; // IS 456 Cl. 25.4 & ETABS default true
+  ductileIS13920?: boolean; // Optional ductile cap (4.0% max col steel)
 }
