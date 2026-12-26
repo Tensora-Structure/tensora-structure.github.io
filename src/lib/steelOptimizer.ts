@@ -246,7 +246,7 @@ export function optimizeSteelStructure(params: {
 
       // Stage 1: Preferred brand pool on current grade
       // Stage 2: Full catalog (including wide-flange WPB / SHS / CHS / Built-Up Plate Girders) on current grade
-      // Stage 3: Step steel grade up (E250 -> E300 -> E350 -> E410) if still failing
+      // Stage 3: Step steel grade up (E250 -> E300 -> E350 -> E410 -> E450) if still failing
       if (!testPool(primaryCandidates, mat) && !testPool(fallbackPool, mat)) {
         const higherGrades = INDIAN_STEEL_GRADES.filter((g) => g.fy > mat.f_yield_or_c + 5);
         for (const g of higherGrades) {

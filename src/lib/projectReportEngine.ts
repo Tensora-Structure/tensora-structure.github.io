@@ -414,7 +414,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         const stCount = Math.ceil((L * 1000) / Math.max(50, stSpacing)) + 1;
         const aBeam = Math.max(0.05, props.b - 2 * covM);
         const bBeam = Math.max(0.05, props.h - 2 * covM);
-        const legMultiplier = stLegs >= 4 ? 1.7 : 1.0;
+        const legMultiplier = stLegs >= 8 ? 3.1 : stLegs >= 6 ? 2.4 : stLegs >= 4 ? 1.7 : 1.0;
         const stCutLen = (2 * (aBeam + bBeam) + 24 * (stDia / 1000)) * legMultiplier;
         const stUnitWt = (stDia * stDia) / 162.2;
         const totalStLen = stCount * stCutLen;

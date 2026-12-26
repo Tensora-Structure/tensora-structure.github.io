@@ -65,6 +65,8 @@ export interface RaftFootingDesign {
   spacingDir2: number; // mm
   concreteVol: number; // m³
   steelWeight: number; // kg
+  momentFail?: boolean;
+  overallStatus?: 'PASS' | 'FAIL';
 }
 
 export interface FoundationReport {
@@ -216,8 +218,19 @@ export function calculateFoundationDesign(
       ? isolatedWidthManual
       : Math.max(1.0, Math.ceil(side * 10) / 10);
 
-    const calcMaxPressure = (w: number) =>
-      (1.10 * P) / (w * w) + (6 * mServiceBase) / Math.pow(w, 3);
+    // Exact zero-tension bearing pressure: linear trapezoidal for e <= w/6, triangular for w/6 < e < w/2 (IS 1904 / IS 456)
+    const calcBearingMax = (pVert: number, momentAbs: number, w: number) => {
+      if (pVert <= 1e-6) return momentAbs > 1e-6 ? Number.POSITIVE_INFINITY : 0;
+      const e = momentAbs / pVert;
+      if (e <= w / 6) {
+        return pVert / (w * w) + (6 * momentAbs) / Math.pow(w, 3);
+      }
+      if (e < w / 2) {
+        return (2 * pVert) / (3 * w * (w / 2 - e));
+      }
+      return Number.POSITIVE_INFINITY; // Eccentricity >= B/2 (overturning / uplift failure)
+    };
+    const calcMaxPressure = (w: number) => calcBearingMax(1.10 * P, mServiceBase, w);
     if (!isolatedWidthManual || isolatedWidthManual <= 0) {
       while (calcMaxPressure(sideRounded) > sbc && sideRounded < 6.0) {
         sideRounded = Number((sideRounded + 0.1).toFixed(1));
@@ -225,7 +238,7 @@ export function calculateFoundationDesign(
     }
     const area = sideRounded * sideRounded;
 
-    // Gross soil pressure including 10% self-weight surcharge + uniaxial base moments
+    // Gross soil pressure including 10% self-weight surcharge + uniaxial base moments (zero-tension checked)
     const actualPressure = calcMaxPressure(sideRounded);
     const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
 
@@ -235,7 +248,9 @@ export function calculateFoundationDesign(
     const ks = Math.min(1.0, 0.5 + betaC);
     const punchingLimit = ks * 0.25 * Math.sqrt(fck);
 
-    const qu = Pu / area + (6 * 1.5 * mServiceBase) / Math.pow(sideRounded, 3); // Net peak factored upward pressure
+    const qu = Number.isFinite(calcBearingMax(Pu, 1.5 * mServiceBase, sideRounded))
+      ? calcBearingMax(Pu, 1.5 * mServiceBase, sideRounded)
+      : Pu / area + (6 * 1.5 * mServiceBase) / Math.pow(sideRounded, 3); // Net peak factored upward pressure
     const projection = Math.max(0, (sideRounded - Math.min(colDims.b, colDims.h)) / 2);
     const Mu = (qu * projection * projection) / 2; // kNm/m
 
@@ -486,10 +501,12 @@ export function calculateFoundationDesign(
   const minAstRaft = minRatio * b_raft * raftD_mm;
   const muLimRaft = ruLim * fck * b_raft * raft_d_eff * raft_d_eff * 1e-6;
   let astRequiredRaft = minAstRaft;
+  let raftMomentFail = false;
   const raftTerm = 1 - (4.6 * Mu_raft * 1e6) / (fck * b_raft * raft_d_eff * raft_d_eff);
   if (Mu_raft <= muLimRaft && raftTerm > 0) {
     astRequiredRaft = Math.max(minAstRaft, ((0.5 * fck * b_raft * raft_d_eff) / fy) * (1 - Math.sqrt(raftTerm)));
   } else {
+    raftMomentFail = true;
     astRequiredRaft = Math.max(minAstRaft, (Mu_raft * 1e6) / (0.87 * fy * 0.8 * raft_d_eff));
   }
 
@@ -524,6 +541,8 @@ export function calculateFoundationDesign(
     spacingDir2: spacingRaft,
     concreteVol: raftConcreteVol,
     steelWeight: raftSteelWeight,
+    momentFail: raftMomentFail,
+    overallStatus: raftSbcStatus === 'PASS' && !raftMomentFail ? 'PASS' : 'FAIL',
   };
 
   // 5. Auto-Selection Decision Algorithm

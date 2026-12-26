@@ -615,6 +615,8 @@ function designSteelMember(
   const klrZ = Leff_z / Math.max(1e-5, rzBuckle);
   const klrY = Leff_y / Math.max(1e-5, ryBuckle);
 
+  let klrCompZ = klrZ;
+  let klrCompY = klrY;
   let klrGov = Math.max(klrZ, klrY);
   // IS 800 Cl. 7.5.1.2 Single Angle Strut equivalent slenderness when compression governs
   // Note: eps * sqrt(pi^2 * E / 250) = pi * sqrt(E / Fy)
@@ -625,7 +627,10 @@ function designSteelMember(
     const lambda_phi = b1_b2 / eulerSlend;
     const k1 = 0.20, k2 = 0.35, k3 = 20.0;
     const lambda_e = Math.sqrt(k1 + k2 * lambda_vv * lambda_vv + k3 * lambda_phi * lambda_phi);
-    klrGov = Math.max(klrGov, lambda_e * eulerSlend);
+    const klrEqAngle = lambda_e * eulerSlend;
+    klrCompZ = Math.max(klrCompZ, klrEqAngle);
+    klrCompY = Math.max(klrCompY, klrEqAngle);
+    klrGov = Math.max(klrGov, klrEqAngle);
   }
 
   // IS 800 Table 3 Slenderness Limits
@@ -660,9 +665,9 @@ function designSteelMember(
     const netFactor = Math.min(1.0, Math.max(0.5, ov.netAreaFactor ?? 0.90));
     const A_eff = props.A * cls.slenderEffFactor;
 
-    // Compression: Merchant-Rankine formula IS 800:1984 Cl. 5.1.2.1
-    const fccZ = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrZ * klrZ);
-    const fccY = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrY * klrY);
+    // Compression: Merchant-Rankine formula IS 800:1984 Cl. 5.1.2.1 (uses Cl. 7.5.1.2 eq. slenderness for angle struts)
+    const fccZ = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrCompZ * klrCompZ);
+    const fccY = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrCompY * klrCompY);
     const nMR = 1.4;
     const sigmaAcZ = (0.6 * fccZ * Fy_kNm2) / Math.pow(Math.pow(fccZ, nMR) + Math.pow(Fy_kNm2, nMR), 1 / nMR);
     const sigmaAcY = (0.6 * fccY * Fy_kNm2) / Math.pow(Math.pow(fccY, nMR) + Math.pow(Fy_kNm2, nMR), 1 / nMR);
@@ -809,6 +814,19 @@ function designSteelMember(
       governingForce === 'Slenderness' ? klrGov :
       (bendZGovern ? maxMomentZ : maxMomentY);
 
+    let wsdRemedy: string | undefined;
+    if (ratio > 1.0) {
+      if (governingForce === 'Slenderness') {
+        wsdRemedy = `IS 800 Table 3 (KL/r=${klrGov.toFixed(0)} > ${slendernessLimit}): increase section radius of gyration (SHS/CHS/BOX), add intermediate bracing/restraint, or shorten unbraced length.`;
+      } else if (governingForce === 'LTB') {
+        wsdRemedy = `IS 800:1984 Cl. 6.2 LTB: add lateral purlin/decking restraint, select wider-flange WPB/PG/BOX section, or upgrade to IS 2062 E350–E450.`;
+      } else if (governingForce === 'Shear') {
+        wsdRemedy = `IS 800:1984 Cl. 6.4 Shear: thicken web/add intermediate stiffeners, step to heavier welded PG/BOX girder, or upgrade steel grade (IS 2062 E350–E450).`;
+      } else {
+        wsdRemedy = `IS 800:1984 / IS 2062 E450 limit reached: step to heavier WPB/PG/BOX section, add bracing/outrigger core (IS 1893:2016), or switch to composite CFST/encased column (IS 11384:1985).`;
+      }
+    }
+
     return {
       ratio,
       status: ratio <= 1.0 ? 'Pass' : 'Fail',
@@ -829,6 +847,8 @@ function designSteelMember(
       endSupportDepthJ: options?.endSupportDepthJ,
       isCantilever: options?.isCantilever,
       detail: `${codeName} | ${cls.overallLabel} | Interaction=${combRatio.toFixed(2)}, P/Pa=${axialRatio.toFixed(2)}, M/Ma=${bendZRatio.toFixed(2)}, V/Va=${shearRatio.toFixed(2)}, KL/r=${klrGov.toFixed(0)}. (Steel Code: ${steelCode}, Fy=${Fy} MPa)`,
+      remedyNote: wsdRemedy,
+      codeReferences: 'IS 800:1984 (WSD), IS 808:1989, IS 2062:2011, IS 4923' + (ratio > 1.0 ? ', IS 11384:1985, IS 1893:2016' : ''),
     };
   }
 
@@ -837,9 +857,9 @@ function designSteelMember(
   // -------------------------------------------------------------------------
   const A_eff = props.A * cls.slenderEffFactor;
 
-  // 1. Axial Compression Resistance (IS 800:2007 Cl. 7.1.2, Table 7/9/10)
-  const fccZ = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrZ * klrZ);
-  const fccY = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrY * klrY);
+  // 1. Axial Compression Resistance (IS 800:2007 Cl. 7.1.2, Cl. 7.5.1.2, Table 7/9/10)
+  const fccZ = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrCompZ * klrCompZ);
+  const fccY = (Math.PI * Math.PI * E_kNm2) / Math.max(1, klrCompY * klrCompY);
   const lambdaZ = Math.sqrt(Fy_kNm2 / Math.max(1e-3, fccZ));
   const lambdaY = Math.sqrt(Fy_kNm2 / Math.max(1e-3, fccY));
 
@@ -2060,7 +2080,7 @@ export function checkFrameCapacity(
     if (!braced) return mMaxAbs;
     const m1 = Math.min(Math.abs(mS), Math.abs(mE));
     const m2 = Math.max(Math.abs(mS), Math.abs(mE));
-    const sameSign = mS * mE >= 0; // double curvature -> opposite end signs in DSM stations
+    const sameSign = mS * mE >= 0; // single curvature -> same end signs; double curvature -> opposite end signs in DSM stations
     const mInit = Math.max(0.4 * m2, 0.6 * m2 + 0.4 * m1 * (sameSign ? 1 : -1));
     return mInit;
   };
@@ -2116,7 +2136,6 @@ export function checkFrameCapacity(
         : fck <= 40 ? 10.0
         : fck <= 45 ? 11.0
         : fck <= 50 ? 12.0
-        : fck <= 55 ? 13.0
         : fck <= 55 ? 13.0
         : fck <= 60 ? 14.0
         : 14.0 + (fck - 60) * 0.2;

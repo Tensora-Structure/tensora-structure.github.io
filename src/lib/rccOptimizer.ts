@@ -381,6 +381,13 @@ export function optimizeRccStructure(params: {
         continue;
       }
 
+      // Never resize auto-generated equivalent shear-wall panel diagonals (SW_*),
+      // as their cross-section area and eq. unitWeight encode exact Smith & Coull wall stiffness & self-weight.
+      if (f.id.startsWith('SW_')) {
+        updatedFrames.push(f);
+        continue;
+      }
+
       const currentDesign = latestResults.frameForces[f.id]?.design;
       if (!currentDesign) {
         updatedFrames.push(f);
@@ -516,10 +523,11 @@ export function optimizeRccStructure(params: {
             });
           }
         } else {
-          // Stage 1a: normal lapped zone (<= 4.0%), Stage 1b: IS 16172 couplers (<= 6.0% per IS 456 Amd. 5)
-          const couplerSteps: Array<{ pct: number; couplers: boolean }> = isDuctile
-            ? [{ pct: 4.0, couplers: false }, { pct: 6.0, couplers: true }]
-            : [{ pct: 4.0, couplers: false }, { pct: 6.0, couplers: true }];
+          // Stage 1a: normal lapped zone (<= 4.0%), Stage 1b: IS 16172 couplers (<= 6.0% per IS 456 Amd. 5 / IS 13920 Cl. 7.1)
+          const couplerSteps: Array<{ pct: number; couplers: boolean }> = [
+            { pct: 4.0, couplers: false },
+            { pct: 6.0, couplers: true },
+          ];
           const bestTieDia = minDimMm >= 900 ? 16 : minDimMm >= 600 ? 12 : minDimMm >= 400 ? 12 : 10;
           const bestTieLegs = minDimMm >= 900 ? 8 : minDimMm >= 400 ? 6 : 4;
           const practicalBar = pickPracticalBarDia(minDimMm, 'Column', baseBarDia);
@@ -809,9 +817,10 @@ export function optimizeRccStructure(params: {
         sectionName: newName,
         ratio: newRatio,
         governingForce: des?.governingForce || 'Combined',
-        remedyNote:
-          des?.remedyNote ||
-          'Add RCC shear walls/outriggers (IS 16700:2017) or switch to composite steel-concrete section (IS 11384:1985).',
+        remedyNote: f.id.startsWith('SW_')
+          ? 'Equivalent shear-wall panel strut overloaded: regenerate lateral core with thicker RCC shear wall via "+ Core" (IS 13920 Cl. 10 / IS 16700:2017).'
+          : des?.remedyNote ||
+            'Add RCC shear walls/outriggers (IS 16700:2017) or switch to composite steel-concrete section (IS 11384:1985).',
       });
     }
     const init = initialInfoByFrame[f.id];
