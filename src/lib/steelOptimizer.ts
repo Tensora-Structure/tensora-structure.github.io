@@ -14,7 +14,7 @@ import {
   SteelCode,
 } from '../types';
 import { checkFrameCapacity } from './designEngine';
-import { catalogEntryToSection, getOrderedCandidateCatalog } from './steelSections';
+import { catalogEntryToSection, getOrderedCandidateCatalog, STEEL_CATALOG } from './steelSections';
 import { solveStructure3D } from '../solver3D';
 
 export interface SteelOptimizationResult {
@@ -104,7 +104,7 @@ export function optimizeSteelStructure(params: {
   }
 
   let iterations = 0;
-  for (let iter = 1; iter <= 4; iter++) {
+  for (let iter = 1; iter <= 8; iter++) {
     iterations = iter;
     let changedThisIter = 0;
     const caseResults = latestResults.caseResults || {};
@@ -142,10 +142,15 @@ export function optimizeSteelStructure(params: {
         }));
       }
 
-      const candidates = getOrderedCandidateCatalog(steelCode, curSect.shape, f.type);
+      const primaryCandidates = getOrderedCandidateCatalog(steelCode, curSect.shape, f.type);
+      const primarySet = new Set(primaryCandidates.map((c) => c.designation));
+      // Stage 2 fallback: widen to full catalog (e.g. wide-flange JSPL WPB / SHS / CHS) if preferred brand can't satisfy KL/r or strength
+      const fallbackPool = STEEL_CATALOG.filter((c) => !primarySet.has(c.designation)).sort(
+        (a, b) => a.massKgPerM - b.massKgPerM
+      );
       let chosenEntry = null as ReturnType<typeof getOrderedCandidateCatalog>[number] | null;
-      let fallbackHeaviest = candidates[candidates.length - 1] || null;
-      let fallbackHeaviestRatio = Infinity;
+      let bestFallback = null as ReturnType<typeof getOrderedCandidateCatalog>[number] | null;
+      let bestFallbackRatio = Infinity;
 
       const evalOptsBase = {
         hasSupportingSlab: hasSlab,
@@ -156,42 +161,52 @@ export function optimizeSteelStructure(params: {
         pDeltaActive: Boolean(solverOptions?.pDelta),
       };
 
-      for (const cand of candidates) {
-        const testSect = catalogEntryToSection(cand, curSect.materialId, curSect.id);
-        let maxRatio = 0;
-        for (const cr of checkCases) {
-          const ff = cr.frameForces[f.id];
-          if (!ff) continue;
-          const d = checkFrameCapacity(
-            f,
-            testSect,
-            mat,
-            L,
-            ff.stations,
-            steelCode,
-            concreteCode,
-            designSpecs,
-            safetyFactors,
-            Boolean(latestResults.is3D),
-            {
-              ...evalOptsBase,
-              governingComboId: cr.caseOrComboId,
-              governingComboName: cr.label,
-            }
-          );
-          if (d.ratio > maxRatio) maxRatio = d.ratio;
+      const testPool = (pool: typeof primaryCandidates) => {
+        for (const cand of pool) {
+          const testSect = catalogEntryToSection(cand, curSect.materialId, curSect.id);
+          let maxRatio = 0;
+          for (const cr of checkCases) {
+            const ff = cr.frameForces[f.id];
+            if (!ff) continue;
+            const d = checkFrameCapacity(
+              f,
+              testSect,
+              mat,
+              L,
+              ff.stations,
+              steelCode,
+              concreteCode,
+              designSpecs,
+              safetyFactors,
+              Boolean(latestResults.is3D),
+              {
+                ...evalOptsBase,
+                governingComboId: cr.caseOrComboId,
+                governingComboName: cr.label,
+              }
+            );
+            if (d.ratio > maxRatio) maxRatio = d.ratio;
+          }
+          if (maxRatio < bestFallbackRatio) {
+            bestFallbackRatio = maxRatio;
+            bestFallback = cand;
+          }
+          if (maxRatio <= targetMaxRatio) {
+            chosenEntry = cand;
+            return true;
+          }
         }
-        if (cand === fallbackHeaviest) fallbackHeaviestRatio = maxRatio;
-        if (maxRatio <= targetMaxRatio) {
-          chosenEntry = cand;
-          break;
-        }
+        return false;
+      };
+
+      if (!testPool(primaryCandidates)) {
+        testPool(fallbackPool);
       }
 
       const finalEntry =
         chosenEntry ||
-        (currentDesign.ratio > 1.0 && fallbackHeaviest && fallbackHeaviestRatio < currentDesign.ratio
-          ? fallbackHeaviest
+        (currentDesign.ratio > 1.0 && bestFallback && bestFallbackRatio < currentDesign.ratio - 0.005
+          ? bestFallback
           : null);
       if (!finalEntry) return f;
 

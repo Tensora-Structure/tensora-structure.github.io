@@ -799,13 +799,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
         return m?.type !== 'Concrete';
       })();
-      return isSteel && ratio > 0.90;
+      return isSteel && ratio > 1.0;
     });
+    const otherRccFails = opt.frames.filter((f) => {
+      const s = opt.sections.find((sec) => sec.id === f.sectionId);
+      const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+      return m?.type === 'Concrete' && (opt.results.frameForces[f.id]?.design?.ratio ?? 0) > 1.0;
+    }).length;
     const changedSummary = opt.changedMembers.length > 0
       ? opt.changedMembers.slice(0, 8).map((c) => `• ${c.frameId}: ${c.oldSectionName} -> ${c.newSectionName} (U.C. ${(c.newRatio * 100).toFixed(0)}%)`).join('\n')
       : 'All steel members already near optimum.';
     alert(
-      `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 0.90' : 'Max available catalog reached'}):\n${changedSummary}`
+      `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00' : 'Max available catalog reached'}):\n${changedSummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
     );
   };
 
@@ -866,6 +871,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setViewMode('Design');
     setPropertyTab('results');
 
+    const otherSteelFails = opt.frames.filter((f) => {
+      const s = opt.sections.find((sec) => sec.id === f.sectionId);
+      const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
+      return m?.type !== 'Concrete' && (opt.results.frameForces[f.id]?.design?.ratio ?? 0) > 1.0;
+    }).length;
     const changedSummary = opt.changedMembers.length > 0
       ? opt.changedMembers
           .slice(0, 10)
@@ -873,7 +883,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           .join('\n') + (opt.changedMembers.length > 10 ? `\n…and ${opt.changedMembers.length - 10} more member(s).` : '')
       : 'All RCC members already PASS IS 456 checks!';
     alert(
-      `IS 456 RCC Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${opt.remainingFailCount === 0 ? 'All RCC Members PASS!' : `${opt.remainingFailCount} member(s) still exceed limit — check extreme load/span`}):\n${changedSummary}`
+      `IS 456 RCC Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${opt.remainingFailCount === 0 ? 'All RCC Members PASS!' : `${opt.remainingFailCount} member(s) still exceed limit — check extreme load/span`}):\n${changedSummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
     );
   };
 
