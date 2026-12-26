@@ -800,8 +800,7 @@ export function exportToIFCX(model: BimModel): string {
 }
 
 /**
- * Clean-room SAM-JSON (.samjson) structural analysis model exchange export
- * (compatible with OpenAEC structural exchange workflows).
+ * SAM-JSON (.samjson) structural analysis model exchange export.
  */
 export function exportToSamJson(params: {
   projectName: string;

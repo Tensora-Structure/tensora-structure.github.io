@@ -3,17 +3,14 @@ import { detectClashes } from './clashAndValidator';
 import { exportToIFC4, exportToIFCX, importFromIFC4 } from './ifcEngine';
 
 /**
- * Clean-room pluggable compute adapter interface for Tensora BIM.
+ * Pluggable compute adapter interface for Tensora BIM.
  *
- * Why this exists:
- * OpenAEC-Foundation/open-bim-suite is a standalone Rust (iced + wgpu/WebGPU)
- * application under LGPL-3.0-or-later. Rather than copying LGPL Rust source
- * directly into Tensora's MIT/proprietary frontend, this bridge lets Tensora:
- *   1. Run immediately with its built-in pure TypeScript clean-room engine.
+ * Allows Tensora to:
+ *   1. Run immediately with its built-in TypeScript BIM engine.
  *   2. Optionally load a separately compiled Rust/WASM module implementing
- *      `RustWasmBimExports` (no source coupling, clean ABI boundary).
- *   3. Optionally embed a separately hosted open-bim-suite WebGPU viewer URL
- *      via iframe + postMessage IFC4 exchange (LGPL process/origin separation).
+ *      `RustWasmBimExports` over a clean ABI boundary.
+ *   3. Optionally embed a separately hosted WebGPU BIM viewer URL
+ *      via iframe + postMessage IFC4 exchange.
  */
 export interface RustWasmBimExports {
   version?: () => string;
@@ -42,14 +39,14 @@ export function createBuiltinAdapter(): BimComputeAdapter {
   return {
     status: {
       kind: 'ts-cleanroom',
-      name: 'Tensora OpenBIM Engine (Clean-Room TS)',
+      name: 'Tensora OpenBIM Engine',
       version: '1.0.0',
       ready: true,
       webGpuSupported: caps.webGpuSupported,
       wasmSupported: caps.wasmSupported,
       notes:
-        'Pure TypeScript IFC4/IFCX/SAM-JSON & clash kernel running locally in-browser. ' +
-        'Ready to swap in a separately compiled Rust/WASM kernel or hosted open-bim-suite WebGPU viewer.',
+        'Built-in TypeScript IFC4/IFCX/SAM-JSON & clash kernel running locally in-browser. ' +
+        'Supports plugging in a custom Rust/WASM kernel or external WebGPU BIM viewer.',
     },
     parseIfc: async (stepText) => importFromIFC4(stepText),
     exportIfc4: async (model) => exportToIFC4(model),
@@ -59,8 +56,8 @@ export function createBuiltinAdapter(): BimComputeAdapter {
 }
 
 /**
- * Attempts to dynamically connect a separately hosted ES-module Rust/WASM BIM kernel
- * (e.g. compiled via wasm-pack / cargo) without bundling or copying LGPL source.
+ * Dynamically connects a separately hosted ES-module Rust/WASM BIM kernel
+ * (e.g. compiled via wasm-pack / cargo).
  */
 export async function connectRustWasmAdapter(moduleUrl: string): Promise<BimComputeAdapter> {
   const caps = detectRuntimeCapabilities();
@@ -134,15 +131,14 @@ export function createExternalViewerAdapter(viewerUrl: string): BimComputeAdapte
     ...base,
     status: {
       kind,
-      name: 'OpenAEC WebGPU Viewer (External LGPL Bridge)',
+      name: 'External WebGPU Viewer Bridge',
       version: 'remote',
       ready: true,
       webGpuSupported: caps.webGpuSupported,
       wasmSupported: caps.wasmSupported,
       endpointOrUrl: parsed.href,
       notes:
-        'Runs an external open-bim-suite WebGPU viewer in an isolated iframe over postMessage, ' +
-        'keeping LGPL-3.0 code completely separated from Tensora Structure.',
+        'Embeds an external WebGPU BIM viewer inside an isolated iframe over postMessage IFC4 exchange.',
     },
     postModelToExternalViewer: (iframe, ifcStep) => {
       iframe.contentWindow?.postMessage(

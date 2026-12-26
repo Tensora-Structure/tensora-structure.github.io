@@ -131,7 +131,7 @@ export default function BimWorkspace({
   setIssues,
   onJumpToStructuralMember,
 }: BimWorkspaceProps) {
-  // Engine bridge adapter (built-in TS clean-room by default; swappable to Rust/WASM or isolated open-bim-suite viewer)
+  // Engine bridge adapter (built-in TS by default; swappable to Rust/WASM or external WebGPU viewer)
   const [adapter, setAdapter] = useState<BimComputeAdapter>(() => createBuiltinAdapter());
   const [wasmUrlInput, setWasmUrlInput] = useState('');
   const [externalViewerUrlInput, setExternalViewerUrlInput] = useState('');
@@ -1149,12 +1149,12 @@ export default function BimWorkspace({
           </aside>
         )}
 
-        {/* CENTER 3D BIM VIEWPORT (or isolated External OpenAEC WebGPU Viewer iframe) */}
+        {/* CENTER 3D BIM VIEWPORT (or isolated External WebGPU Viewer iframe) */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
           {adapter.status.kind === 'external-viewer-iframe' && adapter.status.endpointOrUrl ? (
             <div className="flex-1 flex flex-col min-h-0 bg-slate-900">
               <div className="flex items-center justify-between px-3 py-1.5 bg-[#004A99] text-white text-[10px]">
-                <span className="font-bold">OpenAEC WebGPU Viewer Bridge (Isolated LGPL Origin): {adapter.status.endpointOrUrl}</span>
+                <span className="font-bold">External WebGPU Viewer Bridge: {adapter.status.endpointOrUrl}</span>
                 <div className="flex gap-1.5">
                   <button type="button" onClick={handleSendIfcToExternalViewer} className="px-2 py-0.5 bg-white text-[#004A99] font-bold rounded-sm cursor-pointer">
                     Push Live IFC4 Model
@@ -1167,7 +1167,7 @@ export default function BimWorkspace({
               <iframe
                 ref={externalIframeRef}
                 src={adapter.status.endpointOrUrl}
-                title="OpenAEC WebGPU BIM Viewer"
+                title="External WebGPU BIM Viewer"
                 className="flex-1 w-full border-0 bg-white"
                 sandbox="allow-scripts allow-same-origin allow-downloads"
               />
@@ -1533,10 +1533,10 @@ export default function BimWorkspace({
                     )}
                   </div>
 
-                  {/* Pluggable Rust / WASM / OpenAEC Engine Bridge */}
+                  {/* Pluggable Rust / WASM / WebGPU Engine Bridge */}
                   <div className="border border-indigo-200 bg-indigo-50/50 rounded-sm p-2 space-y-2">
                     <div className="font-bold text-indigo-900 uppercase text-[9.5px] flex items-center gap-1">
-                      <Cpu className="w-3.5 h-3.5" /> Rust / WASM / OpenAEC Engine
+                      <Cpu className="w-3.5 h-3.5" /> Rust / WASM / WebGPU Engine
                     </div>
                     <div className="text-[9px] text-slate-700 space-y-0.5">
                       <div>Active: <strong>{adapter.status.name}</strong></div>
@@ -1561,16 +1561,16 @@ export default function BimWorkspace({
                     </div>
 
                     <div className="space-y-1 pt-1 border-t border-indigo-200">
-                      <label className="text-[9px] font-bold text-indigo-900 block">Hosted open-bim-suite WebGPU URL</label>
+                      <label className="text-[9px] font-bold text-indigo-900 block">External WebGPU Viewer URL</label>
                       <input
                         type="text"
                         value={externalViewerUrlInput}
                         onChange={(e) => setExternalViewerUrlInput(e.target.value)}
-                        placeholder="https://open-3d-viewer.open-aec.com"
+                        placeholder="https://viewer.example.com"
                         className="w-full"
                       />
                       <button type="button" onClick={handleConnectExternalViewer} className="w-full py-1 bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-900 font-bold rounded-sm cursor-pointer">
-                        Open in LGPL-Isolated Bridge
+                        Open in Isolated Bridge
                       </button>
                     </div>
 
