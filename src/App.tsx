@@ -22,6 +22,7 @@ import { getSectionProperties3D } from './lib/designEngine';
 import { generateProjectTakeoff } from './lib/projectReportEngine';
 import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catalogEntryToSection } from './lib/steelSections';
 import { optimizeSteelStructure } from './lib/steelOptimizer';
+import { optimizeRccStructure } from './lib/rccOptimizer';
 import { calculateFoundationDesign } from './lib/foundationEngine';
 import type { BimArchElement, BimElement, BimIssue } from './bim/types';
 import {
@@ -805,6 +806,74 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       : 'All steel members already near optimum.';
     alert(
       `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 0.90' : 'Max available catalog reached'}):\n${changedSummary}`
+    );
+  };
+
+  // IS 456 Automated RCC Section Optimizer (Replaces failing RCC members with standard Indian sizes & grades)
+  const handleOptimizeRcc = () => {
+    if (joints.length === 0 || frames.length === 0) {
+      alert('Please build a structural model before optimizing RCC sections.');
+      return;
+    }
+    const rccFramesCount = frames.filter((f) => {
+      const s = sections.find((sec) => sec.id === f.sectionId);
+      const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+      return m?.type === 'Concrete';
+    }).length;
+    if (rccFramesCount === 0) {
+      alert('No RCC (Concrete) members found to optimize. Assign concrete sections (e.g. M20/M25/M30 Rectangular or Circular) first.');
+      return;
+    }
+
+    const opt = optimizeRccStructure({
+      joints,
+      frames,
+      slabs,
+      materials,
+      sections,
+      loadCases,
+      combinations,
+      activeComboId,
+      steelCode,
+      concreteCode,
+      designSpecs: rcDesignSpecs,
+      solverOptions: {
+        pDelta: solverPDelta,
+        tolerance: solverTol,
+        analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
+        rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
+        runModal: true,
+        runAllCombinations: true,
+      },
+      safetyFactors: {
+        steelGammaM0,
+        steelGammaM1,
+        concreteGammaC,
+        concreteGammaS,
+      },
+      targetMaxRatio: 0.92,
+      allowDownsize: false,
+      allowGradeUpgrade: true,
+    });
+
+    skipNextResetRef.current = true;
+    setMaterials(opt.materials);
+    setSections(opt.sections);
+    setFrames(opt.frames);
+    setResults(opt.results);
+    setDisplayedCaseId(opt.results.selectedCombinationId || activeComboId);
+    setIsDesigned(true);
+    setViewMode('Design');
+    setPropertyTab('results');
+
+    const changedSummary = opt.changedMembers.length > 0
+      ? opt.changedMembers
+          .slice(0, 10)
+          .map((c) => `• ${c.frameId}: ${c.oldSectionName} (${(c.oldRatio * 100).toFixed(0)}%) -> ${c.newSectionName} (${(c.newRatio * 100).toFixed(0)}%)`)
+          .join('\n') + (opt.changedMembers.length > 10 ? `\n…and ${opt.changedMembers.length - 10} more member(s).` : '')
+      : 'All RCC members already PASS IS 456 checks!';
+    alert(
+      `IS 456 RCC Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${opt.remainingFailCount === 0 ? 'All RCC Members PASS!' : `${opt.remainingFailCount} member(s) still exceed limit — check extreme load/span`}):\n${changedSummary}`
     );
   };
 
@@ -3243,14 +3312,24 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               🗂️ Model Tree
             </button>
 
-            <button
-              id="btn-optimize-steel-top"
-              onClick={handleOptimizeSteel}
-              className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-sky-700 hover:bg-sky-800 text-white cursor-pointer transition-all shadow-xs"
-              title="ETABS-style iterative Steel Auto-Selection Optimizer (IS 800)"
-            >
-              ⚡ Optimize Steel
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                id="btn-optimize-steel-top"
+                onClick={handleOptimizeSteel}
+                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-700 hover:bg-sky-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
+                title="ETABS-style iterative Steel Auto-Selection Optimizer (IS 800)"
+              >
+                ⚡ Optimize Steel
+              </button>
+              <button
+                id="btn-optimize-rcc-top"
+                onClick={handleOptimizeRcc}
+                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
+                title="Replace failing RCC beams/columns with standard Indian IS 456 sizes & concrete grades"
+              >
+                🧱 Optimize RCC
+              </button>
+            </div>
 
             {/* Quick Design Report summary trigger */}
             <button
