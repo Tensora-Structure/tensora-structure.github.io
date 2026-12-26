@@ -1033,10 +1033,11 @@ export default function PropertyPanel({
                   const ov = selectedFrame.steelOverrides || {};
                   const fDesign = results.isAnalyzed ? results.frameForces[selectedFrame.id]?.design : undefined;
                   if (mat?.type === 'Concrete') {
+                    const rcOv = selectedFrame.rcOverrides || {};
                     return (
                       <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
                         <span className="text-[10px] font-bold text-indigo-800 uppercase tracking-wider block">
-                          IS 456 Concrete Design Overwrites
+                          IS 456 / SP 34 Concrete Design Overwrites
                         </span>
                         <div className="grid grid-cols-2 gap-1.5 bg-indigo-50/50 border border-indigo-200 rounded p-2 text-[10px]">
                           <div>
@@ -1071,6 +1072,90 @@ export default function PropertyPanel({
                               className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono"
                             />
                           </div>
+                          <div>
+                            <label className="text-[9px] text-slate-600 block">Main Bar (mm, SP 34)</label>
+                            <select
+                              value={rcOv.mainBarDia ?? ''}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  rcOverrides: {
+                                    ...rcOv,
+                                    mainBarDia: e.target.value ? Number(e.target.value) : undefined,
+                                  },
+                                })
+                              }
+                              className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono text-[9px]"
+                            >
+                              <option value="">Auto/Global</option>
+                              {[12, 16, 20, 25, 28, 32, 36, 40].map((d) => (
+                                <option key={d} value={d}>T{d}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[9px] text-slate-600 block">Tie / Stirrup (SP 34)</label>
+                            <select
+                              value={rcOv.stirrupDia ?? ''}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  rcOverrides: {
+                                    ...rcOv,
+                                    stirrupDia: e.target.value ? Number(e.target.value) : undefined,
+                                  },
+                                })
+                              }
+                              className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono text-[9px]"
+                            >
+                              <option value="">Auto/Global</option>
+                              {[8, 10, 12, 16].map((d) => (
+                                <option key={d} value={d}>T{d}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[9px] text-slate-600 block">Stirrup Legs</label>
+                            <select
+                              value={rcOv.stirrupLegs ?? ''}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  rcOverrides: {
+                                    ...rcOv,
+                                    stirrupLegs: e.target.value ? Number(e.target.value) : undefined,
+                                  },
+                                })
+                              }
+                              className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono text-[9px]"
+                            >
+                              <option value="">Auto/Global</option>
+                              {[2, 4, 6, 8].map((l) => (
+                                <option key={l} value={l}>{l}L</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[9px] text-slate-600 block">Max Steel % (Code)</label>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0.8"
+                              max="6.0"
+                              placeholder="Auto"
+                              value={rcOv.maxSteelPct ?? ''}
+                              onChange={(e) =>
+                                onUpdateFrame({
+                                  ...selectedFrame,
+                                  rcOverrides: {
+                                    ...rcOv,
+                                    maxSteelPct: e.target.value ? parseFloat(e.target.value) : undefined,
+                                  },
+                                })
+                              }
+                              className="w-full bg-white border border-indigo-200 rounded px-1 py-0.5 font-mono"
+                            />
+                          </div>
                           <div className="col-span-2 flex items-center justify-between pt-0.5">
                             <span className="text-[9px] text-slate-600">Frame Sway Classification:</span>
                             <select
@@ -1091,6 +1176,25 @@ export default function PropertyPanel({
                               <option value="sway">Unbraced (Sway)</option>
                             </select>
                           </div>
+                          {selectedFrame.type === 'Column' && (
+                            <label className="col-span-2 flex items-center gap-1.5 text-[9px] text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(rcOv.useCouplersIS16172)}
+                                onChange={(e) =>
+                                  onUpdateFrame({
+                                    ...selectedFrame,
+                                    rcOverrides: {
+                                      ...rcOv,
+                                      useCouplersIS16172: e.target.checked,
+                                      maxSteelPct: e.target.checked ? 6.0 : undefined,
+                                    },
+                                  })
+                                }
+                              />
+                              <span>Allow 4–6% steel w/ couplers (IS 16172 / Amd. 5)</span>
+                            </label>
+                          )}
                         </div>
                         {fDesign && fDesign.isConcrete && (
                           <div className={`p-2 rounded border text-[9.5px] space-y-0.5 ${fDesign.status === 'Pass' ? 'bg-emerald-50/70 border-emerald-300' : 'bg-rose-50/80 border-rose-300'}`}>
@@ -1100,10 +1204,21 @@ export default function PropertyPanel({
                               </span>
                               <span className="text-slate-600">{fDesign.governingForce}</span>
                             </div>
+                            <div className="text-[9px] text-slate-700 font-mono">
+                              pt={fDesign.ptProvided?.toFixed(2) ?? fDesign.ptRequired?.toFixed(2) ?? '-'}% · {fDesign.mainBarsText || '-'}
+                            </div>
                             <div className="text-[9px] text-slate-600 font-mono">
-                              Kz={fDesign.effectiveLengthFactorZ?.toFixed(2) ?? '-'}, Ky={fDesign.effectiveLengthFactorY?.toFixed(2) ?? '-'}
+                              {fDesign.shearStirrupsText || '-'} · Kz={fDesign.effectiveLengthFactorZ?.toFixed(2) ?? '-'}, Ky={fDesign.effectiveLengthFactorY?.toFixed(2) ?? '-'}
                               {fDesign.clearLengthM ? `, lu=${fDesign.clearLengthM.toFixed(2)}m` : ''}
                             </div>
+                            {fDesign.codeReferences && (
+                              <div className="text-[8.5px] text-indigo-700">Codes: {fDesign.codeReferences}</div>
+                            )}
+                            {fDesign.status === 'Fail' && fDesign.remedyNote && (
+                              <div className="mt-1 p-1.5 rounded bg-amber-50 border border-amber-300 text-[8.5px] text-amber-900 font-medium">
+                                Solution: {fDesign.remedyNote}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1214,6 +1329,14 @@ export default function PropertyPanel({
                             >
                               Auto-Size Steel Sections (Rec: {fDesign.steelDetail.recommendedSectionName})
                             </button>
+                          )}
+                          {fDesign.codeReferences && (
+                            <div className="text-[8.5px] text-sky-700">Codes: {fDesign.codeReferences}</div>
+                          )}
+                          {fDesign.status === 'Fail' && fDesign.remedyNote && (
+                            <div className="mt-1 p-1.5 rounded bg-amber-50 border border-amber-300 text-[8.5px] text-amber-900 font-medium">
+                              Solution: {fDesign.remedyNote}
+                            </div>
                           )}
                         </div>
                       )}

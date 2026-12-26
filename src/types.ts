@@ -64,6 +64,15 @@ export interface SteelDesignOverrides {
   deflectionLimitDenominator?: number; // e.g. 300 for L/300
 }
 
+export interface RCOverrides {
+  mainBarDia?: number; // mm (SP 34: 12, 16, 20, 25, 28, 32, 36, 40)
+  stirrupDia?: number; // mm (IS 456 / SP 34: 8, 10, 12, 16)
+  stirrupLegs?: number; // 2, 4, 6, 8
+  maxSteelPct?: number; // IS 456 Cl. 26.5.1.1 (4% beam) / Cl. 26.5.3.1 (4% lap, 6% couplers col) / IS 13920 (2.5% beam, 4% col)
+  useCouplersIS16172?: boolean; // Allows 4%–6% column steel with mechanical couplers per IS 456 Amd. 5 / IS 16172
+  ductileIS13920?: boolean; // Enforce IS 13920:2016 ductile detailing limits on this member
+}
+
 export interface Frame {
   id: string;
   nodeI: string; // Joint ID
@@ -74,6 +83,7 @@ export interface Frame {
   releases?: FrameEndReleases;
   rollAngleDeg?: number; // Local axis beta orientation rotation (degrees)
   steelOverrides?: SteelDesignOverrides;
+  rcOverrides?: RCOverrides;
 }
 
 export interface Material {
@@ -281,6 +291,8 @@ export interface FrameDesignResult {
   eAddZMm?: number; // Slender additional eccentricity Z (mm)
   eAddYMm?: number; // Slender additional eccentricity Y (mm)
   steelRatioNote?: string; // Detailing advisory note (e.g. >4% couplers, L/d)
+  remedyNote?: string; // Actionable Indian-code solution when member still fails after optimization
+  codeReferences?: string; // Indian codes referenced for this member check
 }
 
 export interface FrameForcesResult {

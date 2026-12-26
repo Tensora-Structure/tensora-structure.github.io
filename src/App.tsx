@@ -793,25 +793,27 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setViewMode('Design');
     setPropertyTab('results');
 
-    const anyFail = opt.frames.some((f) => {
-      const ratio = opt.results.frameForces[f.id]?.design?.ratio ?? 0;
-      const isSteel = (() => {
-        const s = opt.sections.find((sec) => sec.id === f.sectionId);
-        const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
-        return m?.type !== 'Concrete';
-      })();
-      return isSteel && ratio > 1.0;
+    const failingSteel = opt.frames.filter((f) => {
+      const s = opt.sections.find((sec) => sec.id === f.sectionId);
+      const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
+      const d = opt.results.frameForces[f.id]?.design;
+      return m?.type !== 'Concrete' && (d?.status === 'Fail' || (d?.ratio ?? 0) > 1.0);
     });
+    const anyFail = failingSteel.length > 0;
     const otherRccFails = opt.frames.filter((f) => {
       const s = opt.sections.find((sec) => sec.id === f.sectionId);
       const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
-      return m?.type === 'Concrete' && (opt.results.frameForces[f.id]?.design?.ratio ?? 0) > 1.0;
+      const d = opt.results.frameForces[f.id]?.design;
+      return m?.type === 'Concrete' && (d?.status === 'Fail' || (d?.ratio ?? 0) > 1.0);
     }).length;
     const changedSummary = opt.changedMembers.length > 0
       ? opt.changedMembers.slice(0, 8).map((c) => `• ${c.frameId}: ${c.oldSectionName} -> ${c.newSectionName} (U.C. ${(c.newRatio * 100).toFixed(0)}%)`).join('\n')
       : 'All steel members already near optimum.';
+    const steelRemedySummary = anyFail
+      ? `\n\nRecommended Engineering Solution (${failingSteel.length} member(s) still red):\n• ${opt.results.frameForces[failingSteel[0].id]?.design?.remedyNote || 'Step to welded BOX mega-column, add bracing/outriggers (IS 1893:2016), or use composite CFST column (IS 11384:1985).'}`
+      : '';
     alert(
-      `IS 800 Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00' : 'Max available catalog reached'}):\n${changedSummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
+      `IS 800 / IS 2062 (E250–E450) Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00 — red cleared' : `${failingSteel.length} member(s) hit max welded BOX/E450 limit`}):\n${changedSummary}${steelRemedySummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
     );
   };
 
@@ -877,14 +879,19 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
       return m?.type !== 'Concrete' && (opt.results.frameForces[f.id]?.design?.ratio ?? 0) > 1.0;
     }).length;
+    const breakdown = `Rebar %/Detailing only: ${opt.rebarOnlyCount} | Grade + Rebar %: ${opt.gradeOnlyCount} | Size + Grade + Rebar %: ${opt.resizedCount}`;
     const changedSummary = opt.changedMembers.length > 0
       ? opt.changedMembers
           .slice(0, 10)
-          .map((c) => `• ${c.frameId}: ${c.oldSectionName} (${(c.oldRatio * 100).toFixed(0)}%) -> ${c.newSectionName} (${(c.newRatio * 100).toFixed(0)}%)`)
+          .map((c) => `• ${c.frameId} [${c.action}]: ${c.oldSectionName} (${c.oldPtPct.toFixed(2)}%, ${(c.oldRatio * 100).toFixed(0)}%) -> ${c.newSectionName} (${c.newPtPct.toFixed(2)}%, ${(c.newRatio * 100).toFixed(0)}%)`)
           .join('\n') + (opt.changedMembers.length > 10 ? `\n…and ${opt.changedMembers.length - 10} more member(s).` : '')
-      : 'All RCC members already PASS IS 456 checks!';
+      : 'All RCC members already PASS IS 456 / IS 13920 checks!';
+    const remedySummary = opt.unsolvedMembers.length > 0
+      ? `\n\nAction Required (${opt.unsolvedMembers.length} member(s) stayed red at codal limit):\n` +
+        Array.from(new Set(opt.unsolvedMembers.map((u) => `• ${u.memberType}: ${u.remedyNote}`))).slice(0, 4).join('\n')
+      : '';
     alert(
-      `IS 456 RCC Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${opt.remainingFailCount === 0 ? 'All RCC Members PASS!' : `${opt.remainingFailCount} member(s) still exceed limit — check extreme load/span`}):\n${changedSummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
+      `Indian Code RCC Optimizer (IS 456 / IS 13920 / SP 16 / SP 34 / IS 16172 / IS 10262 / IS 16700) — ${opt.iterations} DSM pass(es):\n${breakdown}\nStatus: ${opt.remainingFailCount === 0 ? 'All RCC Members PASS — red cleared!' : `${opt.remainingFailCount} member(s) still exceed codal limits`}\n\n${changedSummary}${remedySummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
     );
   };
 

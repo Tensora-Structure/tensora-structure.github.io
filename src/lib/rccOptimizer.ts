@@ -19,12 +19,26 @@ import { solveStructure3D } from '../solver3D';
 export interface RccOptimizationChange {
   frameId: string;
   memberType: Frame['type'];
+  action: 'Rebar % / Detailing' | 'Concrete Grade + Rebar %' | 'Size + Grade + Rebar %';
   oldSectionName: string;
   newSectionName: string;
   oldGrade: string;
   newGrade: string;
+  oldPtPct: number;
+  newPtPct: number;
+  mainBarsText?: string;
+  shearStirrupsText?: string;
   oldRatio: number;
   newRatio: number;
+}
+
+export interface RccUnsolvedMember {
+  frameId: string;
+  memberType: Frame['type'];
+  sectionName: string;
+  ratio: number;
+  governingForce: string;
+  remedyNote: string;
 }
 
 export interface RccOptimizationResult {
@@ -33,6 +47,10 @@ export interface RccOptimizationResult {
   materials: Material[];
   results: AnalysisResults;
   changedMembers: RccOptimizationChange[];
+  rebarOnlyCount: number;
+  gradeOnlyCount: number;
+  resizedCount: number;
+  unsolvedMembers: RccUnsolvedMember[];
   iterations: number;
   remainingFailCount: number;
 }
@@ -76,6 +94,11 @@ export const INDIAN_RCC_BEAM_SIZES_MM: ReadonlyArray<readonly [number, number]> 
   [600, 1200],
   [600, 1500],
   [750, 1500],
+  // Transfer / outrigger beams (IS 16700:2017 tall concrete buildings)
+  [750, 1800],
+  [900, 1800],
+  [900, 2000],
+  [1000, 2000],
 ];
 
 /**
@@ -120,19 +143,47 @@ export const INDIAN_RCC_COLUMN_RECT_SIZES_MM: ReadonlyArray<readonly [number, nu
   [900, 1200],
   [1200, 1200],
   [1500, 1500],
+  // Supertall mega-columns (IS 16700:2017)
+  [1500, 1800],
+  [1800, 1800],
+  [1800, 2000],
+  [2000, 2000],
+  [2000, 2200],
+  [2200, 2200],
+  [2200, 2500],
+  [2500, 2500],
 ];
 
 /**
- * Standard Indian circular RCC column diameters (mm).
+ * Standard Indian circular RCC column / pier diameters (mm).
  */
 export const INDIAN_RCC_COLUMN_CIRC_SIZES_MM: ReadonlyArray<number> = [
-  300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 900, 1000, 1100, 1200,
+  300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 900, 1000, 1100, 1200, 1400, 1500, 1600, 1800, 2000, 2200, 2500,
 ];
 
 /**
- * Standard IS 456:2000 concrete grades (f_ck in MPa) used in Indian RCC construction.
+ * Standard Indian concrete grades (f_ck in MPa):
+ * IS 456:2000 Table 2 (M20–M60) + High-Strength Concrete (IS 456 Amd. 4/5, IS 10262:2019, IS 16700:2017: M65–M100).
  */
-export const INDIAN_CONCRETE_GRADES_MPA: ReadonlyArray<number> = [20, 25, 30, 35, 40, 45, 50, 60];
+export const INDIAN_CONCRETE_GRADES_MPA: ReadonlyArray<number> = [
+  20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 100,
+];
+
+/** SP 34:1987 practical bar diameters (mm) by member type */
+const SP34_BEAM_BAR_DIAS: ReadonlyArray<number> = [12, 16, 20, 25, 28, 32];
+const SP34_COL_BAR_DIAS: ReadonlyArray<number> = [16, 20, 25, 28, 32, 36, 40];
+
+function pickPracticalBarDia(minDimMm: number, memberType: Frame['type'], fallbackDia: number): number {
+  if (memberType === 'Beam') {
+    if (minDimMm >= 600) return Math.max(fallbackDia, 25);
+    if (minDimMm >= 350) return Math.max(fallbackDia, 20);
+    return Math.max(12, fallbackDia);
+  }
+  if (minDimMm >= 1600) return Math.max(fallbackDia, 36);
+  if (minDimMm >= 1000) return Math.max(fallbackDia, 32);
+  if (minDimMm >= 600) return Math.max(fallbackDia, 25);
+  return Math.max(16, fallbackDia);
+}
 
 function buildConcreteMaterial(fck: number, existing: Material[]): Material {
   const found = existing.find((m) => m.type === 'Concrete' && Math.abs(m.f_yield_or_c - fck) < 0.5);
@@ -241,7 +292,7 @@ export function optimizeRccStructure(params: {
   const curSections = params.sections.map((s) => ({ ...s }));
   const curMaterials = params.materials.map((m) => ({ ...m }));
 
-  const initialInfoByFrame: Record<string, { sectionName: string; grade: string; ratio: number }> = {};
+  const initialInfoByFrame: Record<string, { sectionName: string; grade: string; ptPct: number; ratio: number; ovKey: string }> = {};
   const jointById = new Map(joints.map((j) => [j.id, j]));
   const slabNodeIdsSet = slabs.map((s) => new Set(s.nodeIds));
   const isSlabBeam = (f: Frame) =>
@@ -272,6 +323,10 @@ export function optimizeRccStructure(params: {
       materials: curMaterials,
       results: latestResults,
       changedMembers: [],
+      rebarOnlyCount: 0,
+      gradeOnlyCount: 0,
+      resizedCount: 0,
+      unsolvedMembers: [],
       iterations: 0,
       remainingFailCount: 0,
     };
@@ -280,10 +335,13 @@ export function optimizeRccStructure(params: {
   curFrames.forEach((f) => {
     const s = curSections.find((sec) => sec.id === f.sectionId);
     const m = s ? curMaterials.find((mat) => mat.id === s.materialId) : undefined;
+    const des = latestResults.frameForces[f.id]?.design;
     initialInfoByFrame[f.id] = {
       sectionName: s?.name || f.sectionId,
       grade: m ? `M${Math.round(m.f_yield_or_c)}` : 'M25',
-      ratio: latestResults.frameForces[f.id]?.design?.ratio ?? 0,
+      ptPct: des?.ptProvided ?? des?.ptRequired ?? 0,
+      ratio: des?.ratio ?? 0,
+      ovKey: JSON.stringify(f.rcOverrides || {}),
     };
   });
 
@@ -365,10 +423,16 @@ export function optimizeRccStructure(params: {
       };
       const is3DBiaxial = currentDesign.is3DBiaxial ?? Boolean(latestResults.is3D);
 
-      const evalSection = (testSect: Section, testMat: Material, cutoffRatio?: number) => {
+      const evalSection = (
+        testSect: Section,
+        testMat: Material,
+        testOverrides?: Frame['rcOverrides'],
+        cutoffRatio?: number
+      ) => {
         let maxRatio = 0;
         let maxMomentZ = 0;
         let maxMomentY = 0;
+        const testFrame = testOverrides !== undefined ? { ...f, rcOverrides: testOverrides } : f;
         for (const cr of checkCases) {
           const ff = cr.frameForces[f.id];
           if (!ff) continue;
@@ -379,7 +443,7 @@ export function optimizeRccStructure(params: {
             }
           }
           const d = checkFrameCapacity(
-            f,
+            testFrame,
             testSect,
             testMat,
             L,
@@ -414,65 +478,98 @@ export function optimizeRccStructure(params: {
         continue;
       }
 
+      const isDuctile = Boolean(f.rcOverrides?.ductileIS13920 ?? designSpecs?.ductileIS13920);
       const isCircular = curSect.shape === 'Circular';
       const curArea = isCircular
         ? (Math.PI * curSect.depth * curSect.depth) / 4
         : curSect.width * curSect.depth;
 
-      // Build ordered standard Indian candidates (widthM, depthM)
-      const candidates: Array<{ shape: 'Rectangular' | 'Circular'; w: number; d: number; area: number }> = [];
-      if (isCircular) {
-        for (const diaMm of INDIAN_RCC_COLUMN_CIRC_SIZES_MM) {
-          const d = diaMm / 1000;
-          candidates.push({ shape: 'Circular', w: d, d, area: (Math.PI * d * d) / 4 });
-        }
-      } else if (f.type === 'Beam') {
-        const minPracticalDepthM = Math.min(0.6, L / 16);
-        for (const [bMm, dMm] of INDIAN_RCC_BEAM_SIZES_MM) {
-          const w = bMm / 1000;
-          const d = dMm / 1000;
-          // Prefer realistic Indian beam depth (L/16 rule of thumb) when upgrading
-          if (!allowDownsize && d + 0.005 < minPracticalDepthM && curRatio > 1.0) continue;
-          candidates.push({ shape: 'Rectangular', w, d, area: w * d });
-        }
-        // Fallback if L/16 filtered out everything (e.g. ultra-long span)
-        if (candidates.length === 0) {
-          for (const [bMm, dMm] of INDIAN_RCC_BEAM_SIZES_MM) {
-            const w = bMm / 1000;
-            const d = dMm / 1000;
-            candidates.push({ shape: 'Rectangular', w, d, area: w * d });
+      const fySteel = designSpecs?.steelGrade || 500;
+      const baseBarDia = f.rcOverrides?.mainBarDia || (f.type === 'Beam' ? designSpecs?.mainBarDiaBeam || 16 : designSpecs?.mainBarDiaColumn || 20);
+      const baseStirrupDia = f.rcOverrides?.stirrupDia || designSpecs?.stirrupDia || 8;
+      const baseStirrupLegs = f.rcOverrides?.stirrupLegs || designSpecs?.stirrupLegs || 2;
+      const curMinDimMm = Math.min(curSect.width, curSect.depth) * 1000;
+
+      // Build practical SP 34 bar/stirrup/coupler detailing profiles for Stage 1 (inside existing section size!)
+      const buildDetailingCandidates = (minDimMm: number, allowBarDowngrade: boolean): NonNullable<Frame['rcOverrides']>[] => {
+        const list: NonNullable<Frame['rcOverrides']>[] = [];
+        const base = f.rcOverrides ? { ...f.rcOverrides } : {};
+        if (f.type === 'Beam') {
+          const maxBeamPct = isDuctile ? 2.5 : 4.0;
+          const barPool = SP34_BEAM_BAR_DIAS.filter((d) => allowBarDowngrade || d >= baseBarDia);
+          const stirrupPairs: [number, number][] = [[baseStirrupDia, baseStirrupLegs]];
+          if (minDimMm >= 200) stirrupPairs.push([10, Math.max(4, baseStirrupLegs)]);
+          if (minDimMm >= 300) stirrupPairs.push([12, Math.max(6, baseStirrupLegs)]);
+          if (minDimMm >= 450) stirrupPairs.push([16, Math.max(6, baseStirrupLegs)]);
+          if (minDimMm >= 600) stirrupPairs.push([16, Math.max(8, baseStirrupLegs)]);
+          const maxPair = stirrupPairs[stirrupPairs.length - 1];
+          for (const bDia of (barPool.length > 0 ? barPool : [baseBarDia])) {
+            list.push({ ...base, mainBarDia: bDia, stirrupDia: baseStirrupDia, stirrupLegs: baseStirrupLegs, maxSteelPct: maxBeamPct });
           }
-        }
-      } else {
-        const swapForMinorAxis = curCheck.maxMomentY > curCheck.maxMomentZ * 1.15;
-        for (const [bMm, dMm] of INDIAN_RCC_COLUMN_RECT_SIZES_MM) {
-          const w0 = bMm / 1000;
-          const d0 = dMm / 1000;
-          const area = w0 * d0;
-          candidates.push({
-            shape: 'Rectangular',
-            w: swapForMinorAxis ? d0 : w0,
-            d: swapForMinorAxis ? w0 : d0,
-            area,
-          });
-          if (bMm !== dMm) {
-            // In pure 2D XY bending (negligible minor-axis moment), strong-axis orientation (w <= d) dominates
-            if (is3DBiaxial || curCheck.maxMomentY > 1e-3 || swapForMinorAxis) {
-              candidates.push({
-                shape: 'Rectangular',
-                w: swapForMinorAxis ? w0 : d0,
-                d: swapForMinorAxis ? d0 : w0,
-                area,
+          if (maxPair[0] !== baseStirrupDia || maxPair[1] !== baseStirrupLegs) {
+            list.push({
+              ...base,
+              mainBarDia: pickPracticalBarDia(minDimMm, 'Beam', baseBarDia),
+              stirrupDia: maxPair[0],
+              stirrupLegs: maxPair[1],
+              maxSteelPct: maxBeamPct,
+            });
+          }
+        } else {
+          // Stage 1a: normal lapped zone (<= 4.0%), Stage 1b: IS 16172 couplers (<= 6.0% per IS 456 Amd. 5)
+          const couplerSteps: Array<{ pct: number; couplers: boolean }> = isDuctile
+            ? [{ pct: 4.0, couplers: false }, { pct: 6.0, couplers: true }]
+            : [{ pct: 4.0, couplers: false }, { pct: 6.0, couplers: true }];
+          const bestTieDia = minDimMm >= 900 ? 16 : minDimMm >= 600 ? 12 : minDimMm >= 400 ? 12 : 10;
+          const bestTieLegs = minDimMm >= 900 ? 8 : minDimMm >= 400 ? 6 : 4;
+          const practicalBar = pickPracticalBarDia(minDimMm, 'Column', baseBarDia);
+          const barSet = Array.from(new Set([baseBarDia, practicalBar, ...SP34_COL_BAR_DIAS.filter((d) => d >= practicalBar)])).sort((a, b) => a - b);
+          for (const step of couplerSteps) {
+            for (const bDia of barSet.slice(0, 3)) {
+              list.push({
+                ...base,
+                mainBarDia: bDia,
+                stirrupDia: Math.max(baseStirrupDia, bestTieDia),
+                stirrupLegs: Math.max(baseStirrupLegs, bestTieLegs),
+                maxSteelPct: step.pct,
+                useCouplersIS16172: step.couplers,
               });
             }
           }
         }
+        return list;
+      };
+
+      type Pick = {
+        shape: 'Rectangular' | 'Circular';
+        w: number;
+        d: number;
+        fck: number;
+        ratio: number;
+        rcOverrides?: Frame['rcOverrides'];
+      };
+
+      let chosen: Pick | null = null;
+      let bestFallback: Pick | null = null;
+      const trackPick = (p: Pick) => {
+        if (!bestFallback || p.ratio < bestFallback.ratio) bestFallback = p;
+      };
+
+      // STAGE 1: Change ONLY reinforcement % / bar dia / stirrups / IS 16172 couplers inside existing section & grade!
+      if (!allowDownsize && curRatio > 1.0) {
+        const stage1Details = buildDetailingCandidates(curMinDimMm, true);
+        for (const ov of stage1Details) {
+          const { maxRatio } = evalSection(curSect, curMat, ov, Math.max(1.0, bestFallback ? bestFallback.ratio : Infinity));
+          const p: Pick = { shape: isCircular ? 'Circular' : 'Rectangular', w: curSect.width, d: curSect.depth, fck: curMat.f_yield_or_c, ratio: maxRatio, rcOverrides: ov };
+          trackPick(p);
+          if (maxRatio <= 1.0) {
+            chosen = p;
+            break;
+          }
+        }
       }
 
-      const areaCandidates = allowDownsize
-        ? candidates
-        : candidates.filter((cand) => cand.area >= curArea * 0.98);
-
+      // Compute max compression demand once for fast analytical Puz pre-filtering
       let maxPuCompKN = 0;
       if (f.type === 'Column') {
         for (const cr of checkCases) {
@@ -483,11 +580,7 @@ export function optimizeRccStructure(params: {
           }
         }
       }
-      const fySteel = designSpecs?.steelGrade || 500;
-      const maxColSteelFrac =
-        (designSpecs?.ductileIS13920
-          ? 4.0
-          : Math.min(6.0, Math.max(0.8, designSpecs?.maxColumnSteelPct ?? 6.0))) / 100;
+      const maxColSteelFrac = 0.06; // IS 456 Cl. 26.5.3.1 (w/ IS 16172 couplers)
       const wsdSigmaSc = fySteel <= 250 ? 130 : 190;
       const getWsdSigmaCc = (fc: number) =>
         fc <= 15 ? 4.0
@@ -499,7 +592,8 @@ export function optimizeRccStructure(params: {
         : fc <= 45 ? 11.0
         : fc <= 50 ? 12.0
         : fc <= 55 ? 13.0
-        : 14.0;
+        : fc <= 60 ? 14.0
+        : 14.0 + (fc - 60) * 0.2;
 
       const gradeCandidates: number[] = [curMat.f_yield_or_c];
       if (allowGradeUpgrade) {
@@ -508,56 +602,152 @@ export function optimizeRccStructure(params: {
         }
       }
 
-      let chosen: { shape: 'Rectangular' | 'Circular'; w: number; d: number; fck: number; ratio: number } | null = null;
-      let bestFallback: { shape: 'Rectangular' | 'Circular'; w: number; d: number; fck: number; ratio: number } | null = null;
-
-      for (let gIdx = 0; gIdx < gradeCandidates.length; gIdx++) {
-        const fck = gradeCandidates[gIdx];
-        const testMat: Material =
-          Math.abs(fck - curMat.f_yield_or_c) < 0.5
-            ? curMat
-            : {
-                id: `__TMP_M${fck}`,
-                name: `M${fck} Concrete`,
-                type: 'Concrete',
-                E: Number((5 * Math.sqrt(fck)).toFixed(2)),
-                unitWeight: 25.0,
-                f_yield_or_c: fck,
-                poissonRatio: 0.2,
-              };
-
-        for (let cIdx = 0; cIdx < areaCandidates.length; cIdx++) {
-          const cand = areaCandidates[cIdx];
-          // Analytical column squash-load lower bound skips impossible sections without running fiber integration
+      // STAGE 2: Upgrade concrete grade (IS 456 M20–M60, IS 10262/IS 16700 HSC M65–M100) inside EXISTING section size!
+      if (!chosen && !allowDownsize && allowGradeUpgrade && gradeCandidates.length > 1) {
+        const curOv: Frame['rcOverrides'] = {
+          ...(f.rcOverrides || {}),
+          mainBarDia: pickPracticalBarDia(curMinDimMm, f.type, baseBarDia),
+          stirrupDia: Math.max(baseStirrupDia, f.type === 'Column' && curMinDimMm >= 600 ? 12 : baseStirrupDia),
+          stirrupLegs: Math.max(baseStirrupLegs, curMinDimMm >= 600 ? 6 : curMinDimMm >= 300 ? 4 : baseStirrupLegs),
+          maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : 6.0,
+          useCouplersIS16172: f.type === 'Column' ? true : undefined,
+        };
+        for (let gIdx = 1; gIdx < gradeCandidates.length; gIdx++) {
+          const fck = gradeCandidates[gIdx];
           if (f.type === 'Column' && maxPuCompKN > 0) {
-            const agMm2 = cand.area * 1e6;
+            const agMm2 = curArea * 1e6;
             const pMaxCapKN = isConcreteWSD
               ? (getWsdSigmaCc(fck) * (1 - maxColSteelFrac) + wsdSigmaSc * maxColSteelFrac) * agMm2 * 1e-3
               : (0.45 * fck * (1 - maxColSteelFrac) + 0.75 * fySteel * maxColSteelFrac) * agMm2 * 1e-3;
-            const isLastOverall = gIdx === gradeCandidates.length - 1 && cIdx === areaCandidates.length - 1;
-            if (maxPuCompKN > pMaxCapKN * 1.001 && (!isLastOverall || bestFallback !== null)) {
-              continue;
-            }
+            if (maxPuCompKN > pMaxCapKN * 1.001) continue;
           }
-          const testSect: Section = {
-            id: curSect.id,
-            name: curSect.name,
-            materialId: testMat.id,
-            shape: cand.shape,
-            width: cand.w,
-            depth: cand.d,
+          const testMat: Material = {
+            id: `__TMP_M${fck}`,
+            name: `M${fck} Concrete`,
+            type: 'Concrete',
+            E: Number((5 * Math.sqrt(fck)).toFixed(2)),
+            unitWeight: 25.0,
+            f_yield_or_c: fck,
+            poissonRatio: 0.2,
           };
           const cutoff = bestFallback ? Math.max(targetMaxRatio, bestFallback.ratio) : undefined;
-          const { maxRatio } = evalSection(testSect, testMat, cutoff);
-          if (!bestFallback || maxRatio < bestFallback.ratio) {
-            bestFallback = { shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio };
-          }
-          if (maxRatio <= targetMaxRatio) {
-            chosen = { shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio };
+          const { maxRatio } = evalSection(curSect, testMat, curOv, cutoff);
+          const p: Pick = { shape: isCircular ? 'Circular' : 'Rectangular', w: curSect.width, d: curSect.depth, fck, ratio: maxRatio, rcOverrides: curOv };
+          trackPick(p);
+          if (maxRatio <= 1.0) {
+            chosen = p;
             break;
           }
         }
-        if (chosen) break;
+      }
+
+      // STAGE 3: Upgrade section dimensions (+ grade + practical SP 34 detailing & IS 16172 couplers)
+      if (!chosen) {
+        const candidates: Array<{ shape: 'Rectangular' | 'Circular'; w: number; d: number; area: number }> = [];
+        if (isCircular) {
+          for (const diaMm of INDIAN_RCC_COLUMN_CIRC_SIZES_MM) {
+            if (isDuctile && diaMm < 300) continue;
+            const d = diaMm / 1000;
+            candidates.push({ shape: 'Circular', w: d, d, area: (Math.PI * d * d) / 4 });
+          }
+        } else if (f.type === 'Beam') {
+          const minPracticalDepthM = Math.min(0.6, L / 16);
+          for (const [bMm, dMm] of INDIAN_RCC_BEAM_SIZES_MM) {
+            if (isDuctile && (bMm < 200 || bMm / dMm < 0.30)) continue;
+            const w = bMm / 1000;
+            const d = dMm / 1000;
+            if (!allowDownsize && d + 0.005 < minPracticalDepthM && curRatio > 1.0) continue;
+            candidates.push({ shape: 'Rectangular', w, d, area: w * d });
+          }
+          if (candidates.length === 0) {
+            for (const [bMm, dMm] of INDIAN_RCC_BEAM_SIZES_MM) {
+              const w = bMm / 1000;
+              const d = dMm / 1000;
+              candidates.push({ shape: 'Rectangular', w, d, area: w * d });
+            }
+          }
+        } else {
+          const swapForMinorAxis = curCheck.maxMomentY > curCheck.maxMomentZ * 1.15;
+          for (const [bMm, dMm] of INDIAN_RCC_COLUMN_RECT_SIZES_MM) {
+            if (isDuctile && (Math.min(bMm, dMm) < 300 || bMm / dMm < 0.40)) continue;
+            const w0 = bMm / 1000;
+            const d0 = dMm / 1000;
+            const area = w0 * d0;
+            candidates.push({
+              shape: 'Rectangular',
+              w: swapForMinorAxis ? d0 : w0,
+              d: swapForMinorAxis ? w0 : d0,
+              area,
+            });
+            if (bMm !== dMm && (is3DBiaxial || curCheck.maxMomentY > 1e-3 || swapForMinorAxis)) {
+              candidates.push({
+                shape: 'Rectangular',
+                w: swapForMinorAxis ? w0 : d0,
+                d: swapForMinorAxis ? d0 : w0,
+                area,
+              });
+            }
+          }
+        }
+
+        const areaCandidates = allowDownsize
+          ? candidates
+          : candidates.filter((cand) => cand.area >= curArea * 0.98);
+
+        for (let gIdx = 0; gIdx < gradeCandidates.length; gIdx++) {
+          const fck = gradeCandidates[gIdx];
+          const testMat: Material =
+            Math.abs(fck - curMat.f_yield_or_c) < 0.5
+              ? curMat
+              : {
+                  id: `__TMP_M${fck}`,
+                  name: `M${fck} Concrete`,
+                  type: 'Concrete',
+                  E: Number((5 * Math.sqrt(fck)).toFixed(2)),
+                  unitWeight: 25.0,
+                  f_yield_or_c: fck,
+                  poissonRatio: 0.2,
+                };
+
+          for (let cIdx = 0; cIdx < areaCandidates.length; cIdx++) {
+            const cand = areaCandidates[cIdx];
+            if (f.type === 'Column' && maxPuCompKN > 0) {
+              const agMm2 = cand.area * 1e6;
+              const pMaxCapKN = isConcreteWSD
+                ? (getWsdSigmaCc(fck) * (1 - maxColSteelFrac) + wsdSigmaSc * maxColSteelFrac) * agMm2 * 1e-3
+                : (0.45 * fck * (1 - maxColSteelFrac) + 0.75 * fySteel * maxColSteelFrac) * agMm2 * 1e-3;
+              const isLastOverall = gIdx === gradeCandidates.length - 1 && cIdx === areaCandidates.length - 1;
+              if (maxPuCompKN > pMaxCapKN * 1.001 && (!isLastOverall || bestFallback !== null)) {
+                continue;
+              }
+            }
+            const candMinDimMm = Math.min(cand.w, cand.d) * 1000;
+            const candOv: Frame['rcOverrides'] = {
+              ...(f.rcOverrides || {}),
+              mainBarDia: pickPracticalBarDia(candMinDimMm, f.type, baseBarDia),
+              stirrupDia: Math.max(baseStirrupDia, f.type === 'Column' && candMinDimMm >= 900 ? 16 : candMinDimMm >= 600 ? 12 : baseStirrupDia),
+              stirrupLegs: Math.max(baseStirrupLegs, candMinDimMm >= 900 ? 8 : candMinDimMm >= 600 ? 6 : candMinDimMm >= 400 ? 4 : baseStirrupLegs),
+              maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : 6.0,
+              useCouplersIS16172: f.type === 'Column' ? true : undefined,
+            };
+            const testSect: Section = {
+              id: curSect.id,
+              name: curSect.name,
+              materialId: testMat.id,
+              shape: cand.shape,
+              width: cand.w,
+              depth: cand.d,
+            };
+            const cutoff = bestFallback ? Math.max(targetMaxRatio, bestFallback.ratio) : undefined;
+            const { maxRatio } = evalSection(testSect, testMat, candOv, cutoff);
+            trackPick({ shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio, rcOverrides: candOv });
+            if (maxRatio <= targetMaxRatio) {
+              chosen = { shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio, rcOverrides: candOv };
+              break;
+            }
+          }
+          if (chosen) break;
+        }
       }
 
       const finalPick =
@@ -580,9 +770,10 @@ export function optimizeRccStructure(params: {
         f.type
       );
 
-      if (finalSect.id !== f.sectionId) {
+      const ovChanged = JSON.stringify(finalPick.rcOverrides || {}) !== JSON.stringify(f.rcOverrides || {});
+      if (finalSect.id !== f.sectionId || ovChanged) {
         changedThisIter++;
-        updatedFrames.push({ ...f, sectionId: finalSect.id });
+        updatedFrames.push({ ...f, sectionId: finalSect.id, rcOverrides: finalPick.rcOverrides });
       } else {
         updatedFrames.push(f);
       }
@@ -596,26 +787,59 @@ export function optimizeRccStructure(params: {
   }
 
   const changedMembers: RccOptimizationChange[] = [];
+  const unsolvedMembers: RccUnsolvedMember[] = [];
+  let rebarOnlyCount = 0;
+  let gradeOnlyCount = 0;
+  let resizedCount = 0;
   let remainingFailCount = 0;
 
   curFrames.forEach((f) => {
     const newSect = curSections.find((s) => s.id === f.sectionId);
     const newMat = newSect ? curMaterials.find((m) => m.id === newSect.materialId) : undefined;
-    const newRatio = latestResults.frameForces[f.id]?.design?.ratio ?? 0;
+    const des = latestResults.frameForces[f.id]?.design;
+    const newRatio = des?.ratio ?? 0;
+    const newName = newSect?.name || f.sectionId;
+    const newGrade = newMat ? `M${Math.round(newMat.f_yield_or_c)}` : 'M25';
     const isConc = newMat?.type === 'Concrete';
-    if (isConc && (newRatio > 1.0 || latestResults.frameForces[f.id]?.design?.status === 'Fail')) {
+    if (isConc && (newRatio > 1.0 || des?.status === 'Fail')) {
       remainingFailCount++;
+      unsolvedMembers.push({
+        frameId: f.id,
+        memberType: f.type,
+        sectionName: newName,
+        ratio: newRatio,
+        governingForce: des?.governingForce || 'Combined',
+        remedyNote:
+          des?.remedyNote ||
+          'Add RCC shear walls/outriggers (IS 16700:2017) or switch to composite steel-concrete section (IS 11384:1985).',
+      });
     }
     const init = initialInfoByFrame[f.id];
-    const newName = newSect?.name || f.sectionId;
-    if (init && newName !== init.sectionName) {
+    const ovChanged = init && JSON.stringify(f.rcOverrides || {}) !== init.ovKey;
+    if (init && (newName !== init.sectionName || ovChanged)) {
+      const dimFromName = (nm: string) => (nm.match(/Ø?\d+(?:x\d+)?/) || [nm])[0];
+      const sameDims = dimFromName(newName) === dimFromName(init.sectionName);
+      const action: RccOptimizationChange['action'] =
+        newName === init.sectionName
+          ? 'Rebar % / Detailing'
+          : sameDims && newGrade !== init.grade
+            ? 'Concrete Grade + Rebar %'
+            : 'Size + Grade + Rebar %';
+      if (action === 'Rebar % / Detailing') rebarOnlyCount++;
+      else if (action === 'Concrete Grade + Rebar %') gradeOnlyCount++;
+      else resizedCount++;
       changedMembers.push({
         frameId: f.id,
         memberType: f.type,
+        action,
         oldSectionName: init.sectionName,
         newSectionName: newName,
         oldGrade: init.grade,
-        newGrade: newMat ? `M${Math.round(newMat.f_yield_or_c)}` : init.grade,
+        newGrade,
+        oldPtPct: init.ptPct,
+        newPtPct: des?.ptProvided ?? des?.ptRequired ?? 0,
+        mainBarsText: des?.mainBarsText,
+        shearStirrupsText: des?.shearStirrupsText,
         oldRatio: init.ratio,
         newRatio,
       });
@@ -628,6 +852,10 @@ export function optimizeRccStructure(params: {
     materials: curMaterials,
     results: latestResults,
     changedMembers,
+    rebarOnlyCount,
+    gradeOnlyCount,
+    resizedCount,
+    unsolvedMembers,
     iterations,
     remainingFailCount,
   };

@@ -1150,6 +1150,19 @@ function designSteelMember(
     governingForce === 'Slenderness' ? klrGov :
     (bendZGovern ? maxMomentZ : maxMomentY);
 
+  let steelRemedy: string | undefined;
+  if (ratio > 1.0) {
+    if (governingForce === 'Slenderness') {
+      steelRemedy = `IS 800:2007 Table 3 (KL/r=${klrGov.toFixed(0)} > ${slendernessLimit}): increase section radius of gyration (SHS/CHS/BOX), add intermediate bracing/restraint, or shorten unbraced length.`;
+    } else if (governingForce === 'LTB') {
+      steelRemedy = `IS 800:2007 Cl. 8.2.2 LTB: add lateral purlin/decking restraint, select wider-flange WPB/PG/BOX section, or upgrade to IS 2062 E350–E450.`;
+    } else if (governingForce === 'Shear') {
+      steelRemedy = `IS 800:2007 Cl. 8.4 Shear: thicken web/add intermediate web stiffeners, step to heavier welded PG/BOX girder, or upgrade steel grade (IS 2062 E350–E450).`;
+    } else {
+      steelRemedy = `IS 800:2007 / IS 2062 E450 limit reached: step to welded BOX mega-column, add bracing/outrigger core (IS 1893:2016), or switch to composite CFST/encased column (IS 11384:1985).`;
+    }
+  }
+
   return {
     ratio,
     status: ratio <= 1.0 ? 'Pass' : 'Fail',
@@ -1170,6 +1183,8 @@ function designSteelMember(
     endSupportDepthJ: options?.endSupportDepthJ,
     isCantilever: options?.isCantilever,
     detail: `${detailStr}. (Steel Code: ${steelCode}, Fy = ${Fy} MPa)`,
+    remedyNote: steelRemedy,
+    codeReferences: 'IS 800:2007, IS 808:1989, IS 2062:2011, IS 4923' + (ratio > 1.0 ? ', IS 11384:1985, IS 1893:2016' : ''),
   };
 }
 
@@ -1510,15 +1525,25 @@ export function checkFrameCapacity(
   const b_mm = props.b * 1000;
   const isColumn = frame.type === 'Column';
 
+  // IS 456 Table 21 (extrapolated smoothly for HSC M45–M100 per IS 10262:2019 / IS 16700:2017)
   const getWsdSigmaCbc = (fc: number) =>
-    fc <= 15 ? 5.0 : fc <= 20 ? 7.0 : fc <= 25 ? 8.5 : fc <= 30 ? 10.0 : fc <= 35 ? 11.5 : 13.0;
+    fc <= 15 ? 5.0
+    : fc <= 20 ? 7.0
+    : fc <= 25 ? 8.5
+    : fc <= 30 ? 10.0
+    : fc <= 35 ? 11.5
+    : fc <= 40 ? 13.0
+    : 13.0 + (fc - 40) * 0.3;
+
+  const rcOv = frame.rcOverrides;
+  const isDuctileMember = Boolean(rcOv?.ductileIS13920 ?? designSpecs?.ductileIS13920);
 
   if (!isColumn) {
-    // --- RC BEAM DESIGN (ETABS / STAAD / IS 456 Cl. 22.6, 23.2, 26.5, 38, 40, 41) ---
+    // --- RC BEAM DESIGN (ETABS / STAAD / IS 456 Cl. 22.6, 23.2, 26.5, 38, 40, 41; IS 13920 Cl. 6.2; SP 16; SP 34) ---
     const clearCover = designSpecs?.clearCoverBeam || 25;
-    const barDia = designSpecs?.mainBarDiaBeam || 16;
-    const stirrupDiaDefault = designSpecs?.stirrupDia || 8;
-    const stirrupLegsDefault = designSpecs?.stirrupLegs || 2;
+    const barDia = rcOv?.mainBarDia || designSpecs?.mainBarDiaBeam || 16;
+    const stirrupDiaDefault = rcOv?.stirrupDia || designSpecs?.stirrupDia || 8;
+    const stirrupLegsDefault = rcOv?.stirrupLegs || designSpecs?.stirrupLegs || 2;
 
     const d_prime = clearCover + stirrupDiaDefault + barDia / 2;
     const d_mm = Math.max(40, h_mm - d_prime);
@@ -1543,7 +1568,12 @@ export function checkFrameCapacity(
     const M_bal_wsd = 0.5 * sigmaCbc * kBal * jBal * b_mm * d_mm * d_mm * 1e-6;
 
     const astMin = (0.85 * b_mm * d_mm) / fy;
-    const astMax = 0.04 * b_mm * h_mm;
+    // IS 456 Cl. 26.5.1.1(b): max 4% tension/compression steel; IS 13920:2016 Cl. 6.2.2: max 2.5% ductile beams
+    const maxBeamSteelFrac = Math.min(
+      isDuctileMember ? 0.025 : 0.04,
+      Math.max(0.01, (rcOv?.maxSteelPct ?? (isDuctileMember ? 2.5 : 4.0)) / 100)
+    );
+    const astMax = maxBeamSteelFrac * b_mm * h_mm;
 
     // Exact IS 456 Cl. 38.1 / Fig. 23A compression steel stress at xu = xu_max
     const xuMax_mm = xu_max_over_d * d_mm;
@@ -1832,6 +1862,12 @@ export function checkFrameCapacity(
       if (b_mm >= 300) {
         candidates.push([10, Math.max(6, chosenStirrupLegs)], [12, Math.max(6, chosenStirrupLegs)]);
       }
+      if (b_mm >= 450) {
+        candidates.push([16, Math.max(4, chosenStirrupLegs)], [16, Math.max(6, chosenStirrupLegs)]);
+      }
+      if (b_mm >= 600) {
+        candidates.push([12, Math.max(8, chosenStirrupLegs)], [16, Math.max(8, chosenStirrupLegs)]);
+      }
       for (const [tryDia, tryLegs] of candidates) {
         if (tryDia < chosenStirrupDia && tryLegs <= chosenStirrupLegs) continue;
         const resTry = evalStirrupSpacing(tryDia, tryLegs);
@@ -1898,6 +1934,29 @@ export function checkFrameCapacity(
       shear_ratio > bending_ratio ? 'Shear' : 'Bending';
     const design_Vn = (tau_c_max * b_mm * d_mm) / 1000;
     const ldWarn = !deflectionPass ? `L/d serviceability note: ${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)} (Cl. 23.2.1).` : undefined;
+    const ductileBeamNote =
+      isDuctileMember && (b_mm < 200 || b_mm / Math.max(1, h_mm) < 0.3)
+        ? `IS 13920 Cl. 6.1.1/6.1.2 advisory: b=${Math.round(b_mm)}mm or b/D=${(b_mm / Math.max(1, h_mm)).toFixed(2)} below 200mm / 0.30.`
+        : undefined;
+    const combinedBeamNote = [ldWarn, ductileBeamNote].filter(Boolean).join(' ') || undefined;
+    let beamRemedy: string | undefined;
+    if (ratio > 1.0) {
+      if (tau_v > tau_c_max) {
+        beamRemedy = `IS 456 Table 20 (τ_ve=${tau_v.toFixed(2)} > τ_c,max=${tau_c_max.toFixed(2)} MPa): widen beam b or deepen D, add shear haunch, or switch to post-tensioned beam (IS 1343:2012) / composite girder (IS 11384:1985).`;
+      } else if (shear_ratio > bending_ratio) {
+        beamRemedy = `SP 34 / IS 456 Cl. 40 stirrup congestion (<75 mm c/c): widen beam b for 6L/8L-T12/T16 stirrups, deepen D, or add shear haunch.`;
+      } else {
+        beamRemedy = `${isDuctileMember ? 'IS 13920 Cl. 6.2.2 (2.5%)' : 'IS 456 Cl. 26.5.1.1 (4.0%)'} steel limit reached: deepen beam D, upgrade concrete grade (IS 10262 / IS 16700), add intermediate support/transfer truss, or use PT (IS 1343:2012) / composite beam (IS 11384:1985).`;
+      }
+    }
+    const beamCodeRefs = [
+      'IS 456:2000',
+      'SP 16:1980',
+      'SP 34:1987',
+      isDuctileMember ? 'IS 13920:2016' : null,
+      fck > 60 ? 'IS 10262:2019 (HSC), IS 16700:2017' : null,
+      ratio > 1.0 ? 'IS 1343:2012, IS 11384:1985' : null,
+    ].filter(Boolean).join(', ');
 
     return {
       ratio,
@@ -1947,17 +2006,19 @@ export function checkFrameCapacity(
       endSupportDepthJ: steelOptions?.endSupportDepthJ,
       isCantilever,
       is3DBiaxial: is3DModel,
-      steelRatioNote: ldWarn,
+      steelRatioNote: combinedBeamNote,
+      remedyNote: beamRemedy,
+      codeReferences: beamCodeRefs,
     };
   }
 
-  // --- RC COLUMN DESIGN (IS 456 Cl. 25.1.3, 25.4, 26.5.3, 39.3, 39.5, 39.6, 39.7, 40.2.2, ETABS/STAAD parity) ---
+  // --- RC COLUMN DESIGN (IS 456 Cl. 25.1.3, 25.4, 26.5.3, 39.3, 39.5, 39.6, 39.7, 40.2.2; IS 13920 Cl. 7; IS 16172; SP 16; SP 34) ---
   const clearCover = designSpecs?.clearCoverColumn || 40;
-  const barDia = designSpecs?.mainBarDiaColumn || 20;
-  const stdTieSizes = [6, 8, 10, 12];
+  const barDia = rcOv?.mainBarDia || designSpecs?.mainBarDiaColumn || 20;
+  const stdTieSizes = [6, 8, 10, 12, 16];
   const minTieDia = stdTieSizes.find((s) => s >= Math.max(6, barDia / 4)) || Math.ceil(barDia / 4);
-  const stirrupDia = Math.max(designSpecs?.stirrupDia || 8, minTieDia);
-  const stirrupLegs = designSpecs?.stirrupLegs || 2;
+  const stirrupDia = Math.max(rcOv?.stirrupDia || designSpecs?.stirrupDia || 8, minTieDia);
+  const stirrupLegs = rcOv?.stirrupLegs || designSpecs?.stirrupLegs || 2;
   const isCircular = section.shape === 'Circular';
   const Ag_mm2 = props.A * 1e6;
   const d_prime = clearCover + stirrupDia + barDia / 2;
@@ -2008,7 +2069,19 @@ export function checkFrameCapacity(
   const oneAxisMinEcc = designSpecs?.oneAxisMinEccentricity !== false;
   const singleBarAreaCol = (Math.PI * barDia * barDia) / 4;
   const minBarCount = isCircular ? 6 : 4;
-  const maxColSteelPct = designSpecs?.ductileIS13920 ? 4.0 : (designSpecs?.maxColumnSteelPct || 6.0);
+  const allowCouplers = Boolean(rcOv?.useCouplersIS16172);
+  const maxColSteelPct = Math.min(
+    6.0,
+    Math.max(
+      0.8,
+      rcOv?.maxSteelPct ??
+        (allowCouplers
+          ? 6.0
+          : isDuctileMember
+            ? 4.0
+            : (designSpecs?.maxColumnSteelPct ?? 6.0))
+    )
+  );
 
   const checkColumnInteraction = (ptPct: number, numBarsHint?: number) => {
     const Asc = (ptPct / 100) * Ag_mm2;
@@ -2043,7 +2116,9 @@ export function checkFrameCapacity(
         : fck <= 45 ? 11.0
         : fck <= 50 ? 12.0
         : fck <= 55 ? 13.0
-        : 14.0;
+        : fck <= 55 ? 13.0
+        : fck <= 60 ? 14.0
+        : 14.0 + (fck - 60) * 0.2;
       const sigmaSc = fy <= 250 ? 130 : 190;
       const sigmaCbc = getWsdSigmaCbc(fck);
       const mMod = 280 / (3 * sigmaCbc);
@@ -2248,6 +2323,12 @@ export function checkFrameCapacity(
     if (leastLateralDim >= 400) {
       tieCands.push([10, Math.max(6, stirrupLegs)], [12, Math.max(6, stirrupLegs)]);
     }
+    if (leastLateralDim >= 600) {
+      tieCands.push([12, Math.max(8, stirrupLegs)], [16, Math.max(6, stirrupLegs)]);
+    }
+    if (leastLateralDim >= 900) {
+      tieCands.push([16, Math.max(8, stirrupLegs)]);
+    }
     for (const [tDia, tLegs] of tieCands) {
       if (tDia < stirrupDia && tLegs <= stirrupLegs) continue;
       const candRes = evalColTie(tDia, tLegs);
@@ -2275,6 +2356,27 @@ export function checkFrameCapacity(
     ptRequired > 4.0 && ptRequired <= maxColSteelPct
       ? '>4.0% steel: stagger laps or use mechanical couplers (IS 16172 / IS 456 Amd. 5).'
       : undefined;
+  let colRemedy: string | undefined;
+  if (ratio > 1.0) {
+    if (slendernessLimitUtil > Math.max(provCheck.interaction, columnShearRatio)) {
+      colRemedy = `IS 456 Cl. 25.3.1 (slenderness > 60): increase least lateral dimension, reduce unsupported height lu with tie beam/bracing, or brace frame with RCC shear wall (IS 16700:2017).`;
+    } else if (columnShearRatio > provCheck.interaction && tau_v_col > tau_c_max_col) {
+      colRemedy = `IS 456 Table 20 (τ_v=${tau_v_col.toFixed(2)} > τ_c,max=${tau_c_max_col.toFixed(2)} MPa): enlarge column cross-section or shift lateral shear to RCC shear walls / core (IS 13920:2016 Cl. 10 / IS 1893:2016).`;
+    } else if (Pu_comp > provCheck.Puz) {
+      colRemedy = `IS 456 Cl. 39.6 / IS 16700: axial load (${Pu_comp.toFixed(0)} kN) exceeds squash load (${provCheck.Puz.toFixed(0)} kN) at max steel — add RCC shear walls/core, outrigger/belt trusses, composite CFST/encased column (IS 11384:1985), or enlarge mega-column.`;
+    } else {
+      colRemedy = `${isDuctileMember && !allowCouplers ? 'IS 13920 Cl. 7 (4.0%)' : 'IS 456 Cl. 26.5.3.1 (6.0% w/ IS 16172 couplers)'} steel limit reached: deepen column in bending plane, upgrade concrete grade (IS 10262 / IS 16700), add shear walls/outriggers (IS 16700:2017), or use composite column (IS 11384:1985).`;
+    }
+  }
+  const colCodeRefs = [
+    'IS 456:2000',
+    'SP 16:1980',
+    'SP 34:1987',
+    ptRequired > 4.0 || allowCouplers ? 'IS 16172' : null,
+    isDuctileMember ? 'IS 13920:2016' : null,
+    fck > 60 ? 'IS 10262:2019 (HSC), IS 16700:2017' : null,
+    ratio > 1.0 ? 'IS 16700:2017, IS 11384:1985, IS 1893:2016' : null,
+  ].filter(Boolean).join(', ');
 
   const axialShare = Pu_comp / Math.max(1, provCheck.Pu0);
   const momentShare = provCheck.Mux_eff / Math.max(0.1, provCheck.Mux1);
@@ -2332,6 +2434,8 @@ export function checkFrameCapacity(
     eAddZMm: eAddBaseZ_mm,
     eAddYMm: eAddBaseY_mm,
     steelRatioNote: couplerNote,
+    remedyNote: colRemedy,
+    codeReferences: colCodeRefs,
   };
 }
 

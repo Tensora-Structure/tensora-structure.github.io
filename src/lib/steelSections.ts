@@ -66,6 +66,15 @@ export const STEEL_MATERIAL_PRESETS: Omit<Material, 'id'>[] = [
     poissonRatio: 0.30,
   },
   {
+    name: 'IS 2062 E450 Steel',
+    type: 'Steel',
+    E: 200,
+    unitWeight: 78.5,
+    f_yield_or_c: 450,
+    fu: 590,
+    poissonRatio: 0.30,
+  },
+  {
     name: 'Tata Structura YSt 240 (IS 4923)',
     type: 'Steel',
     E: 200,
@@ -203,6 +212,13 @@ export const STEEL_CATALOG: SteelCatalogEntry[] = [
   { designation: 'PG 900x350x16x28', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 900, b_mm: 350, tw_mm: 16.0, tf_mm: 28.0, isWelded: true, massKgPerM: 263.1 },
   { designation: 'PG 1000x400x16x32', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 1000, b_mm: 400, tw_mm: 16.0, tf_mm: 32.0, isWelded: true, massKgPerM: 317.4 },
   { designation: 'PG 1200x450x18x36', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 1200, b_mm: 450, tw_mm: 18.0, tf_mm: 36.0, isWelded: true, massKgPerM: 412.1 },
+  { designation: 'PG 1400x500x22x40', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 1400, b_mm: 500, tw_mm: 22.0, tf_mm: 40.0, isWelded: true, massKgPerM: 542.0 },
+  { designation: 'PG 1600x600x25x50', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 1600, b_mm: 600, tw_mm: 25.0, tf_mm: 50.0, isWelded: true, massKgPerM: 765.4 },
+  // --- IS 800 Welded Built-Up Supertall Mega Box Columns ---
+  { designation: 'BOX 800x800x32', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'HollowRect', h_mm: 800, b_mm: 800, t_mm: 32.0, isWelded: true, massKgPerM: 771.7 },
+  { designation: 'BOX 1000x1000x40', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'HollowRect', h_mm: 1000, b_mm: 1000, t_mm: 40.0, isWelded: true, massKgPerM: 1205.8 },
+  { designation: 'BOX 1200x1200x50', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'HollowRect', h_mm: 1200, b_mm: 1200, t_mm: 50.0, isWelded: true, massKgPerM: 1805.5 },
+  { designation: 'BOX 1500x1500x60', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'HollowRect', h_mm: 1500, b_mm: 1500, t_mm: 60.0, isWelded: true, massKgPerM: 2713.0 },
 ];
 
 export function catalogEntryToSection(entry: SteelCatalogEntry, materialId: string, id?: string): Section {

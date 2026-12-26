@@ -31,6 +31,7 @@ const INDIAN_STEEL_GRADES: ReadonlyArray<{ fy: number; fu: number; name: string 
   { fy: 300, fu: 440, name: 'IS 2062 E300 Steel' },
   { fy: 350, fu: 490, name: 'Fe 345 / E350 Steel (IS 2062)' },
   { fy: 410, fu: 540, name: 'IS 2062 E410 Steel' },
+  { fy: 450, fu: 590, name: 'IS 2062 E450 Steel' },
 ];
 
 function getOrCreateSteelMaterial(fy: number, fu: number, name: string, existing: Material[]): Material {

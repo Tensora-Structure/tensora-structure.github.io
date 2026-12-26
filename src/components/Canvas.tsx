@@ -1569,7 +1569,7 @@ export default function Canvas({
         const dResult = results.frameForces[frame.id]?.design || fForces.design;
         let color = '#06b6d4'; // Cyan <= 0.50
         if (dResult) {
-          if (dResult.ratio > 1.0) color = '#ef4444';       // Red > 1.00 (Fail)
+          if (dResult.status === 'Fail' || dResult.ratio > 1.0) color = '#ef4444'; // Red > 1.00 (Fail)
           else if (dResult.ratio > 0.90) color = '#f97316'; // Orange 0.90 - 1.00
           else if (dResult.ratio > 0.70) color = '#eab308'; // Yellow 0.70 - 0.90
           else if (dResult.ratio > 0.50) color = '#22c55e'; // Green 0.50 - 0.70
