@@ -522,89 +522,414 @@ function distributeSlabLoadsToFrames(
   return { loadsMap: map, slabSupportedFrameIds };
 }
 
+interface SkylinePattern {
+  numRedDof: number;
+  nActive: number;
+  redToActive: Int32Array;
+  activeToRed: Int32Array;
+  oldToNew: Int32Array;
+  newToOld: Int32Array;
+  topRow: Int32Array;
+  colStart: Int32Array;
+  nnz: number;
+}
+
+interface SkylineFactor {
+  pattern: SkylinePattern;
+  val: Float64Array;
+  scale: Float64Array;
+}
+
+const MAX_SKYLINE_NNZ = 60_000_000; // ~480 MB Float64Array safety cap
+
+function computeMemberProjectedDofs(
+  dofs: number[],
+  diagMap: DiaphragmConstraintMap,
+  redToActive: Int32Array
+): number[] {
+  const seen = new Set<number>();
+  if (!diagMap.active) {
+    for (let i = 0; i < dofs.length; i++) {
+      const a = redToActive[dofs[i]];
+      if (a >= 0) seen.add(a);
+    }
+  } else {
+    for (let i = 0; i < dofs.length; i++) {
+      const terms = diagMap.fullToReduced[dofs[i]];
+      for (let t = 0; t < terms.length; t++) {
+        const a = redToActive[terms[t].idx];
+        if (a >= 0) seen.add(a);
+      }
+    }
+  }
+  return Array.from(seen);
+}
+
 /**
- * Gaussian elimination with scaled partial pivoting supporting multiple Right-Hand-Side columns in one factorization!
+ * Builds an upper-triangular column-profile (skyline) sparsity pattern with
+ * Reverse Cuthill-McKee (RCM) bandwidth reduction over active reduced DOFs.
  */
-function solveLinearSystemMultiRHS(A: number[][], rhsList: number[][]): number[][] | null {
-  const n = A.length;
-  const mCols = rhsList.length;
-  if (n === 0) return rhsList.map(() => []);
-
-  const a = A.map((row) => [...row]);
-  const B = rhsList.map((col) => [...col]);
-
-  const rowScale = Array(n).fill(1);
-  for (let i = 0; i < n; i++) {
-    let maxRow = 0;
-    for (let j = 0; j < n; j++) {
-      const val = Math.abs(a[i][j]);
-      if (val > maxRow) maxRow = val;
+function buildSkylinePattern(
+  diagMap: DiaphragmConstraintMap,
+  reducedLocked: boolean[],
+  zeroLockMask: boolean[] | null,
+  memberList: MemberAssemblyData[]
+): SkylinePattern | null {
+  const numRedDof = diagMap.reducedDofCount;
+  const redToActive = new Int32Array(numRedDof).fill(-1);
+  let nActive = 0;
+  for (let r = 0; r < numRedDof; r++) {
+    if (!reducedLocked[r] && !(zeroLockMask && zeroLockMask[r])) {
+      redToActive[r] = nActive++;
     }
-    if (maxRow < 1e-12) return null;
-    rowScale[i] = maxRow;
+  }
+  const activeToRed = new Int32Array(nActive);
+  for (let r = 0; r < numRedDof; r++) {
+    const a = redToActive[r];
+    if (a >= 0) activeToRed[a] = r;
   }
 
-  for (let i = 0; i < n; i++) {
-    let maxRatio = 0;
-    let maxRow = i;
-    for (let k = i; k < n; k++) {
-      const ratio = Math.abs(a[k][i]) / rowScale[k];
-      if (ratio > maxRatio) {
-        maxRatio = ratio;
-        maxRow = k;
-      }
-    }
+  if (nActive === 0) {
+    return {
+      numRedDof,
+      nActive: 0,
+      redToActive,
+      activeToRed,
+      oldToNew: new Int32Array(0),
+      newToOld: new Int32Array(0),
+      topRow: new Int32Array(0),
+      colStart: new Int32Array(1),
+      nnz: 0,
+    };
+  }
 
-    if (maxRatio < 1e-11 || Math.abs(a[maxRow][i]) < 1e-12) {
-      return null;
-    }
-
-    if (maxRow !== i) {
-      const tmpRow = a[maxRow];
-      a[maxRow] = a[i];
-      a[i] = tmpRow;
-
-      for (let rhsIdx = 0; rhsIdx < mCols; rhsIdx++) {
-        const tmpB = B[rhsIdx][maxRow];
-        B[rhsIdx][maxRow] = B[rhsIdx][i];
-        B[rhsIdx][i] = tmpB;
-      }
-
-      const tmpS = rowScale[maxRow];
-      rowScale[maxRow] = rowScale[i];
-      rowScale[i] = tmpS;
-    }
-
-    const pivot = a[i][i];
-    for (let k = i + 1; k < n; k++) {
-      const factor = a[k][i] / pivot;
-      if (Math.abs(factor) < 1e-16) continue;
-      a[k][i] = 0;
-      for (let j = i + 1; j < n; j++) {
-        a[k][j] -= factor * a[i][j];
-      }
-      for (let rhsIdx = 0; rhsIdx < mCols; rhsIdx++) {
-        B[rhsIdx][k] -= factor * B[rhsIdx][i];
+  const adj: Set<number>[] = Array.from({ length: nActive }, () => new Set<number>());
+  const memActiveDofs: number[][] = new Array(memberList.length);
+  for (let mIdx = 0; mIdx < memberList.length; mIdx++) {
+    const uList = computeMemberProjectedDofs(memberList[mIdx].dofs, diagMap, redToActive);
+    memActiveDofs[mIdx] = uList;
+    for (let i = 0; i < uList.length; i++) {
+      const ui = uList[i];
+      for (let j = i + 1; j < uList.length; j++) {
+        const uj = uList[j];
+        adj[ui].add(uj);
+        adj[uj].add(ui);
       }
     }
   }
 
-  const solutions: number[][] = Array.from({ length: mCols }, () => Array(n).fill(0));
-  for (let rhsIdx = 0; rhsIdx < mCols; rhsIdx++) {
-    const b = B[rhsIdx];
-    const x = solutions[rhsIdx];
-    for (let i = n - 1; i >= 0; i--) {
-      let sum = b[i];
-      for (let j = i + 1; j < n; j++) {
-        sum -= a[i][j] * x[j];
+  // Reverse Cuthill-McKee ordering
+  const degree = new Int32Array(nActive);
+  const adjArr: number[][] = new Array(nActive);
+  for (let i = 0; i < nActive; i++) {
+    const arr = Array.from(adj[i]);
+    degree[i] = arr.length;
+    adjArr[i] = arr;
+  }
+  for (let i = 0; i < nActive; i++) {
+    adjArr[i].sort((a, b) => degree[a] - degree[b] || a - b);
+  }
+
+  const visited = new Uint8Array(nActive);
+  const cmOrder = new Int32Array(nActive);
+  let cmPos = 0;
+  const queue = new Int32Array(nActive);
+
+  while (cmPos < nActive) {
+    let start = -1;
+    let minDeg = Infinity;
+    for (let i = 0; i < nActive; i++) {
+      if (!visited[i] && degree[i] < minDeg) {
+        minDeg = degree[i];
+        start = i;
       }
-      if (Math.abs(a[i][i]) < 1e-12) return null;
-      x[i] = sum / a[i][i];
-      if (!Number.isFinite(x[i])) return null;
+    }
+    if (start < 0) break;
+    let qHead = 0;
+    let qTail = 0;
+    visited[start] = 1;
+    queue[qTail++] = start;
+    while (qHead < qTail) {
+      const u = queue[qHead++];
+      cmOrder[cmPos++] = u;
+      const nbrs = adjArr[u];
+      for (let k = 0; k < nbrs.length; k++) {
+        const v = nbrs[k];
+        if (!visited[v]) {
+          visited[v] = 1;
+          queue[qTail++] = v;
+        }
+      }
     }
   }
 
-  return solutions;
+  const newToOld = new Int32Array(nActive);
+  const oldToNew = new Int32Array(nActive);
+  for (let k = 0; k < nActive; k++) {
+    const oldIdx = cmOrder[nActive - 1 - k];
+    newToOld[k] = oldIdx;
+    oldToNew[oldIdx] = k;
+  }
+
+  const topRow = new Int32Array(nActive);
+  for (let j = 0; j < nActive; j++) topRow[j] = j;
+  for (let mIdx = 0; mIdx < memActiveDofs.length; mIdx++) {
+    const uList = memActiveDofs[mIdx];
+    if (uList.length === 0) continue;
+    let minNew = nActive;
+    for (let i = 0; i < uList.length; i++) {
+      const p = oldToNew[uList[i]];
+      if (p < minNew) minNew = p;
+    }
+    for (let i = 0; i < uList.length; i++) {
+      const p = oldToNew[uList[i]];
+      if (minNew < topRow[p]) topRow[p] = minNew;
+    }
+  }
+
+  const colStart = new Int32Array(nActive + 1);
+  let running = 0;
+  for (let j = 0; j < nActive; j++) {
+    colStart[j] = running;
+    running += j - topRow[j] + 1;
+    if (running > MAX_SKYLINE_NNZ) return null;
+  }
+  colStart[nActive] = running;
+
+  return {
+    numRedDof,
+    nActive,
+    redToActive,
+    activeToRed,
+    oldToNew,
+    newToOld,
+    topRow,
+    colStart,
+    nnz: running,
+  };
+}
+
+/**
+ * Assembles member stiffness matrices directly into the symmetric skyline Float64Array,
+ * applies Jacobi diagonal scaling, and runs exact Cholesky R^T R factorization.
+ * By Sylvester's law of inertia, any non-positive pivot guarantees singularity or buckling.
+ */
+function assembleAndFactorSkyline(
+  pattern: SkylinePattern,
+  diagMap: DiaphragmConstraintMap,
+  memberList: MemberAssemblyData[],
+  memberKgList: (number[][] | null)[] | null
+): { factor: SkylineFactor | null; reason?: 'buckled' | 'singular' } {
+  const { nActive, redToActive, oldToNew, topRow, colStart, nnz } = pattern;
+  if (nActive === 0) {
+    return { factor: { pattern, val: new Float64Array(0), scale: new Float64Array(0) } };
+  }
+
+  const val = new Float64Array(nnz);
+  const diagOrig = new Float64Array(nActive);
+
+  for (let mIdx = 0; mIdx < memberList.length; mIdx++) {
+    const mem = memberList[mIdx];
+    const kEl = mem.kGlobal;
+    const kg = memberKgList ? memberKgList[mIdx] : null;
+    const dofs = mem.dofs;
+
+    if (!diagMap.active) {
+      const mapped = new Int32Array(12);
+      for (let i = 0; i < 12; i++) {
+        const a = redToActive[dofs[i]];
+        mapped[i] = a >= 0 ? oldToNew[a] : -1;
+      }
+      for (let r = 0; r < 12; r++) {
+        const pr = mapped[r];
+        if (pr < 0) continue;
+        const kr = kEl[r];
+        const kgr = kg ? kg[r] : null;
+        for (let c = 0; c < 12; c++) {
+          const pc = mapped[c];
+          if (pc < 0 || pr > pc) continue;
+          const v = kgr ? kr[c] + kgr[c] : kr[c];
+          if (pr === pc) diagOrig[pr] += v;
+          val[colStart[pc] + (pr - topRow[pc])] += v;
+        }
+      }
+    } else {
+      const termLists: { pr: number; coeff: number }[][] = new Array(12);
+      for (let i = 0; i < 12; i++) {
+        const terms = diagMap.fullToReduced[dofs[i]];
+        const mappedTerms: { pr: number; coeff: number }[] = [];
+        for (let t = 0; t < terms.length; t++) {
+          const a = redToActive[terms[t].idx];
+          if (a >= 0) mappedTerms.push({ pr: oldToNew[a], coeff: terms[t].coeff });
+        }
+        termLists[i] = mappedTerms;
+      }
+      for (let r = 0; r < 12; r++) {
+        const tiList = termLists[r];
+        if (tiList.length === 0) continue;
+        const kr = kEl[r];
+        const kgr = kg ? kg[r] : null;
+        for (let c = 0; c < 12; c++) {
+          const tjList = termLists[c];
+          if (tjList.length === 0) continue;
+          const kij = kgr ? kr[c] + kgr[c] : kr[c];
+          if (kij === 0) continue;
+          for (let ti = 0; ti < tiList.length; ti++) {
+            const pti = tiList[ti];
+            for (let tj = 0; tj < tjList.length; tj++) {
+              const ptj = tjList[tj];
+              if (pti.pr > ptj.pr) continue;
+              const v = pti.coeff * kij * ptj.coeff;
+              if (pti.pr === ptj.pr) diagOrig[pti.pr] += v;
+              val[colStart[ptj.pr] + (pti.pr - topRow[ptj.pr])] += v;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const scale = new Float64Array(nActive);
+  for (let j = 0; j < nActive; j++) {
+    const dj = diagOrig[j];
+    if (!Number.isFinite(dj) || dj <= 1e-12) {
+      return { factor: null, reason: dj <= 0 ? 'buckled' : 'singular' };
+    }
+    scale[j] = 1.0 / Math.sqrt(dj);
+  }
+
+  for (let j = 0; j < nActive; j++) {
+    const tj = topRow[j];
+    const csJ = colStart[j];
+    const sj = scale[j];
+    const height = j - tj;
+    for (let m = 0; m <= height; m++) {
+      val[csJ + m] *= scale[tj + m] * sj;
+    }
+  }
+
+  for (let j = 0; j < nActive; j++) {
+    const tj = topRow[j];
+    const csJ = colStart[j];
+    const height = j - tj;
+    for (let i = tj; i < j; i++) {
+      const ti = topRow[i];
+      const csI = colStart[i];
+      const ks = ti > tj ? ti : tj;
+      let sum = val[csJ + (i - tj)];
+      const offI = csI + (ks - ti);
+      const offJ = csJ + (ks - tj);
+      const cnt = i - ks;
+      for (let m = 0; m < cnt; m++) {
+        sum -= val[offI + m] * val[offJ + m];
+      }
+      val[csJ + (i - tj)] = sum / val[csI + (i - ti)];
+    }
+    let diagSum = val[csJ + height];
+    for (let m = 0; m < height; m++) {
+      const rv = val[csJ + m];
+      diagSum -= rv * rv;
+    }
+    if (!Number.isFinite(diagSum) || diagSum <= 1e-13) {
+      return { factor: null, reason: diagSum <= 0 ? 'buckled' : 'singular' };
+    }
+    val[csJ + height] = Math.sqrt(diagSum);
+  }
+
+  return { factor: { pattern, val, scale } };
+}
+
+function solveSkylineRHS(
+  factor: SkylineFactor,
+  diagMap: DiaphragmConstraintMap,
+  F_full: number[]
+): number[] | null {
+  const { pattern, val, scale } = factor;
+  const { numRedDof, nActive, redToActive, activeToRed, oldToNew, newToOld, topRow, colStart } = pattern;
+  if (nActive === 0) return expandDisplacementFromReduced(Array(numRedDof).fill(0), diagMap);
+
+  const b = new Float64Array(nActive);
+  const numDof = F_full.length;
+  if (!diagMap.active) {
+    for (let d = 0; d < numDof; d++) {
+      const fv = F_full[d];
+      if (fv === 0) continue;
+      const a = redToActive[d];
+      if (a >= 0) b[oldToNew[a]] = fv;
+    }
+  } else {
+    for (let d = 0; d < numDof; d++) {
+      const fv = F_full[d];
+      if (fv === 0) continue;
+      const terms = diagMap.fullToReduced[d];
+      for (let t = 0; t < terms.length; t++) {
+        const a = redToActive[terms[t].idx];
+        if (a >= 0) b[oldToNew[a]] += terms[t].coeff * fv;
+      }
+    }
+  }
+
+  for (let j = 0; j < nActive; j++) b[j] *= scale[j];
+
+  // Forward substitution: R^T * y = b
+  for (let j = 0; j < nActive; j++) {
+    const tj = topRow[j];
+    const csJ = colStart[j];
+    const height = j - tj;
+    let sum = b[j];
+    for (let m = 0; m < height; m++) sum -= val[csJ + m] * b[tj + m];
+    b[j] = sum / val[csJ + height];
+  }
+
+  // Back substitution: R * x = y
+  for (let j = nActive - 1; j >= 0; j--) {
+    const tj = topRow[j];
+    const csJ = colStart[j];
+    const height = j - tj;
+    const xj = b[j] / val[csJ + height];
+    b[j] = xj;
+    for (let m = 0; m < height; m++) b[tj + m] -= val[csJ + m] * xj;
+  }
+
+  const uRed = Array(numRedDof).fill(0);
+  for (let j = 0; j < nActive; j++) {
+    const xVal = b[j] * scale[j];
+    if (!Number.isFinite(xVal)) return null;
+    uRed[activeToRed[newToOld[j]]] = xVal;
+  }
+  return expandDisplacementFromReduced(uRed, diagMap);
+}
+
+function computeReducedElasticDiagonal(
+  diagMap: DiaphragmConstraintMap,
+  memberList: MemberAssemblyData[]
+): Float64Array {
+  const redDiag = new Float64Array(diagMap.reducedDofCount);
+  for (let mIdx = 0; mIdx < memberList.length; mIdx++) {
+    const mem = memberList[mIdx];
+    const kEl = mem.kGlobal;
+    const dofs = mem.dofs;
+    if (!diagMap.active) {
+      for (let r = 0; r < 12; r++) redDiag[dofs[r]] += kEl[r][r];
+    } else {
+      for (let r = 0; r < 12; r++) {
+        const tiList = diagMap.fullToReduced[dofs[r]];
+        for (let c = 0; c < 12; c++) {
+          const kij = kEl[r][c];
+          if (kij === 0) continue;
+          const tjList = diagMap.fullToReduced[dofs[c]];
+          for (let ti = 0; ti < tiList.length; ti++) {
+            const pti = tiList[ti];
+            for (let tj = 0; tj < tjList.length; tj++) {
+              const ptj = tjList[tj];
+              if (pti.idx === ptj.idx) redDiag[pti.idx] += pti.coeff * kij * ptj.coeff;
+            }
+          }
+        }
+      }
+    }
+  }
+  return redDiag;
 }
 
 /**
@@ -680,6 +1005,8 @@ interface MemberAssemblyData {
   Iy: number;
   kLocalRaw: number[][];
   kLocalEff: number[][];
+  kGlobal: number[][];
+  dofs: number[];
   recoverDisplacements: (uLocal: number[], fFefRaw: number[]) => number[];
   condenseForceVector: (fFefRaw: number[]) => number[];
 }
@@ -809,44 +1136,6 @@ function buildDiaphragmMap(
     fullToReduced,
     diaphragms,
   };
-}
-
-function projectSystemToReduced(
-  K_full: number[][],
-  F_list: number[][],
-  diagMap: DiaphragmConstraintMap
-): { K_red: number[][]; F_redList: number[][] } {
-  if (!diagMap.active) {
-    return {
-      K_red: K_full.map((row) => [...row]),
-      F_redList: F_list.map((fv) => [...fv]),
-    };
-  }
-  const nFull = K_full.length;
-  const nRed = diagMap.reducedDofCount;
-  const K_red = Array.from({ length: nRed }, () => Array(nRed).fill(0));
-  const F_redList = F_list.map(() => Array(nRed).fill(0));
-
-  for (let i = 0; i < nFull; i++) {
-    const mapI = diagMap.fullToReduced[i];
-    for (let rIdx = 0; rIdx < F_list.length; rIdx++) {
-      const fv = F_list[rIdx][i];
-      if (fv !== 0) {
-        for (const ti of mapI) F_redList[rIdx][ti.idx] += ti.coeff * fv;
-      }
-    }
-    for (let j = 0; j < nFull; j++) {
-      const kij = K_full[i][j];
-      if (kij === 0) continue;
-      const mapJ = diagMap.fullToReduced[j];
-      for (const ti of mapI) {
-        for (const tj of mapJ) {
-          K_red[ti.idx][tj.idx] += ti.coeff * kij * tj.coeff;
-        }
-      }
-    }
-  }
-  return { K_red, F_redList };
 }
 
 function expandDisplacementFromReduced(U_red: number[], diagMap: DiaphragmConstraintMap): number[] {
@@ -1474,11 +1763,11 @@ function runModalAnalysis(
   materials: Material[],
   sections: Section[],
   loadCases: LoadCase[],
-  K_elastic: number[][],
+  numDof: number,
   solverLockedDofs: boolean[],
   isPlanarXY: boolean,
   isPlanarZY: boolean,
-  solveReducedMultiFn: (K_full: number[][], F_fullList: number[][], allowZeroPivotLock?: boolean) => number[][] | null
+  solveModalUnitLoads: (F_fullList: number[][]) => number[][] | null
 ): { modalResults: ModalResult[]; massSummary: { totalDeadWeightKN: number; totalSeismicWeightKN: number; centerOfMass: { x: number; z: number } } } {
   const g = 9.80665; // m/s²
   const jointById = new Map(joints.map((j) => [j.id, j]));
@@ -1644,7 +1933,6 @@ function runModalAnalysis(
     return { modalResults: [], massSummary: { totalDeadWeightKN, totalSeismicWeightKN, centerOfMass } };
   }
 
-  const numDof = K_elastic.length;
   const mCount = masterDofs.length;
   const unitLoads = masterDofs.map((dof) => {
     const vec = Array(numDof).fill(0);
@@ -1652,7 +1940,7 @@ function runModalAnalysis(
     return vec;
   });
 
-  const solCols = solveReducedMultiFn(K_elastic, unitLoads, true);
+  const solCols = solveModalUnitLoads(unitLoads);
   if (!solCols) {
     return { modalResults: [], massSummary: { totalDeadWeightKN, totalSeismicWeightKN, centerOfMass } };
   }
@@ -1932,7 +2220,7 @@ export function solveStructure3D(
   });
 
   const numDof = 6 * numNodes;
-  const K_elastic: number[][] = Array.from({ length: numDof }, () => Array(numDof).fill(0));
+  const elasticDiag = new Float64Array(numDof);
   const connectedJointIds = new Set<string>();
   const memberList: MemberAssemblyData[] = [];
 
@@ -1974,10 +2262,7 @@ export function solveStructure3D(
     ];
 
     for (let r = 0; r < 12; r++) {
-      const gr = dofs[r];
-      for (let c = 0; c < 12; c++) {
-        K_elastic[gr][dofs[c]] += kGlobal[r][c];
-      }
+      elasticDiag[dofs[r]] += kGlobal[r][r];
     }
 
     memberList.push({
@@ -1992,6 +2277,8 @@ export function solveStructure3D(
       Iy: props.Iy,
       kLocalRaw,
       kLocalEff,
+      kGlobal,
+      dofs,
       recoverDisplacements,
       condenseForceVector,
     });
@@ -2073,7 +2360,7 @@ export function solveStructure3D(
 
     // Lock purely decoupled pinned-truss rotational DOFs when K diagonal is ~0 after end-releases
     for (let rot = 3; rot <= 5; rot++) {
-      if (!solverLockedDofs[base + rot] && Math.abs(K_elastic[base + rot][base + rot]) < 1e-9) {
+      if (!solverLockedDofs[base + rot] && Math.abs(elasticDiag[base + rot]) < 1e-9) {
         const hasRotLoad = j.loads.some((l) => Math.abs(rot === 3 ? (l.mx || 0) : rot === 4 ? (l.my || 0) : l.mz) > 1e-9);
         if (!hasRotLoad) solverLockedDofs[base + rot] = true;
       }
@@ -2214,27 +2501,55 @@ export function solveStructure3D(
     }
   });
 
-  const solveReducedMulti = (K_full: number[][], F_fullList: number[][], allowZeroPivotLock: boolean = true): number[][] | null => {
-    const { K_red, F_redList } = projectSystemToReduced(K_full, F_fullList, diagMap);
-    const nRed = K_red.length;
-    for (let d = 0; d < nRed; d++) {
-      const isZeroPivot = allowZeroPivotLock && Math.abs(K_red[d][d]) < 1e-11 && F_redList.every((fr) => Math.abs(fr[d]) < 1e-9);
-      if (reducedLocked[d] || isZeroPivot) {
-        for (let c = 0; c < nRed; c++) K_red[d][c] = 0;
-        K_red[d][d] = 1.0;
-        for (let rIdx = 0; rIdx < F_redList.length; rIdx++) F_redList[rIdx][d] = 0.0;
-      }
-    }
-    const sols = solveLinearSystemMultiRHS(K_red, F_redList);
-    if (!sols) return null;
-    return sols.map((uRed) => expandDisplacementFromReduced(uRed, diagMap));
-  };
-
-  // Pre-build force vectors for all combinations
+  // Build reduced elastic diagonal & zero-pivot mask for linear solves
   const builtForces = combosToSolve.map((c) => buildForceDataForFactors(c.factors));
-  const U_linearList = solveReducedMulti(K_elastic, builtForces.map((b) => b.F_uncon));
+  const redDiagElastic = computeReducedElasticDiagonal(diagMap, memberList);
+  const linearZeroLock = Array(diagMap.reducedDofCount).fill(false);
+  for (let r = 0; r < diagMap.reducedDofCount; r++) {
+    if (!reducedLocked[r] && Math.abs(redDiagElastic[r]) < 1e-11) {
+      let hasForce = false;
+      for (let bIdx = 0; bIdx < builtForces.length; bIdx++) {
+        const fVec = builtForces[bIdx].F_uncon;
+        let fRed = 0;
+        if (!diagMap.active) {
+          fRed = fVec[r];
+        } else {
+          for (let d = 0; d < numDof; d++) {
+            const fv = fVec[d];
+            if (fv === 0) continue;
+            const terms = diagMap.fullToReduced[d];
+            for (let t = 0; t < terms.length; t++) {
+              if (terms[t].idx === r) fRed += terms[t].coeff * fv;
+            }
+          }
+        }
+        if (Math.abs(fRed) >= 1e-9) {
+          hasForce = true;
+          break;
+        }
+      }
+      if (!hasForce) linearZeroLock[r] = true;
+    }
+  }
 
-  if (!U_linearList) {
+  const linearPattern = buildSkylinePattern(diagMap, reducedLocked, linearZeroLock, memberList);
+  if (!linearPattern) {
+    return {
+      isAnalyzed: false,
+      selectedCombinationId: combinationId,
+      displacements: {},
+      reactions: {},
+      frameForces: {},
+      error: 'Structural stiffness profile exceeds safe memory budget. Enable rigid diaphragms or simplify the mesh.',
+    };
+  }
+  const linearAssembled = assembleAndFactorSkyline(linearPattern, diagMap, memberList, null);
+  const linearFactor = linearAssembled.factor;
+  const U_linearList = linearFactor
+    ? builtForces.map((b) => solveSkylineRHS(linearFactor, diagMap, b.F_uncon))
+    : null;
+
+  if (!linearFactor || !U_linearList || U_linearList.some((u) => !u)) {
     return {
       isAnalyzed: false,
       selectedCombinationId: combinationId,
@@ -2245,6 +2560,12 @@ export function solveStructure3D(
     };
   }
 
+  const U_linearValid = U_linearList as number[][];
+  const pDeltaPattern =
+    pDeltaEnabled && linearZeroLock.some(Boolean)
+      ? buildSkylinePattern(diagMap, reducedLocked, null, memberList)
+      : linearPattern;
+
   // P-Delta refinement
   const tol = Math.max(1e-8, solverOptions?.tolerance || 1e-5);
   const maxIter = solverOptions?.maxIterations || 15;
@@ -2254,21 +2575,30 @@ export function solveStructure3D(
   for (let cIdx = 0; cIdx < combosToSolve.length; cIdx++) {
     const combo = combosToSolve[cIdx];
     const { F_uncon, memberFefs } = builtForces[cIdx];
-    let U = U_linearList[cIdx];
-    let K_react = K_elastic;
+    let U = U_linearValid[cIdx];
+    let lastMemberKgList: (number[][] | null)[] | null = null;
     let pDeltaIterations = 0;
 
     if (pDeltaEnabled && !combo.isRawCase) {
+      if (!pDeltaPattern) {
+        return {
+          isAnalyzed: false,
+          selectedCombinationId: combinationId,
+          displacements: {},
+          reactions: {},
+          frameForces: {},
+          error: 'P-Delta stiffness profile exceeds safe memory budget.',
+        };
+      }
+      let converged = false;
+      let lastRelErr = 0;
       for (let iter = 1; iter <= maxIter; iter++) {
         pDeltaIterations = iter;
-        const K_total = K_elastic.map((row) => [...row]);
+        const memberKgList: (number[][] | null)[] = new Array(memberList.length);
 
         for (let mIdx = 0; mIdx < memberList.length; mIdx++) {
           const mem = memberList[mIdx];
-          const dofs = [
-            6 * mem.idxI, 6 * mem.idxI + 1, 6 * mem.idxI + 2, 6 * mem.idxI + 3, 6 * mem.idxI + 4, 6 * mem.idxI + 5,
-            6 * mem.idxJ, 6 * mem.idxJ + 1, 6 * mem.idxJ + 2, 6 * mem.idxJ + 3, 6 * mem.idxJ + 4, 6 * mem.idxJ + 5,
-          ];
+          const dofs = mem.dofs;
           const uGlobal = dofs.map((d) => U[d]);
           const uLocalKept = transformVec12ToLocal(uGlobal, mem.axes.R);
           const uLocal = mem.recoverDisplacements(uLocalKept, memberFefs[mIdx].fLocalFefRaw);
@@ -2290,17 +2620,11 @@ export function solveStructure3D(
             const { kEff: kCombEff } = condenseLocalReleases(kCombRaw, relIndices);
             kgLocalEff = kCombEff.map((row, r) => row.map((v, c) => v - mem.kLocalEff[r][c]));
           }
-          const kgGlobal = transformMatrix12ToGlobal(kgLocalEff, mem.axes.R);
-          for (let r = 0; r < 12; r++) {
-            const gr = dofs[r];
-            for (let c = 0; c < 12; c++) {
-              K_total[gr][dofs[c]] += kgGlobal[r][c];
-            }
-          }
+          memberKgList[mIdx] = transformMatrix12ToGlobal(kgLocalEff, mem.axes.R);
         }
 
-        const nextList = solveReducedMulti(K_total, [F_uncon], false);
-        if (!nextList) {
+        const pdAssembled = assembleAndFactorSkyline(pDeltaPattern, diagMap, memberList, memberKgList);
+        if (!pdAssembled.factor) {
           return {
             isAnalyzed: false,
             selectedCombinationId: combinationId,
@@ -2310,8 +2634,42 @@ export function solveStructure3D(
             error: `Structure buckled or became unstable under P-Delta effects (${combo.label}).`,
           };
         }
-        K_react = K_total;
-        const U_next = nextList[0];
+        const U_next = solveSkylineRHS(pdAssembled.factor, diagMap, F_uncon);
+        if (!U_next) {
+          return {
+            isAnalyzed: false,
+            selectedCombinationId: combinationId,
+            displacements: {},
+            reactions: {},
+            frameForces: {},
+            error: `Structure buckled or became unstable under P-Delta effects (${combo.label}).`,
+          };
+        }
+
+        // Belt-and-suspenders positive external work check (prevents inverted post-buckling solutions)
+        let work = 0;
+        let normF2 = 0;
+        let normU2 = 0;
+        for (let d = 0; d < numDof; d++) {
+          const ud = U_next[d];
+          if (ud !== 0) {
+            work += F_uncon[d] * ud;
+            normF2 += F_uncon[d] * F_uncon[d];
+            normU2 += ud * ud;
+          }
+        }
+        if (work < 0 && Math.abs(work) > 1e-9 * Math.sqrt(normF2 * normU2)) {
+          return {
+            isAnalyzed: false,
+            selectedCombinationId: combinationId,
+            displacements: {},
+            reactions: {},
+            frameForces: {},
+            error: `Structure buckled or became unstable under P-Delta effects (${combo.label}).`,
+          };
+        }
+
+        lastMemberKgList = memberKgList;
         let maxDiff = 0;
         let maxNorm = 0;
         for (let d = 0; d < numDof; d++) {
@@ -2319,19 +2677,42 @@ export function solveStructure3D(
           maxNorm = Math.max(maxNorm, Math.abs(U_next[d]));
         }
         U = U_next;
-        if (maxDiff / Math.max(1e-9, maxNorm) < tol) break;
+        lastRelErr = maxDiff / Math.max(1e-9, maxNorm);
+        if (lastRelErr < tol) {
+          converged = true;
+          break;
+        }
+      }
+      if (!converged && lastRelErr > 1e-2) {
+        return {
+          isAnalyzed: false,
+          selectedCombinationId: combinationId,
+          displacements: {},
+          reactions: {},
+          frameForces: {},
+          error: `P-Delta analysis failed to converge within ${maxIter} iterations (${combo.label}, residual ${(lastRelErr * 100).toFixed(2)}%). Frame may be near critical buckling load.`,
+        };
       }
     }
 
-    // Reactions: R = K_react * U - F_uncon (using pristine unmutated stiffness + force vectors)
+    // Reactions: R = sum_m (kGlobal + kgGlobal) * uGlobal - F_uncon (sparse O(numMembers))
     const R_vec = Array(numDof).fill(0);
-    for (let r = 0; r < numDof; r++) {
-      let sum = 0;
-      for (let c = 0; c < numDof; c++) {
-        sum += K_react[r][c] * U[c];
+    for (let mIdx = 0; mIdx < memberList.length; mIdx++) {
+      const mem = memberList[mIdx];
+      const dofs = mem.dofs;
+      const kEl = mem.kGlobal;
+      const kg = lastMemberKgList ? lastMemberKgList[mIdx] : null;
+      for (let r = 0; r < 12; r++) {
+        let sum = 0;
+        const kr = kEl[r];
+        const kgr = kg ? kg[r] : null;
+        for (let c = 0; c < 12; c++) {
+          sum += (kgr ? kr[c] + kgr[c] : kr[c]) * U[dofs[c]];
+        }
+        R_vec[dofs[r]] += sum;
       }
-      R_vec[r] = sum - F_uncon[r];
     }
+    for (let d = 0; d < numDof; d++) R_vec[d] -= F_uncon[d];
 
     const displacements: Record<string, JointDisplacementResult> = {};
     const reactions: Record<string, JointReactionResult> = {};
@@ -2547,10 +2928,25 @@ export function solveStructure3D(
     };
   }
 
-  // Modal & Story Drift checks
+  // Modal & Story Drift checks (reuses the cached Cholesky skyline factor!)
   const runModal = solverOptions?.runModal !== false;
   const { modalResults, massSummary } = runModal
-    ? runModalAnalysis(joints, frames, slabs, materials, sections, loadCases, K_elastic, solverLockedDofs, isPlanarXY, isPlanarZY, solveReducedMulti)
+    ? runModalAnalysis(
+        joints,
+        frames,
+        slabs,
+        materials,
+        sections,
+        loadCases,
+        numDof,
+        solverLockedDofs,
+        isPlanarXY,
+        isPlanarZY,
+        (unitLoads) => {
+          const sols = unitLoads.map((u) => solveSkylineRHS(linearFactor, diagMap, u));
+          return sols.some((s) => !s) ? null : (sols as number[][]);
+        }
+      )
     : { modalResults: [], massSummary: { totalDeadWeightKN: 0, totalSeismicWeightKN: 0, centerOfMass: { x: 0, z: 0 } } };
 
   const storyDrifts = computeStoryDrifts(joints, caseResults, selectedCombo.id, loadCases, combosToSolve);

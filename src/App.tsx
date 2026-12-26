@@ -857,7 +857,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         concreteGammaC,
         concreteGammaS,
       },
-      targetMaxRatio: 0.92,
+      targetMaxRatio: 0.88,
       allowDownsize: false,
       allowGradeUpgrade: true,
     });

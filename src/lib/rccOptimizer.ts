@@ -232,7 +232,7 @@ export function optimizeRccStructure(params: {
     designSpecs,
     solverOptions,
     safetyFactors,
-    targetMaxRatio = 0.92,
+    targetMaxRatio = 0.88,
     allowDownsize = false,
     allowGradeUpgrade = true,
   } = params;
@@ -287,18 +287,22 @@ export function optimizeRccStructure(params: {
     };
   });
 
+  const isConcreteWSD = concreteCode === 'IS 456 (India) - Working Stress Design';
   const getCheckCases = (res: AnalysisResults) => {
     const caseResults = res.caseResults || {};
-    const ulsCases = Object.values(caseResults).filter(
-      (cr) => cr.caseOrComboId !== 'ENVELOPE' && !cr.isServiceability && !cr.caseOrComboId.startsWith('CASE_')
+    const nonRaw = Object.values(caseResults).filter(
+      (cr) => cr.caseOrComboId !== 'ENVELOPE' && !cr.caseOrComboId.startsWith('CASE_')
     );
-    return ulsCases.length > 0
-      ? ulsCases
-      : Object.values(caseResults).filter((cr) => cr.caseOrComboId !== 'ENVELOPE');
+    if (isConcreteWSD) {
+      const sls = nonRaw.filter((cr) => cr.isServiceability);
+      return sls.length > 0 ? sls : nonRaw;
+    }
+    const uls = nonRaw.filter((cr) => !cr.isServiceability);
+    return uls.length > 0 ? uls : nonRaw;
   };
 
   let iterations = 0;
-  for (let iter = 1; iter <= 8; iter++) {
+  for (let iter = 1; iter <= 10; iter++) {
     iterations = iter;
     let changedThisIter = 0;
     const checkCases = getCheckCases(latestResults);
@@ -350,20 +354,29 @@ export function optimizeRccStructure(params: {
         slsMaxDeflectionMm: slsMaxDeflMm,
         computedKz: currentDesign.effectiveLengthFactorZ,
         computedKy: currentDesign.effectiveLengthFactorY,
+        computedIsSway: currentDesign.computedIsSway,
         clearLengthM: currentDesign.clearLengthM,
+        clearLengthZ: currentDesign.clearLengthZ,
+        clearLengthY: currentDesign.clearLengthY,
+        endSupportDepthI: currentDesign.endSupportDepthI,
+        endSupportDepthJ: currentDesign.endSupportDepthJ,
+        isCantilever: currentDesign.isCantilever,
         pDeltaActive: Boolean(solverOptions?.pDelta),
       };
+      const is3DBiaxial = currentDesign.is3DBiaxial ?? Boolean(latestResults.is3D);
 
-      const evalSection = (testSect: Section, testMat: Material) => {
+      const evalSection = (testSect: Section, testMat: Material, cutoffRatio?: number) => {
         let maxRatio = 0;
         let maxMomentZ = 0;
         let maxMomentY = 0;
         for (const cr of checkCases) {
           const ff = cr.frameForces[f.id];
           if (!ff) continue;
-          for (const st of ff.stations) {
-            if (Math.abs(st.moment) > maxMomentZ) maxMomentZ = Math.abs(st.moment);
-            if (Math.abs(st.momentY || 0) > maxMomentY) maxMomentY = Math.abs(st.momentY || 0);
+          if (cutoffRatio === undefined) {
+            for (const st of ff.stations) {
+              if (Math.abs(st.moment) > maxMomentZ) maxMomentZ = Math.abs(st.moment);
+              if (Math.abs(st.momentY || 0) > maxMomentY) maxMomentY = Math.abs(st.momentY || 0);
+            }
           }
           const d = checkFrameCapacity(
             f,
@@ -375,7 +388,7 @@ export function optimizeRccStructure(params: {
             concreteCode,
             designSpecs,
             safetyFactors,
-            Boolean(latestResults.is3D),
+            is3DBiaxial,
             {
               ...evalOptsBase,
               governingComboId: cr.caseOrComboId,
@@ -383,6 +396,7 @@ export function optimizeRccStructure(params: {
             }
           );
           if (d.ratio > maxRatio) maxRatio = d.ratio;
+          if (cutoffRatio !== undefined && maxRatio > cutoffRatio) break;
         }
         return { maxRatio, maxMomentZ, maxMomentY };
       };
@@ -442,15 +456,50 @@ export function optimizeRccStructure(params: {
             area,
           });
           if (bMm !== dMm) {
-            candidates.push({
-              shape: 'Rectangular',
-              w: swapForMinorAxis ? w0 : d0,
-              d: swapForMinorAxis ? d0 : w0,
-              area,
-            });
+            // In pure 2D XY bending (negligible minor-axis moment), strong-axis orientation (w <= d) dominates
+            if (is3DBiaxial || curCheck.maxMomentY > 1e-3 || swapForMinorAxis) {
+              candidates.push({
+                shape: 'Rectangular',
+                w: swapForMinorAxis ? w0 : d0,
+                d: swapForMinorAxis ? d0 : w0,
+                area,
+              });
+            }
           }
         }
       }
+
+      const areaCandidates = allowDownsize
+        ? candidates
+        : candidates.filter((cand) => cand.area >= curArea * 0.98);
+
+      let maxPuCompKN = 0;
+      if (f.type === 'Column') {
+        for (const cr of checkCases) {
+          const ff = cr.frameForces[f.id];
+          if (!ff) continue;
+          for (const st of ff.stations) {
+            if (-st.axial > maxPuCompKN) maxPuCompKN = -st.axial;
+          }
+        }
+      }
+      const fySteel = designSpecs?.steelGrade || 500;
+      const maxColSteelFrac =
+        (designSpecs?.ductileIS13920
+          ? 4.0
+          : Math.min(6.0, Math.max(0.8, designSpecs?.maxColumnSteelPct ?? 6.0))) / 100;
+      const wsdSigmaSc = fySteel <= 250 ? 130 : 190;
+      const getWsdSigmaCc = (fc: number) =>
+        fc <= 15 ? 4.0
+        : fc <= 20 ? 5.0
+        : fc <= 25 ? 6.0
+        : fc <= 30 ? 8.0
+        : fc <= 35 ? 9.0
+        : fc <= 40 ? 10.0
+        : fc <= 45 ? 11.0
+        : fc <= 50 ? 12.0
+        : fc <= 55 ? 13.0
+        : 14.0;
 
       const gradeCandidates: number[] = [curMat.f_yield_or_c];
       if (allowGradeUpgrade) {
@@ -462,7 +511,8 @@ export function optimizeRccStructure(params: {
       let chosen: { shape: 'Rectangular' | 'Circular'; w: number; d: number; fck: number; ratio: number } | null = null;
       let bestFallback: { shape: 'Rectangular' | 'Circular'; w: number; d: number; fck: number; ratio: number } | null = null;
 
-      for (const fck of gradeCandidates) {
+      for (let gIdx = 0; gIdx < gradeCandidates.length; gIdx++) {
+        const fck = gradeCandidates[gIdx];
         const testMat: Material =
           Math.abs(fck - curMat.f_yield_or_c) < 0.5
             ? curMat
@@ -476,8 +526,19 @@ export function optimizeRccStructure(params: {
                 poissonRatio: 0.2,
               };
 
-        for (const cand of candidates) {
-          if (!allowDownsize && cand.area < curArea * 0.98) continue;
+        for (let cIdx = 0; cIdx < areaCandidates.length; cIdx++) {
+          const cand = areaCandidates[cIdx];
+          // Analytical column squash-load lower bound skips impossible sections without running fiber integration
+          if (f.type === 'Column' && maxPuCompKN > 0) {
+            const agMm2 = cand.area * 1e6;
+            const pMaxCapKN = isConcreteWSD
+              ? (getWsdSigmaCc(fck) * (1 - maxColSteelFrac) + wsdSigmaSc * maxColSteelFrac) * agMm2 * 1e-3
+              : (0.45 * fck * (1 - maxColSteelFrac) + 0.75 * fySteel * maxColSteelFrac) * agMm2 * 1e-3;
+            const isLastOverall = gIdx === gradeCandidates.length - 1 && cIdx === areaCandidates.length - 1;
+            if (maxPuCompKN > pMaxCapKN * 1.001 && (!isLastOverall || bestFallback !== null)) {
+              continue;
+            }
+          }
           const testSect: Section = {
             id: curSect.id,
             name: curSect.name,
@@ -486,7 +547,8 @@ export function optimizeRccStructure(params: {
             width: cand.w,
             depth: cand.d,
           };
-          const { maxRatio } = evalSection(testSect, testMat);
+          const cutoff = bestFallback ? Math.max(targetMaxRatio, bestFallback.ratio) : undefined;
+          const { maxRatio } = evalSection(testSect, testMat, cutoff);
           if (!bestFallback || maxRatio < bestFallback.ratio) {
             bestFallback = { shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio };
           }

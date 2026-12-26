@@ -260,6 +260,13 @@ export interface FrameDesignResult {
   columnShearRatio?: number; // Column shear D/C ratio (IS 456 Cl. 40.2.2)
   effectiveLengthFactorZ?: number; // Computed or overridden Kz
   effectiveLengthFactorY?: number; // Computed or overridden Ky
+  computedIsSway?: boolean;
+  clearLengthZ?: number;
+  clearLengthY?: number;
+  endSupportDepthI?: number;
+  endSupportDepthJ?: number;
+  isCantilever?: boolean;
+  is3DBiaxial?: boolean;
   bendingRatio?: number; // Flexure D/C ratio
   shearRatio?: number; // Beam shear / torsion D/C ratio
   ldRatio?: number; // Span / effective depth ratio check (serviceability indicator)

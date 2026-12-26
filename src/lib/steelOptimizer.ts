@@ -133,15 +133,19 @@ export function optimizeSteelStructure(params: {
   }
 
   let iterations = 0;
+  const isSteelWSD = steelCode === 'IS 800 (India) - Working Stress Design';
   for (let iter = 1; iter <= 8; iter++) {
     iterations = iter;
     let changedThisIter = 0;
     const caseResults = latestResults.caseResults || {};
-    const ulsCases = Object.values(caseResults).filter(
-      (cr) => cr.caseOrComboId !== 'ENVELOPE' && !cr.isServiceability && !cr.caseOrComboId.startsWith('CASE_')
+    const nonRawCases = Object.values(caseResults).filter(
+      (cr) => cr.caseOrComboId !== 'ENVELOPE' && !cr.caseOrComboId.startsWith('CASE_')
     );
-    const checkCases = ulsCases.length > 0 ? ulsCases : Object.values(caseResults).filter((cr) => cr.caseOrComboId !== 'ENVELOPE');
-    const slsCases = Object.values(caseResults).filter((cr) => cr.isServiceability && !cr.caseOrComboId.startsWith('CASE_'));
+    const slsCases = nonRawCases.filter((cr) => cr.isServiceability);
+    const ulsCases = nonRawCases.filter((cr) => !cr.isServiceability);
+    const checkCases = isSteelWSD
+      ? (slsCases.length > 0 ? slsCases : nonRawCases)
+      : (ulsCases.length > 0 ? ulsCases : nonRawCases);
 
     curFrames = curFrames.map((f) => {
       const curSect = curSections.find((s) => s.id === f.sectionId);
@@ -188,9 +192,16 @@ export function optimizeSteelStructure(params: {
         slsMaxDeflectionMm: slsMaxDeflMm,
         computedKz: currentDesign.effectiveLengthFactorZ,
         computedKy: currentDesign.effectiveLengthFactorY,
+        computedIsSway: currentDesign.computedIsSway,
         clearLengthM: currentDesign.clearLengthM,
+        clearLengthZ: currentDesign.clearLengthZ,
+        clearLengthY: currentDesign.clearLengthY,
+        endSupportDepthI: currentDesign.endSupportDepthI,
+        endSupportDepthJ: currentDesign.endSupportDepthJ,
+        isCantilever: currentDesign.isCantilever,
         pDeltaActive: Boolean(solverOptions?.pDelta),
       };
+      const is3DBiaxial = currentDesign.is3DBiaxial ?? Boolean(latestResults.is3D);
 
       const testPool = (pool: typeof primaryCandidates, testMat: Material) => {
         for (const cand of pool) {
@@ -209,7 +220,7 @@ export function optimizeSteelStructure(params: {
               concreteCode,
               designSpecs,
               safetyFactors,
-              Boolean(latestResults.is3D),
+              is3DBiaxial,
               {
                 ...evalOptsBase,
                 governingComboId: cr.caseOrComboId,

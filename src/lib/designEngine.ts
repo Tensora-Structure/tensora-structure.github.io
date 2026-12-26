@@ -520,6 +520,12 @@ function designSteelMember(
     computedKz?: number;
     computedKy?: number;
     computedIsSway?: boolean;
+    clearLengthM?: number;
+    clearLengthZ?: number;
+    clearLengthY?: number;
+    endSupportDepthI?: number;
+    endSupportDepthJ?: number;
+    isCantilever?: boolean;
   }
 ): FrameDesignResult {
   const Fy = material.f_yield_or_c || 250; // MPa
@@ -815,6 +821,13 @@ function designSteelMember(
       steelDetail,
       effectiveLengthFactorZ: kz,
       effectiveLengthFactorY: ky,
+      computedIsSway: options?.computedIsSway,
+      clearLengthM: options?.clearLengthM,
+      clearLengthZ: options?.clearLengthZ,
+      clearLengthY: options?.clearLengthY,
+      endSupportDepthI: options?.endSupportDepthI,
+      endSupportDepthJ: options?.endSupportDepthJ,
+      isCantilever: options?.isCantilever,
       detail: `${codeName} | ${cls.overallLabel} | Interaction=${combRatio.toFixed(2)}, P/Pa=${axialRatio.toFixed(2)}, M/Ma=${bendZRatio.toFixed(2)}, V/Va=${shearRatio.toFixed(2)}, KL/r=${klrGov.toFixed(0)}. (Steel Code: ${steelCode}, Fy=${Fy} MPa)`,
     };
   }
@@ -956,7 +969,11 @@ function designSteelMember(
       } else {
         const tz = Mz_st / Math.max(1e-6, Mndz);
         const ty = My_st / Math.max(1e-6, Mndy);
-        secRatio_st = Math.pow(tz, alpha1) + Math.pow(ty, alpha2);
+        const termZ = Math.pow(tz, alpha1);
+        const termY = Math.pow(ty, alpha2);
+        const sum = termZ + termY;
+        const expNorm = termZ >= termY ? alpha1 : alpha2;
+        secRatio_st = sum > 0 ? Math.pow(sum, 1 / expNorm) : 0;
         if (secRatio_st < n_st) secRatio_st = Math.max(secRatio_st, n_st);
       }
     } else {
@@ -1145,6 +1162,13 @@ function designSteelMember(
     steelDetail,
     effectiveLengthFactorZ: kz,
     effectiveLengthFactorY: ky,
+    computedIsSway: options?.computedIsSway,
+    clearLengthM: options?.clearLengthM,
+    clearLengthZ: options?.clearLengthZ,
+    clearLengthY: options?.clearLengthY,
+    endSupportDepthI: options?.endSupportDepthI,
+    endSupportDepthJ: options?.endSupportDepthJ,
+    isCantilever: options?.isCantilever,
     detail: `${detailStr}. (Steel Code: ${steelCode}, Fy = ${Fy} MPa)`,
   };
 }
@@ -1524,7 +1548,7 @@ export function checkFrameCapacity(
     // Exact IS 456 Cl. 38.1 / Fig. 23A compression steel stress at xu = xu_max
     const xuMax_mm = xu_max_over_d * d_mm;
     const epsScBeam = 0.0035 * Math.max(0, 1 - d_prime / Math.max(1, xuMax_mm));
-    const fscBeam = Math.max(200, Math.abs(evalIS456SteelStress(epsScBeam, fy, gammaS)));
+    const fscBeam = Math.max(0, Math.abs(evalIS456SteelStress(epsScBeam, fy, gammaS)));
 
     const getAstRequired = (Mu_val: number): { ast: number; asc: number; cls: string } => {
       const mAbs = Math.abs(Mu_val);
@@ -1742,7 +1766,11 @@ export function checkFrameCapacity(
     );
     const wsdAscProv = ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : 0;
     const wsdAst1 = (M_bal_wsd * 1e6) / (sigmaSt * jBal * d_mm);
-    const wsdM2Comp = (wsdAscProv * sigmaCompWsd * Math.max(20, d_mm - d_prime)) * 1e-6;
+    const wsdSigmaScElastic = Math.min(
+      sigmaCompWsd,
+      (1.5 * mModular - 1) * sigmaCbc * ((kBal * d_mm - d_prime) / Math.max(1, kBal * d_mm))
+    );
+    const wsdM2Comp = (wsdAscProv * Math.max(50, wsdSigmaScElastic) * Math.max(20, d_mm - d_prime)) * 1e-6;
     const wsdM2Tens = (Math.max(0, astProvided - wsdAst1) * sigmaSt * Math.max(20, d_mm - d_prime)) * 1e-6;
     const Mu_prov = isConcreteWSD
       ? (ascRequired > 0
@@ -1801,6 +1829,9 @@ export function checkFrameCapacity(
         [10, Math.max(4, chosenStirrupLegs)],
         [12, Math.max(4, chosenStirrupLegs)],
       ];
+      if (b_mm >= 300) {
+        candidates.push([10, Math.max(6, chosenStirrupLegs)], [12, Math.max(6, chosenStirrupLegs)]);
+      }
       for (const [tryDia, tryLegs] of candidates) {
         if (tryDia < chosenStirrupDia && tryLegs <= chosenStirrupLegs) continue;
         const resTry = evalStirrupSpacing(tryDia, tryLegs);
@@ -1910,6 +1941,12 @@ export function checkFrameCapacity(
       ldRatio,
       deflectionPass,
       clearLengthM: clearL_mm / 1000,
+      clearLengthZ: steelOptions?.clearLengthZ,
+      clearLengthY: steelOptions?.clearLengthY,
+      endSupportDepthI: steelOptions?.endSupportDepthI,
+      endSupportDepthJ: steelOptions?.endSupportDepthJ,
+      isCantilever,
+      is3DBiaxial: is3DModel,
       steelRatioNote: ldWarn,
     };
   }
@@ -1995,8 +2032,18 @@ export function checkFrameCapacity(
         : maxMomentY;
 
     if (isConcreteWSD) {
-      // IS 456 Annex B Cl. B-3 WSD Column Working Stress Interaction
-      const sigmaCc = fck <= 15 ? 4.0 : fck <= 20 ? 5.0 : fck <= 25 ? 6.0 : fck <= 30 ? 8.0 : 9.0;
+      // IS 456 Annex B Cl. B-3 & Table 21 WSD Column Working Stress Interaction
+      const sigmaCc =
+        fck <= 15 ? 4.0
+        : fck <= 20 ? 5.0
+        : fck <= 25 ? 6.0
+        : fck <= 30 ? 8.0
+        : fck <= 35 ? 9.0
+        : fck <= 40 ? 10.0
+        : fck <= 45 ? 11.0
+        : fck <= 50 ? 12.0
+        : fck <= 55 ? 13.0
+        : 14.0;
       const sigmaSc = fy <= 250 ? 130 : 190;
       const sigmaCbc = getWsdSigmaCbc(fck);
       const mMod = 280 / (3 * sigmaCbc);
@@ -2066,8 +2113,12 @@ export function checkFrameCapacity(
 
     const pRatioPuz = Pu_comp / capZ.Puz_kN;
     const alphaN = Math.min(2.0, Math.max(1.0, 1.0 + ((pRatioPuz - 0.2) / 0.6) * 1.0));
-    const evalBiax = (mx: number, my: number) =>
-      Math.pow(mx / capZ.Mcap_kNm, alphaN) + (my > 1e-6 ? Math.pow(my / capY.Mcap_kNm, alphaN) : 0);
+    const evalBiax = (mx: number, my: number) => {
+      const sum =
+        Math.pow(mx / capZ.Mcap_kNm, alphaN) +
+        (my > 1e-6 ? Math.pow(my / capY.Mcap_kNm, alphaN) : 0);
+      return sum > 0 ? Math.pow(sum, 1 / alphaN) : 0;
+    };
 
     const biaxA = evalBiax(caseA_Mux, caseA_Muy);
     const biaxB = oneAxisMinEcc && (is3DModel || maxMomentY > 1e-4) ? evalBiax(caseB_Mux, caseB_Muy) : 0;
@@ -2099,17 +2150,27 @@ export function checkFrameCapacity(
   let pc = 0.8;
   let found = false;
 
-  for (let pTry = 0.8; pTry <= 6.001; pTry += 0.1) {
-    const chk = checkColumnInteraction(pTry);
-    if (chk.ok) {
-      pc = Number(pTry.toFixed(1));
+  // Monotone steel sweep via max-steel rejection + binary search (0.8%..6.0% in 0.1% steps)
+  const minChk = checkColumnInteraction(0.8);
+  if (minChk.ok) {
+    pc = 0.8;
+    found = true;
+  } else {
+    const maxChk = checkColumnInteraction(6.0);
+    if (maxChk.ok) {
+      let lo = 1;
+      let hi = 52;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const pTry = Number((0.8 + mid * 0.1).toFixed(1));
+        if (checkColumnInteraction(pTry).ok) hi = mid;
+        else lo = mid + 1;
+      }
+      pc = Number((0.8 + lo * 0.1).toFixed(1));
       found = true;
-      break;
+    } else {
+      pc = 6.0;
     }
-  }
-
-  if (!found) {
-    pc = 6.0;
   }
 
   const astRequired = (pc / 100) * Ag_mm2;
@@ -2118,14 +2179,22 @@ export function checkFrameCapacity(
   let numBars = Math.max(minBarCount, Math.ceil(astRequired / singleBarAreaCol));
   if (!isCircular && numBars % 2 !== 0) numBars += 1;
 
-  const astProvided = numBars * singleBarAreaCol;
-  const ptProvided = (astProvided / Ag_mm2) * 100;
+  // Guard against 4-bar (2-layer) -> 6-bar (4-layer) lever-arm step slightly reducing Mcap
+  let astProvided = numBars * singleBarAreaCol;
+  let ptProvided = (astProvided / Ag_mm2) * 100;
+  let provCheck = checkColumnInteraction(ptProvided, numBars);
+  while (found && !provCheck.ok && ptProvided < maxColSteelPct + 0.4) {
+    numBars += isCircular ? 1 : 2;
+    astProvided = numBars * singleBarAreaCol;
+    ptProvided = (astProvided / Ag_mm2) * 100;
+    provCheck = checkColumnInteraction(ptProvided, numBars);
+  }
   const mainBarsText = `${numBars}-T${barDia} (${astProvided.toFixed(0)} mm² provided)`;
 
-  // IS 456 Cl. 26.5.3.2 & Cl. 40.2.2 Column Shear Design (evaluated separately on Y & Z axes; Circular area accounted)
+  // IS 456 Cl. 26.5.3.2 & Cl. 40.2.2 Column Shear Design (auto-steps tie dia & legs below tau_c,max, matching beams)
   const leastLateralDim = Math.min(b_mm, h_mm);
   const tieSpacingMax = Math.min(leastLateralDim, 16 * barDia, 300);
-  let tieSpacingMm = Math.max(75, Math.floor(tieSpacingMax / 10) * 10);
+  const maxTieFloor = Math.max(75, Math.floor(tieSpacingMax / 10) * 10);
 
   const fyShearCol = Math.min(415, fy);
   const fydShearCol = isConcreteWSD ? (fy <= 250 ? 140 : 230) : fyShearCol / gammaS;
@@ -2145,27 +2214,60 @@ export function checkFrameCapacity(
     tau_c_max_col *= 0.62;
   }
 
-  const AsvCol = stirrupLegs * ((Math.PI * stirrupDia * stirrupDia) / 4);
-  if (tau_vZ > tau_c_col && tau_vZ <= tau_c_max_col) {
-    const VusZ = maxShearY - tau_c_col * bShearZ * d_colZ * 1e-3;
-    const svReqZ = (fydShearCol * AsvCol * d_colZ) / (Math.max(0.5, VusZ) * 1000);
-    tieSpacingMm = Math.max(75, Math.min(tieSpacingMm, Math.floor(svReqZ / 10) * 10));
+  let chosenColTieDia = stirrupDia;
+  let chosenColTieLegs = stirrupLegs;
+  const evalColTie = (tDia: number, tLegs: number) => {
+    const asv = tLegs * ((Math.PI * tDia * tDia) / 4);
+    let sp = maxTieFloor;
+    if (tau_vZ > tau_c_col && tau_vZ <= tau_c_max_col) {
+      const VusZ = maxShearY - tau_c_col * bShearZ * d_colZ * 1e-3;
+      const svReqZ = (fydShearCol * asv * d_colZ) / (Math.max(0.5, VusZ) * 1000);
+      sp = Math.min(sp, Math.floor(svReqZ / 10) * 10);
+    }
+    if (tau_vY > tau_c_col && tau_vY <= tau_c_max_col) {
+      const VusY = maxShearZ - tau_c_col * bShearY * d_colY * 1e-3;
+      const svReqY = (fydShearCol * asv * d_colY) / (Math.max(0.5, VusY) * 1000);
+      sp = Math.min(sp, Math.floor(svReqY / 10) * 10);
+    }
+    const clampedSp = Math.max(75, sp);
+    const vnZ = tau_c_col * bShearZ * d_colZ * 1e-3 + ((fydShearCol * asv * d_colZ) / clampedSp) * 1e-3;
+    const vnY = tau_c_col * bShearY * d_colY * 1e-3 + ((fydShearCol * asv * d_colY) / clampedSp) * 1e-3;
+    const srZ = maxShearY > tau_c_col * bShearZ * d_colZ * 1e-3 ? maxShearY / Math.max(0.1, vnZ) : 0;
+    const srY = maxShearZ > tau_c_col * bShearY * d_colY * 1e-3 ? maxShearZ / Math.max(0.1, vnY) : 0;
+    return { sp: clampedSp, vnZ, vnY, ratio: Math.max(tau_v_col / tau_c_max_col, srZ, srY) };
+  };
+
+  let bestColTie = evalColTie(chosenColTieDia, chosenColTieLegs);
+  if (tau_v_col <= tau_c_max_col && bestColTie.ratio > 1.0) {
+    const tieCands: [number, number][] = [
+      [stirrupDia, Math.max(4, stirrupLegs)],
+      [10, stirrupLegs],
+      [10, Math.max(4, stirrupLegs)],
+      [12, Math.max(4, stirrupLegs)],
+    ];
+    if (leastLateralDim >= 400) {
+      tieCands.push([10, Math.max(6, stirrupLegs)], [12, Math.max(6, stirrupLegs)]);
+    }
+    for (const [tDia, tLegs] of tieCands) {
+      if (tDia < stirrupDia && tLegs <= stirrupLegs) continue;
+      const candRes = evalColTie(tDia, tLegs);
+      if (candRes.ratio < bestColTie.ratio) {
+        bestColTie = candRes;
+        chosenColTieDia = tDia;
+        chosenColTieLegs = tLegs;
+      }
+      if (candRes.ratio <= 1.0) break;
+    }
   }
-  if (tau_vY > tau_c_col && tau_vY <= tau_c_max_col) {
-    const VusY = maxShearZ - tau_c_col * bShearY * d_colY * 1e-3;
-    const svReqY = (fydShearCol * AsvCol * d_colY) / (Math.max(0.5, VusY) * 1000);
-    tieSpacingMm = Math.max(75, Math.min(tieSpacingMm, Math.floor(svReqY / 10) * 10));
-  }
-  const Vn_colZ = tau_c_col * bShearZ * d_colZ * 1e-3 + ((fydShearCol * AsvCol * d_colZ) / Math.max(75, tieSpacingMm)) * 1e-3;
-  const Vn_colY = tau_c_col * bShearY * d_colY * 1e-3 + ((fydShearCol * AsvCol * d_colY) / Math.max(75, tieSpacingMm)) * 1e-3;
-  const colShearRatioZ = maxShearY > tau_c_col * bShearZ * d_colZ * 1e-3 ? maxShearY / Math.max(0.1, Vn_colZ) : 0;
-  const colShearRatioY = maxShearZ > tau_c_col * bShearY * d_colY * 1e-3 ? maxShearZ / Math.max(0.1, Vn_colY) : 0;
-  const columnShearRatio = Math.max(tau_v_col / tau_c_max_col, colShearRatioZ, colShearRatioY);
+
+  const tieSpacingMm = bestColTie.sp;
+  const Vn_colZ = bestColTie.vnZ;
+  const Vn_colY = bestColTie.vnY;
+  const columnShearRatio = bestColTie.ratio;
   const Vu_col = Math.hypot(maxShearY, maxShearZ);
   const Vn_col = tau_vZ >= tau_vY ? Vn_colZ : Vn_colY;
-  const shearStirrupsText = `T${stirrupDia} lateral ties @ ${tieSpacingMm} c/c`;
+  const shearStirrupsText = `${chosenColTieLegs}L-T${chosenColTieDia} lateral ties @ ${tieSpacingMm} c/c`;
 
-  const provCheck = checkColumnInteraction(ptProvided, numBars);
   // IS 456 Cl. 26.5.3.1 allows up to 6.0% longitudinal steel (with couplers/staggered splices >4% per Amd. 5 IS 16172)
   const codeLimitUtil = ptRequired > maxColSteelPct ? Math.max(1.01, ptRequired / maxColSteelPct) : 0;
   const ratio = Math.max(provCheck.interaction, codeLimitUtil, columnShearRatio, slendernessLimitUtil);
@@ -2209,14 +2311,18 @@ export function checkFrameCapacity(
     astTotal: astRequired,
     mainBarDia: barDia,
     mainBarsCount: numBars,
-    stirrupDia,
-    stirrupLegs,
+    stirrupDia: chosenColTieDia,
+    stirrupLegs: chosenColTieLegs,
     stirrupSpacingMm: tieSpacingMm,
     clearCoverMm: clearCover,
     columnShearRatio,
     effectiveLengthFactorZ: kz,
     effectiveLengthFactorY: ky,
+    computedIsSway: steelOptions?.computedIsSway,
     clearLengthM: Math.min(L_clearZ_mm, L_clearY_mm) / 1000,
+    clearLengthZ: L_clearZ_mm / 1000,
+    clearLengthY: L_clearY_mm / 1000,
+    is3DBiaxial: is3DModel,
     muxEffKNm: provCheck.Mux_eff,
     muyEffKNm: provCheck.Muy_eff,
     pu0KN: provCheck.Pu0,
