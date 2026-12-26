@@ -43,6 +43,7 @@ import PropertyPanel from './components/PropertyPanel';
 import ResultsPanel from './components/ResultsPanel';
 import { BbsShapeSketch } from './components/BbsShapeSketch';
 const BimWorkspace = React.lazy(() => import('./components/BimWorkspace'));
+const FoundationWorkspace = React.lazy(() => import('./components/FoundationWorkspace'));
 
 // Icons
 import {
@@ -3183,6 +3184,22 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             BIM Studio
           </button>
 
+          <button
+            id="menu-btn-foundation-studio"
+            onClick={() => {
+              setViewMode('Foundation');
+              setActiveMenu(null);
+            }}
+            className={`cursor-pointer px-2.5 py-0.5 rounded transition font-bold border ${
+              viewMode === 'Foundation'
+                ? 'bg-amber-700 text-white border-amber-800 shadow-xs'
+                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+            }`}
+            title="Open Interactive Foundation & Pile Plan Studio (IS 456 / IS 1904 / IS 2950 Winkler FEM / IS 6403 / IS 8009 / IS 2911)"
+          >
+            Foundation Studio
+          </button>
+
           <span className="text-slate-300">|</span>
 
           {/* DEMO MODELS */}
@@ -3305,6 +3322,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 { id: 'Shear' as ViewMode, label: 'Shear (V)' },
                 { id: 'Axial' as ViewMode, label: 'Axial (P)' },
                 { id: 'Design' as ViewMode, label: 'Design Checks' },
+                { id: 'Foundation' as ViewMode, label: 'Foundation' },
                 { id: 'BIM' as ViewMode, label: 'BIM' },
               ].map((mode) => (
                 <button
@@ -3455,7 +3473,37 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
       {/* 2. SPLIT WORKSPACE WINDOW */}
       <div id="split-workspace-container" className="flex-1 flex min-h-0 relative bg-[#F3F3F3]">
-        {viewMode === 'BIM' ? (
+        {viewMode === 'Foundation' ? (
+          <React.Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#F3F3F3] text-[#004A99] font-bold text-xs">
+                Loading Interactive Foundation &amp; Pile Plan Studio...
+              </div>
+            }
+          >
+            <FoundationWorkspace
+              joints={joints}
+              frames={frames}
+              sections={sections}
+              results={results}
+              footingP={footingP}
+              footingSbc={footingSbc}
+              footingConcreteGrade={footingConcreteGrade}
+              footingRebarDia={footingRebarDia}
+              footingDepth={footingDepth}
+              rcSteelGrade={rcSteelGrade}
+              foundationType={foundationType}
+              onSyncToApp={(vals) => {
+                if (vals.sbc !== undefined) setFootingSbc(Math.max(25, Math.round(vals.sbc)));
+                if (vals.depthMm !== undefined) setFootingDepth(Math.max(200, Math.round(vals.depthMm)));
+                if (vals.fck !== undefined) setFootingConcreteGrade(Math.max(20, Math.round(vals.fck)));
+                if (vals.rebarDia !== undefined) setFootingRebarDia(Math.max(10, Math.round(vals.rebarDia)));
+                if (vals.foundationType !== undefined) setFoundationType(vals.foundationType);
+              }}
+              onBackToModel={() => setViewMode('Model')}
+            />
+          </React.Suspense>
+        ) : viewMode === 'BIM' ? (
           <React.Suspense
             fallback={
               <div className="flex-1 flex items-center justify-center bg-[#F3F3F3] text-[#004A99] font-bold text-xs">

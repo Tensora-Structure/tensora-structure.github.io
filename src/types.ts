@@ -474,6 +474,7 @@ export type ViewMode =
   | 'Shear'
   | 'Moment'
   | 'Design'
+  | 'Foundation'
   | 'BIM';
 
 export interface GridSettings {
