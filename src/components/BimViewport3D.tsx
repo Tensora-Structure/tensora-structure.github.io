@@ -686,6 +686,31 @@ export default function BimViewport3D({
         mesh.quaternion.setFromRotationMatrix(basis);
         mesh.position.set(el.start.x, el.start.y + explodeY, el.start.z);
         addEdgeOverlay(geom, mesh);
+
+        // Steel column base plate + 4 anchor bolts detail preview at ground elevation
+        if (el.category === 'IfcColumn' && el.materialType === 'Steel' && Math.min(el.start.y, el.end.y) <= 0.05) {
+          const bpW = (el.profile?.width ?? 0.25) + 0.16;
+          const bpD = (el.profile?.depth ?? 0.3) + 0.18;
+          const bpGeo = new THREE.BoxGeometry(bpW, 0.025, bpD);
+          const bpMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.7, roughness: 0.35, clippingPlanes: planes });
+          const bp = new THREE.Mesh(bpGeo, bpMat);
+          const bx = el.start.y <= el.end.y ? el.start.x : el.end.x;
+          const bz = el.start.y <= el.end.y ? el.start.z : el.end.z;
+          bp.position.set(bx, 0.0125 + explodeY, bz);
+          const boltGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.055, 8);
+          const boltMat = new THREE.MeshStandardMaterial({ color: '#e11d48', metalness: 0.5, roughness: 0.4, clippingPlanes: planes });
+          [
+            [-bpW * 0.36, -bpD * 0.36],
+            [bpW * 0.36, -bpD * 0.36],
+            [-bpW * 0.36, bpD * 0.36],
+            [bpW * 0.36, bpD * 0.36],
+          ].forEach(([ox, oz]) => {
+            const bolt = new THREE.Mesh(boltGeo, boltMat);
+            bolt.position.set(ox, 0.03, oz);
+            bp.add(bolt);
+          });
+          group.add(bp);
+        }
       } else if (el.geomType === 'slabPolygon' && el.polygonXZ && el.polygonXZ.length >= 3) {
         const thickness = Math.max(0.05, el.thickness ?? 0.15);
         const shape = new THREE.Shape();
@@ -772,6 +797,110 @@ export default function BimViewport3D({
         mesh.rotation.y = -Math.atan2(el.wallEnd.z - el.wallStart.z, el.wallEnd.x - el.wallStart.x);
         mesh.position.set(el.wallStart.x + ux * u, el.wallStart.y + v0 + hOp * 0.5 + explodeY, el.wallStart.z + uz * u);
         addEdgeOverlay(geom, mesh, '#0f172a', 0.6);
+      } else if (el.geomType === 'roof') {
+        const spanX = Math.max(0.5, el.bbox.max.x - el.bbox.min.x);
+        const spanZ = Math.max(0.5, el.bbox.max.z - el.bbox.min.z);
+        const pitchH = Math.max(0.15, el.roofPitchHeight ?? 1.5);
+        const thick = Math.max(0.08, el.thickness ?? 0.18);
+        const baseY = el.bbox.min.y + explodeY;
+        const style = el.roofStyle ?? 'flat';
+
+        if (style === 'gable' || style === 'shed') {
+          const shape = new THREE.Shape();
+          if (style === 'gable') {
+            shape.moveTo(0, 0);
+            shape.lineTo(spanZ, 0);
+            shape.lineTo(spanZ, thick * 0.6);
+            shape.lineTo(spanZ * 0.5, pitchH + thick);
+            shape.lineTo(0, thick * 0.6);
+            shape.closePath();
+          } else {
+            shape.moveTo(0, 0);
+            shape.lineTo(spanZ, 0);
+            shape.lineTo(spanZ, thick);
+            shape.lineTo(0, pitchH + thick);
+            shape.closePath();
+          }
+          const geom = new THREE.ExtrudeGeometry(shape, { depth: spanX, bevelEnabled: false });
+          // Extrude depth along +Z -> rotate Y = +PI/2 maps local (x->z, y->y, z->x)
+          geom.rotateY(-Math.PI / 2);
+          mesh = new THREE.Mesh(geom, mat);
+          mesh.position.set(el.bbox.max.x, baseY, el.bbox.min.z);
+          addEdgeOverlay(geom, mesh, '#0f172a', 0.55);
+        } else {
+          const geom = new THREE.BoxGeometry(spanX, thick, spanZ);
+          mesh = new THREE.Mesh(geom, mat);
+          mesh.position.set((el.bbox.min.x + el.bbox.max.x) * 0.5, baseY + thick * 0.5, (el.bbox.min.z + el.bbox.max.z) * 0.5);
+          // Low parapet curb around flat roof
+          const pH = Math.max(0.2, pitchH);
+          const pT = 0.14;
+          const pMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.8, clippingPlanes: planes });
+          [
+            [spanX, pH, pT, 0, pH * 0.5, -spanZ * 0.5 + pT * 0.5],
+            [spanX, pH, pT, 0, pH * 0.5, spanZ * 0.5 - pT * 0.5],
+            [pT, pH, spanZ, -spanX * 0.5 + pT * 0.5, pH * 0.5, 0],
+            [pT, pH, spanZ, spanX * 0.5 - pT * 0.5, pH * 0.5, 0],
+          ].forEach(([pw, ph, pd, px, py, pz]) => {
+            const pm = new THREE.Mesh(new THREE.BoxGeometry(pw, ph, pd), pMat);
+            pm.position.set(px, py, pz);
+            mesh!.add(pm);
+          });
+          addEdgeOverlay(geom, mesh, '#0f172a', 0.45);
+        }
+      } else if (el.geomType === 'stair' && el.stairOrigin) {
+        const w = Math.max(0.8, el.stairWidth ?? 1.2);
+        const rise = Math.max(1.0, el.stairRise ?? 3.2);
+        const run = Math.max(2.0, el.stairRun ?? 3.6);
+        const shape = el.stairShape ?? 'straight';
+        const steps = Math.max(8, Math.round(rise / 0.18));
+        const baseY = el.storeyElevation + explodeY;
+        const containerGeom = new THREE.BoxGeometry(0.01, 0.01, 0.01);
+        mesh = new THREE.Mesh(containerGeom, new THREE.MeshBasicMaterial({ visible: false }));
+        mesh.position.set(el.stairOrigin.x, baseY, el.stairOrigin.z);
+        mesh.rotation.y = THREE.MathUtils.degToRad(el.stairAngleDeg ?? 0);
+
+        if (shape === 'u-shape') {
+          const halfSteps = Math.ceil(steps / 2);
+          const riserH = rise / steps;
+          const fRun = Math.max(1.2, run * 0.72);
+          const treadD = fRun / halfSteps;
+          for (let i = 0; i < halfSteps; i++) {
+            const g = new THREE.BoxGeometry(treadD * 1.02, riserH * (i + 1), w);
+            const sm = new THREE.Mesh(g, mat);
+            sm.position.set(i * treadD + treadD * 0.5, (riserH * (i + 1)) * 0.5, w * 0.5);
+            addEdgeOverlay(g, sm, '#334155', 0.4);
+            mesh.add(sm);
+          }
+          const landG = new THREE.BoxGeometry(Math.max(1.0, run - fRun), 0.18, w * 2 + 0.2);
+          const land = new THREE.Mesh(landG, mat);
+          land.position.set(fRun + (run - fRun) * 0.5, rise * 0.5 - 0.09, w + 0.1);
+          addEdgeOverlay(landG, land, '#334155', 0.45);
+          mesh.add(land);
+          for (let i = 0; i < steps - halfSteps; i++) {
+            const g = new THREE.BoxGeometry(treadD * 1.02, riserH, w);
+            const sm = new THREE.Mesh(g, mat);
+            sm.position.set(fRun - i * treadD - treadD * 0.5, rise * 0.5 + (i + 0.5) * riserH, w * 1.5 + 0.2);
+            addEdgeOverlay(g, sm, '#334155', 0.4);
+            mesh.add(sm);
+          }
+        } else {
+          const riserH = rise / steps;
+          const treadD = run / steps;
+          for (let i = 0; i < steps; i++) {
+            const g = new THREE.BoxGeometry(treadD * 1.02, riserH * (i + 1), w);
+            const sm = new THREE.Mesh(g, mat);
+            sm.position.set(i * treadD + treadD * 0.5, (riserH * (i + 1)) * 0.5, w * 0.5);
+            addEdgeOverlay(g, sm, '#334155', 0.4);
+            mesh.add(sm);
+          }
+        }
+      } else if (el.geomType === 'pile' && el.pileCenter) {
+        const d = Math.max(0.25, el.pileDiameter ?? 0.5);
+        const len = Math.max(2.0, el.pileLength ?? 8.0);
+        const geom = new THREE.CylinderGeometry(d * 0.5, d * 0.5, len, 18);
+        mesh = new THREE.Mesh(geom, mat);
+        mesh.position.set(el.pileCenter.x, -len * 0.5 + explodeY, el.pileCenter.z);
+        addEdgeOverlay(geom, mesh, '#451a03', 0.45);
       } else {
         const sz = el.boxSize ?? {
           x: Math.max(0.1, el.bbox.max.x - el.bbox.min.x),
@@ -959,6 +1088,9 @@ export default function BimViewport3D({
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#b45309]" />Footing</span>
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#e2e8f0] border border-slate-400" />Wall</span>
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#38bdf8]" />Curtain Wall</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#64748b]" />Roof</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#eab308]" />Stair</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#78350f]" />Pile</span>
           </>
         )}
         {colorMode === 'designRatio' && (

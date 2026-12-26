@@ -72,13 +72,13 @@ export function detectClashes(
         continue;
       }
 
-      // Skip column <-> footing direct contact at y=0 base (expected bearing)
+      // Skip column <-> footing / pile direct contact at y=0 base (expected bearing)
       if (
-        (a.category === 'IfcColumn' && b.category === 'IfcFooting') ||
-        (a.category === 'IfcFooting' && b.category === 'IfcColumn')
+        (a.category === 'IfcColumn' && (b.category === 'IfcFooting' || b.category === 'IfcPile')) ||
+        ((a.category === 'IfcFooting' || a.category === 'IfcPile') && b.category === 'IfcColumn')
       ) {
         const col = a.category === 'IfcColumn' ? a : b;
-        const ftg = a.category === 'IfcFooting' ? a : b;
+        const ftg = a.category === 'IfcFooting' || a.category === 'IfcPile' ? a : b;
         if (Math.abs(col.bbox.min.y - ftg.bbox.max.y) < 0.05) continue;
       }
 
@@ -145,7 +145,7 @@ export const DEFAULT_IDS_RULES: BimValidationRule[] = [
     specification: 'BIM Basis ILS §3.4',
     enabled: true,
     severity: 'Error',
-    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcWall', 'IfcCurtainWall'],
+    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcRoof', 'IfcStair', 'IfcWall', 'IfcCurtainWall'],
     checkType: 'hasMaterial',
   },
   {
@@ -181,7 +181,7 @@ export const DEFAULT_IDS_RULES: BimValidationRule[] = [
     specification: 'Qto Quantity Take-off Check',
     enabled: true,
     severity: 'Warning',
-    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcWall'],
+    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcRoof', 'IfcStair', 'IfcWall'],
     checkType: 'hasPositiveVolume',
   },
   {

@@ -24,6 +24,12 @@ import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catal
 import { optimizeSteelStructure } from './lib/steelOptimizer';
 import { calculateFoundationDesign } from './lib/foundationEngine';
 import type { BimArchElement, BimElement, BimIssue } from './bim/types';
+import {
+  DEFAULT_BIM_MATERIALS,
+  DEFAULT_COMPOSITE_ASSEMBLIES,
+  type BimCompositeAssembly,
+  type BimLibraryMaterial,
+} from './bim/materialsAndTypes';
 import ExcelJS from 'exceljs';
 import { shapeToPngBase64 } from './utils/shapeToPng';
 import { AuthUser } from './lib/googleAuth';
@@ -441,6 +447,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [bimArchElements, setBimArchElements] = useState<BimArchElement[]>([]);
   const [bimImportedElements, setBimImportedElements] = useState<BimElement[]>([]);
   const [bimIssues, setBimIssues] = useState<BimIssue[]>([]);
+  const [bimMaterials, setBimMaterials] = useState<BimLibraryMaterial[]>(() => DEFAULT_BIM_MATERIALS);
+  const [bimAssemblies, setBimAssemblies] = useState<BimCompositeAssembly[]>(() => DEFAULT_COMPOSITE_ASSEMBLIES);
 
   // Active Draw Sections (ETABS Properties of Object box)
   const [activeDrawBeamSectionId, setActiveDrawBeamSectionId] = useState<string>('S2');
@@ -3030,6 +3038,25 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
           <span className="text-slate-300">|</span>
 
+          {/* BIM STUDIO TAB (positioned directly before demo models) */}
+          <button
+            id="menu-btn-bim-studio"
+            onClick={() => {
+              setViewMode('BIM');
+              setActiveMenu(null);
+            }}
+            className={`cursor-pointer px-2.5 py-0.5 rounded transition font-bold border ${
+              viewMode === 'BIM'
+                ? 'bg-[#004A99] text-white border-[#003366] shadow-xs'
+                : 'bg-[#E8F0FE] text-[#004A99] border-[#B8D1F3] hover:bg-[#D2E3FC]'
+            }`}
+            title="Open Full-Scale BIM Studio (3D, Materials & Assemblies, 2D Sheets, Schedules, Parametric & IFC)"
+          >
+            BIM Studio
+          </button>
+
+          <span className="text-slate-300">|</span>
+
           {/* DEMO MODELS */}
           <div className="relative inline-block text-left">
             <button
@@ -3333,6 +3360,32 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               setImportedElements={setBimImportedElements}
               issues={bimIssues}
               setIssues={setBimIssues}
+              bimMaterials={bimMaterials}
+              setBimMaterials={setBimMaterials}
+              bimAssemblies={bimAssemblies}
+              setBimAssemblies={setBimAssemblies}
+              onTransferMaterialToStructural={(mat) => {
+                setMaterials((prev) => (prev.some((m) => m.id === mat.id) ? prev.map((m) => (m.id === mat.id ? mat : m)) : [...prev, mat]));
+              }}
+              onTransferSectionToStructural={(sec) => {
+                setSections((prev) => (prev.some((s) => s.id === sec.id) ? prev.map((s) => (s.id === sec.id ? sec : s)) : [...prev, sec]));
+              }}
+              onTransferStructuralModel={({ joints: nextJ, frames: nextF, slabs: nextS, gridSettings: nextG, extraSections }) => {
+                if (extraSections.length > 0) {
+                  setSections((prev) => {
+                    const existingIds = new Set(prev.map((s) => s.id));
+                    return [...prev, ...extraSections.filter((es) => !existingIds.has(es.id))];
+                  });
+                }
+                setJoints(nextJ);
+                setFrames(nextF);
+                setSlabs(nextS);
+                setGridSettings(nextG);
+                setSelectedJointId(null);
+                setSelectedFrameId(null);
+                setSelectedFrameIds([]);
+                setSelectedSlabId(null);
+              }}
               onJumpToStructuralMember={({ frameId, slabId, jointId }) => {
                 setViewMode('Model');
                 setPropertyTab('selection');

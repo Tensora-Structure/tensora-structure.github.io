@@ -318,6 +318,15 @@ export function exportToIFC4(model: BimModel): string {
       case 'IfcSpace':
         elemIfc = add(`IFCSPACE('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},$,.ELEMENT.,.INTERNAL.,$)`);
         break;
+      case 'IfcRoof':
+        elemIfc = add(`IFCROOF('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.${el.roofStyle === 'gable' ? 'GABLE_ROOF' : el.roofStyle === 'shed' ? 'SHED_ROOF' : 'FLAT_ROOF'}.)`);
+        break;
+      case 'IfcStair':
+        elemIfc = add(`IFCSTAIR('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.${el.stairShape === 'u-shape' ? 'HALF_TURN_STAIR' : el.stairShape === 'l-shape' ? 'QUARTER_TURN_STAIR' : 'STRAIGHT_RUN_STAIR'}.)`);
+        break;
+      case 'IfcPile':
+        elemIfc = add(`IFCPILE('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.BORED.,.CAST_IN_PLACE.)`);
+        break;
     }
 
     elementIfcByBimId.set(el.id, elemIfc);
@@ -601,6 +610,9 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     IFCDOOR: 'IfcDoor',
     IFCWINDOW: 'IfcWindow',
     IFCSPACE: 'IfcSpace',
+    IFCROOF: 'IfcRoof',
+    IFCSTAIR: 'IfcStair',
+    IFCPILE: 'IfcPile',
   };
 
   const elements: BimElement[] = [];
@@ -679,11 +691,11 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       tag,
       category,
       discipline:
-        category === 'IfcFooting'
+        category === 'IfcFooting' || category === 'IfcPile'
           ? 'Foundation'
           : category === 'IfcSpace'
             ? 'Spatial'
-            : category === 'IfcWall' || category === 'IfcCurtainWall' || category === 'IfcDoor' || category === 'IfcWindow'
+            : category === 'IfcWall' || category === 'IfcCurtainWall' || category === 'IfcDoor' || category === 'IfcWindow' || category === 'IfcRoof' || category === 'IfcStair'
               ? 'Architectural'
               : 'Structural',
       storeyId: 'STOREY_0',

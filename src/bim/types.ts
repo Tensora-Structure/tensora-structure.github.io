@@ -10,7 +10,10 @@ export type BimCategory =
   | 'IfcCurtainWall'
   | 'IfcDoor'
   | 'IfcWindow'
-  | 'IfcSpace';
+  | 'IfcSpace'
+  | 'IfcRoof'
+  | 'IfcStair'
+  | 'IfcPile';
 
 export type BimDiscipline = 'Structural' | 'Architectural' | 'Foundation' | 'Spatial';
 
@@ -68,7 +71,7 @@ export interface BimElement {
   linkedArchId?: string;
   hostedInWallId?: string;
   // Geometry representations (Y-up in meters, matching Tensora solver coords)
-  geomType: 'extrudedMember' | 'slabPolygon' | 'box' | 'wall' | 'openingHosted' | 'spaceBox';
+  geomType: 'extrudedMember' | 'slabPolygon' | 'box' | 'wall' | 'openingHosted' | 'spaceBox' | 'roof' | 'stair' | 'pile';
   start?: Vec3;
   end?: Vec3;
   rollAngleDeg?: number;
@@ -95,6 +98,22 @@ export interface BimElement {
   openingVBottom?: number;
   openingWidth?: number;
   openingHeight?: number;
+  // Parametric Roof / Stair / Pile geometry fields
+  roofStyle?: 'flat' | 'gable' | 'shed';
+  roofPitchHeight?: number;
+  roofOverhang?: number;
+  stairOrigin?: { x: number; z: number };
+  stairWidth?: number;
+  stairRise?: number;
+  stairRun?: number;
+  stairShape?: 'straight' | 'l-shape' | 'u-shape';
+  stairAngleDeg?: number;
+  pileCenter?: { x: number; z: number };
+  pileDiameter?: number;
+  pileLength?: number;
+  assemblyId?: string;
+  embodiedCarbonKgCO2e?: number;
+  estimatedCostINR?: number;
   // Spatial metadata
   bbox: Aabb3;
   centroid: Vec3;
@@ -149,14 +168,17 @@ export interface BimModel {
     totalConcreteM3: number;
     totalSteelKg: number;
     totalGrossFloorAreaM2: number;
+    totalEmbodiedCarbonKgCO2e: number;
+    totalEstimatedCostINR: number;
   };
 }
 
 export interface BimArchElement {
   id: string;
-  kind: 'wall' | 'curtainWall' | 'door' | 'window' | 'space';
+  kind: 'wall' | 'curtainWall' | 'door' | 'window' | 'space' | 'roof' | 'stair' | 'pile';
   name: string;
   storeyElevation: number; // m
+  assemblyId?: string;
   // For wall / curtainWall:
   start?: { x: number; z: number };
   end?: { x: number; z: number };
@@ -176,6 +198,23 @@ export interface BimArchElement {
   spaceMax?: { x: number; z: number };
   spaceHeight?: number; // m
   occupancy?: string;
+  // For parametric roof:
+  roofMin?: { x: number; z: number };
+  roofMax?: { x: number; z: number };
+  roofStyle?: 'flat' | 'gable' | 'shed';
+  roofPitchHeight?: number;
+  roofOverhang?: number;
+  // For parametric stair:
+  stairOrigin?: { x: number; z: number };
+  stairWidth?: number;
+  stairRise?: number;
+  stairRun?: number;
+  stairShape?: 'straight' | 'l-shape' | 'u-shape';
+  stairAngleDeg?: number;
+  // For deep pile foundation:
+  pileCenter?: { x: number; z: number };
+  pileDiameter?: number;
+  pileLength?: number;
 }
 
 export interface BimSectionCut {

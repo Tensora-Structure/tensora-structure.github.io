@@ -1,6 +1,13 @@
 import type { AnalysisResults, Frame, GridSettings, Joint, Material, Section, Slab } from '../types';
 import type { FoundationReport } from '../lib/foundationEngine';
 import { getSectionProperties3D } from '../lib/designEngine';
+import {
+  computeAssemblyProps,
+  DEFAULT_BIM_MATERIALS,
+  DEFAULT_COMPOSITE_ASSEMBLIES,
+  type BimCompositeAssembly,
+  type BimLibraryMaterial,
+} from './materialsAndTypes';
 import type {
   Aabb3,
   BimArchElement,
@@ -64,6 +71,9 @@ export const CATEGORY_COLORS: Record<BimCategory, string> = {
   IfcDoor: '#92400e',
   IfcWindow: '#7dd3fc',
   IfcSpace: '#a855f7',
+  IfcRoof: '#64748b',
+  IfcStair: '#eab308',
+  IfcPile: '#78350f',
 };
 
 const STOREY_PALETTE = ['#64748b', '#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
@@ -160,6 +170,8 @@ export interface BuildBimModelInput {
   footingDepthMm?: number;
   archElements?: BimArchElement[];
   importedElements?: BimElement[];
+  bimMaterials?: BimLibraryMaterial[];
+  assemblies?: BimCompositeAssembly[];
   projectName?: string;
 }
 
@@ -176,8 +188,11 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     footingDepthMm = 450,
     archElements = [],
     importedElements = [],
+    bimMaterials = DEFAULT_BIM_MATERIALS,
+    assemblies = DEFAULT_COMPOSITE_ASSEMBLIES,
     projectName = 'Tensora Structural Project',
   } = input;
+  const assemblyById = new Map(assemblies.map((a) => [a.id, a]));
 
   const jointById = new Map<string, Joint>(joints.map((j) => [j.id, j]));
   const sectionById = new Map<string, Section>(sections.map((s) => [s.id, s]));
@@ -662,6 +677,8 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const isCW = a.kind === 'curtainWall';
       const category: BimCategory = isCW ? 'IfcCurtainWall' : 'IfcWall';
 
+      const asm = a.assemblyId ? assemblyById.get(a.assemblyId) : undefined;
+      const asmProps = asm ? computeAssemblyProps(asm, bimMaterials) : null;
       const el: BimElement = {
         id: `BIM_${a.id}`,
         globalId: generateIfcGlobalId(`ARCH:${a.id}`),
@@ -671,21 +688,24 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         discipline: 'Architectural',
         storeyId: storey.id,
         storeyElevation: a.storeyElevation,
-        materialName: a.materialName || (isCW ? 'Double-Glazed Aluminium Curtain Wall' : 'AAC Block / Brick Masonry'),
+        materialName: asm ? asm.name : (a.materialName || (isCW ? 'Double-Glazed Aluminium Curtain Wall' : 'AAC Block / Brick Masonry')),
         materialType: isCW ? 'Glass' : 'Masonry',
         colorHex: CATEGORY_COLORS[category],
         source: 'arch',
         linkedArchId: a.id,
+        assemblyId: a.assemblyId,
         geomType: 'wall',
         wallStart: { x: a.start.x, y: a.storeyElevation, z: a.start.z },
         wallEnd: { x: a.end.x, y: a.storeyElevation, z: a.end.z },
         wallHeight: height,
-        wallThickness: thick,
+        wallThickness: asmProps ? asmProps.totalThicknessM : thick,
         openings,
         bbox,
         centroid: bboxCentroid(bbox),
         loadBearing: Boolean(a.loadBearing),
-        fireRating: a.fireRating || (isCW ? 'EI 30' : 'REI 120'),
+        fireRating: asm?.fireRating || a.fireRating || (isCW ? 'EI 30' : 'REI 120'),
+        embodiedCarbonKgCO2e: asmProps ? Number((asmProps.carbonKgCO2ePerM2 * netArea).toFixed(1)) : undefined,
+        estimatedCostINR: asmProps ? Math.round(asmProps.costPerM2INR * netArea) : undefined,
         propertySets: [
           {
             name: isCW ? 'Pset_CurtainWallCommon' : 'Pset_WallCommon',
@@ -693,8 +713,9 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
               Reference: a.name,
               LoadBearing: Boolean(a.loadBearing),
               IsExternal: true,
-              FireRating: a.fireRating || (isCW ? 'EI 30' : 'REI 120'),
+              FireRating: asm?.fireRating || a.fireRating || (isCW ? 'EI 30' : 'REI 120'),
               OpeningsCount: openings.length,
+              ...(asmProps ? { UValueWm2K: asmProps.uValueWm2K, ArealWeightKNm2: asmProps.arealWeightKNm2 } : {}),
             },
           },
           {
@@ -846,6 +867,198 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       };
       storey.elementIds.push(el.id);
       elements.push(el);
+    } else if (a.kind === 'roof' && a.roofMin && a.roofMax) {
+      const ovh = Math.max(0, a.roofOverhang ?? 0.5);
+      const minX = Math.min(a.roofMin.x, a.roofMax.x) - ovh;
+      const maxX = Math.max(a.roofMin.x, a.roofMax.x) + ovh;
+      const minZ = Math.min(a.roofMin.z, a.roofMax.z) - ovh;
+      const maxZ = Math.max(a.roofMin.z, a.roofMax.z) + ovh;
+      const style = a.roofStyle ?? 'flat';
+      const pitchH = Math.max(0.15, a.roofPitchHeight ?? (style === 'flat' ? 0.25 : 1.8));
+      const thick = Math.max(0.08, a.thickness ?? 0.18);
+      const planArea = (maxX - minX) * (maxZ - minZ);
+      const slopeFactor = style === 'flat' ? 1.0 : Math.hypot(1, (pitchH * (style === 'gable' ? 2 : 1)) / Math.max(1, maxZ - minZ));
+      const roofArea = planArea * slopeFactor;
+      const vol = roofArea * thick;
+      const asm = a.assemblyId ? assemblyById.get(a.assemblyId) : undefined;
+      const asmProps = asm ? computeAssemblyProps(asm, bimMaterials) : null;
+      const bbox: Aabb3 = {
+        min: { x: minX, y: a.storeyElevation, z: minZ },
+        max: { x: maxX, y: a.storeyElevation + pitchH + thick, z: maxZ },
+      };
+      const el: BimElement = {
+        id: `BIM_${a.id}`,
+        globalId: generateIfcGlobalId(`ARCH:${a.id}`),
+        name: a.name,
+        tag: a.id,
+        category: 'IfcRoof',
+        discipline: 'Architectural',
+        storeyId: storey.id,
+        storeyElevation: a.storeyElevation,
+        materialName: asm ? asm.name : (a.materialName || 'Insulated Roof Assembly'),
+        materialType: style === 'gable' ? 'Steel' : 'Concrete',
+        colorHex: CATEGORY_COLORS.IfcRoof,
+        source: 'arch',
+        linkedArchId: a.id,
+        assemblyId: a.assemblyId,
+        geomType: 'roof',
+        boxCenter: bboxCentroid(bbox),
+        boxSize: { x: maxX - minX, y: pitchH + thick, z: maxZ - minZ },
+        roofStyle: style,
+        roofPitchHeight: pitchH,
+        roofOverhang: ovh,
+        thickness: thick,
+        bbox,
+        centroid: bboxCentroid(bbox),
+        loadBearing: true,
+        fireRating: asm?.fireRating || a.fireRating || 'REI 90',
+        embodiedCarbonKgCO2e: asmProps ? Number((asmProps.carbonKgCO2ePerM2 * roofArea).toFixed(1)) : undefined,
+        estimatedCostINR: asmProps ? Math.round(asmProps.costPerM2INR * roofArea) : undefined,
+        propertySets: [
+          {
+            name: 'Pset_RoofCommon',
+            properties: {
+              Reference: a.name,
+              RoofStyle: style.toUpperCase(),
+              PitchHeightM: Number(pitchH.toFixed(2)),
+              OverhangM: Number(ovh.toFixed(2)),
+              FireRating: asm?.fireRating || a.fireRating || 'REI 90',
+              ...(asmProps ? { UValueWm2K: asmProps.uValueWm2K } : {}),
+            },
+          },
+          {
+            name: 'Qto_RoofBaseQuantities',
+            properties: {
+              GrossArea: Number(roofArea.toFixed(2)),
+              ProjectedArea: Number(planArea.toFixed(2)),
+              GrossVolume: Number(vol.toFixed(3)),
+            },
+          },
+        ],
+        quantities: { areaM2: roofArea, volumeM3: vol, weightKg: vol * 1800 },
+      };
+      storey.elementIds.push(el.id);
+      elements.push(el);
+    } else if (a.kind === 'stair' && a.stairOrigin) {
+      const w = Math.max(0.8, a.stairWidth ?? 1.2);
+      const rise = Math.max(1.0, a.stairRise ?? storey.height ?? 3.2);
+      const run = Math.max(2.0, a.stairRun ?? 3.6);
+      const shape = a.stairShape ?? 'straight';
+      const numRisers = Math.max(6, Math.round(rise / 0.17));
+      const riserMm = Math.round((rise / numRisers) * 1000);
+      const treadMm = Math.round((run / Math.max(1, numRisers - 1)) * 1000);
+      const footprintZ = shape === 'u-shape' ? w * 2 + 0.2 : w;
+      const bbox: Aabb3 = {
+        min: { x: a.stairOrigin.x, y: a.storeyElevation, z: a.stairOrigin.z },
+        max: { x: a.stairOrigin.x + run, y: a.storeyElevation + rise, z: a.stairOrigin.z + footprintZ },
+      };
+      const vol = w * Math.hypot(rise, run) * 0.18;
+      const el: BimElement = {
+        id: `BIM_${a.id}`,
+        globalId: generateIfcGlobalId(`ARCH:${a.id}`),
+        name: a.name,
+        tag: a.id,
+        category: 'IfcStair',
+        discipline: 'Architectural',
+        storeyId: storey.id,
+        storeyElevation: a.storeyElevation,
+        materialName: a.materialName || 'M25 RCC Staircase',
+        materialType: 'Concrete',
+        colorHex: CATEGORY_COLORS.IfcStair,
+        source: 'arch',
+        linkedArchId: a.id,
+        geomType: 'stair',
+        stairOrigin: a.stairOrigin,
+        stairWidth: w,
+        stairRise: rise,
+        stairRun: run,
+        stairShape: shape,
+        stairAngleDeg: a.stairAngleDeg ?? 0,
+        bbox,
+        centroid: bboxCentroid(bbox),
+        loadBearing: true,
+        fireRating: a.fireRating || 'REI 120',
+        propertySets: [
+          {
+            name: 'Pset_StairCommon',
+            properties: {
+              ShapeType: shape.toUpperCase(),
+              NumberOfRiser: numRisers,
+              RiserHeightMm: riserMm,
+              TreadLengthMm: treadMm,
+              BlondelRule2RPlusT: 2 * riserMm + treadMm,
+              FireExit: true,
+            },
+          },
+          {
+            name: 'Qto_StairBaseQuantities',
+            properties: {
+              GrossVolume: Number(vol.toFixed(3)),
+              WidthM: Number(w.toFixed(2)),
+              TotalRiseM: Number(rise.toFixed(2)),
+            },
+          },
+        ],
+        quantities: { areaM2: w * run, volumeM3: vol, weightKg: vol * 2500 },
+      };
+      storey.elementIds.push(el.id);
+      elements.push(el);
+    } else if (a.kind === 'pile' && a.pileCenter) {
+      const d = Math.max(0.25, a.pileDiameter ?? 0.5);
+      const len = Math.max(2.0, a.pileLength ?? 8.0);
+      const r = d * 0.5;
+      const vol = Math.PI * r * r * len;
+      const bbox: Aabb3 = {
+        min: { x: a.pileCenter.x - r, y: -len, z: a.pileCenter.z - r },
+        max: { x: a.pileCenter.x + r, y: 0, z: a.pileCenter.z + r },
+      };
+      const el: BimElement = {
+        id: `BIM_${a.id}`,
+        globalId: generateIfcGlobalId(`ARCH:${a.id}`),
+        name: a.name,
+        tag: a.id,
+        category: 'IfcPile',
+        discipline: 'Foundation',
+        storeyId: baseStorey.id,
+        storeyElevation: baseStorey.elevation,
+        materialName: a.materialName || 'M30 Bored Cast-in-Situ Concrete',
+        materialType: 'Concrete',
+        colorHex: CATEGORY_COLORS.IfcPile,
+        source: 'foundation',
+        linkedArchId: a.id,
+        geomType: 'pile',
+        pileCenter: a.pileCenter,
+        pileDiameter: d,
+        pileLength: len,
+        boxCenter: { x: a.pileCenter.x, y: -len * 0.5, z: a.pileCenter.z },
+        boxSize: { x: d, y: len, z: d },
+        bbox,
+        centroid: { x: a.pileCenter.x, y: -len * 0.5, z: a.pileCenter.z },
+        loadBearing: true,
+        fireRating: 'REI 180',
+        propertySets: [
+          {
+            name: 'Pset_PileCommon',
+            properties: {
+              PredefinedType: 'BORED',
+              DiameterMm: Math.round(d * 1000),
+              LengthM: Number(len.toFixed(2)),
+              LoadBearing: true,
+            },
+          },
+          {
+            name: 'Qto_PileBaseQuantities',
+            properties: {
+              Length: Number(len.toFixed(2)),
+              CrossSectionArea: Number((Math.PI * r * r).toFixed(4)),
+              GrossVolume: Number(vol.toFixed(3)),
+            },
+          },
+        ],
+        quantities: { lengthM: len, areaM2: Math.PI * d * len, volumeM3: vol, weightKg: vol * 2500 },
+      };
+      baseStorey.elementIds.push(el.id);
+      elements.push(el);
     }
   }
 
@@ -866,6 +1079,8 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
   let archCount = 0;
   let foundationCount = 0;
   let importedCount = 0;
+  let totalEmbodiedCarbonKgCO2e = 0;
+  let totalEstimatedCostINR = 0;
 
   for (const el of elements) {
     expandBbox(overall, el.bbox);
@@ -877,6 +1092,33 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     if (el.materialType === 'Concrete') totalConcreteM3 += el.quantities.volumeM3 || 0;
     if (el.materialType === 'Steel') totalSteelKg += el.quantities.weightKg || 0;
     if (el.category === 'IfcSlab') totalGrossFloorAreaM2 += el.quantities.areaM2 || 0;
+
+    // Fallback embodied carbon & cost rollups when element wasn't linked to a layered assembly
+    const vol = el.quantities.volumeM3 || 0;
+    const wt = el.quantities.weightKg || 0;
+    if (el.embodiedCarbonKgCO2e !== undefined) {
+      totalEmbodiedCarbonKgCO2e += el.embodiedCarbonKgCO2e;
+    } else if (el.materialType === 'Concrete') {
+      totalEmbodiedCarbonKgCO2e += vol * 2500 * 0.13;
+    } else if (el.materialType === 'Steel') {
+      totalEmbodiedCarbonKgCO2e += wt * 1.85;
+    } else if (el.materialType === 'Masonry') {
+      totalEmbodiedCarbonKgCO2e += vol * 650 * 0.28;
+    } else if (el.materialType === 'Glass') {
+      totalEmbodiedCarbonKgCO2e += (el.quantities.areaM2 || 0) * 18;
+    }
+
+    if (el.estimatedCostINR !== undefined) {
+      totalEstimatedCostINR += el.estimatedCostINR;
+    } else if (el.materialType === 'Concrete') {
+      totalEstimatedCostINR += vol * 6500;
+    } else if (el.materialType === 'Steel') {
+      totalEstimatedCostINR += wt * 95;
+    } else if (el.materialType === 'Masonry') {
+      totalEstimatedCostINR += vol * 4200;
+    } else if (el.materialType === 'Glass') {
+      totalEstimatedCostINR += (el.quantities.areaM2 || 0) * 3800;
+    }
   }
 
   if (!Number.isFinite(overall.min.x)) {
@@ -909,6 +1151,8 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       totalConcreteM3: Number(totalConcreteM3.toFixed(2)),
       totalSteelKg: Number(totalSteelKg.toFixed(1)),
       totalGrossFloorAreaM2: Number(totalGrossFloorAreaM2.toFixed(2)),
+      totalEmbodiedCarbonKgCO2e: Number(totalEmbodiedCarbonKgCO2e.toFixed(1)),
+      totalEstimatedCostINR: Math.round(totalEstimatedCostINR),
     },
   };
 }
