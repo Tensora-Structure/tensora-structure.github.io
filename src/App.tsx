@@ -3205,10 +3205,24 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
           <span className="text-slate-300">|</span>
 
-          <span className="cursor-pointer hover:bg-slate-100 px-1.5 py-0.5 rounded transition flex items-center gap-1 text-[#004A99] font-semibold">
-            <span className="w-1.5 h-1.5 bg-green-500 rounded-full"></span>
-            Online Engine
-          </span>
+          <div className="flex items-center gap-1">
+            <button
+              id="btn-optimize-steel-top"
+              onClick={handleOptimizeSteel}
+              className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-sky-700 hover:bg-sky-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
+              title="ETABS-style iterative Steel Auto-Selection Optimizer (IS 800)"
+            >
+              ⚡ Optimize Steel
+            </button>
+            <button
+              id="btn-optimize-rcc-top"
+              onClick={handleOptimizeRcc}
+              className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
+              title="Replace failing RCC beams/columns with standard Indian IS 456 sizes & concrete grades"
+            >
+              🧱 Optimize RCC
+            </button>
+          </div>
         </div>
  
         {/* Dynamic CAD Toolbar Actions Bar */}
@@ -3311,25 +3325,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             >
               🗂️ Model Tree
             </button>
-
-            <div className="flex items-center gap-1">
-              <button
-                id="btn-optimize-steel-top"
-                onClick={handleOptimizeSteel}
-                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-700 hover:bg-sky-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
-                title="ETABS-style iterative Steel Auto-Selection Optimizer (IS 800)"
-              >
-                ⚡ Optimize Steel
-              </button>
-              <button
-                id="btn-optimize-rcc-top"
-                onClick={handleOptimizeRcc}
-                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
-                title="Replace failing RCC beams/columns with standard Indian IS 456 sizes & concrete grades"
-              >
-                🧱 Optimize RCC
-              </button>
-            </div>
 
             {/* Quick Design Report summary trigger */}
             <button
