@@ -2009,6 +2009,7 @@ export function checkFrameCapacity(
       steelRatioNote: combinedBeamNote,
       remedyNote: beamRemedy,
       codeReferences: beamCodeRefs,
+      flexureCapacityKNm: Mu_prov,
     };
   }
 
@@ -2436,6 +2437,7 @@ export function checkFrameCapacity(
     steelRatioNote: couplerNote,
     remedyNote: colRemedy,
     codeReferences: colCodeRefs,
+    flexureCapacityKNm: provCheck.Mux1,
   };
 }
 

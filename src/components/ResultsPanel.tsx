@@ -552,6 +552,103 @@ export default function ResultsPanel({
               </table>
             </div>
 
+            {results.tallBuildingSummary && (
+              <div className="bg-slate-50 border border-slate-300 rounded p-2.5 space-y-2 text-[10px]">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-1">
+                  <span className="font-bold text-[#004A99] uppercase">
+                    IS 16700 / IS 1893 / IS 13920 Structural Compliance
+                  </span>
+                  <span className="font-mono text-[9px] text-slate-600">
+                    H={results.tallBuildingSummary.totalHeightM.toFixed(1)}m · H/B={results.tallBuildingSummary.aspectRatio.toFixed(1)}
+                    {results.tallBuildingSummary.crackedStiffnessActive ? ' · Cracked Ieff' : ' · Uncracked Ig'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 font-mono text-[9px]">
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">Wind Roof (H/500)</div>
+                    <div className="font-bold">
+                      {results.tallBuildingSummary.windRoofDriftStatus === 'N/A'
+                        ? 'N/A'
+                        : `H/${Math.round(1 / Math.max(1e-9, results.tallBuildingSummary.windRoofDriftRatio))}`}{' '}
+                      <span className={results.tallBuildingSummary.windRoofDriftStatus === 'PASS' ? 'text-emerald-700' : results.tallBuildingSummary.windRoofDriftStatus === 'FAIL' ? 'text-rose-700' : 'text-slate-400'}>
+                        {results.tallBuildingSummary.windRoofDriftStatus}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">Seismic (0.004h)</div>
+                    <div className="font-bold">
+                      {results.tallBuildingSummary.seismicDriftStatus === 'N/A'
+                        ? 'N/A'
+                        : results.tallBuildingSummary.seismicDriftRatio.toFixed(5)}{' '}
+                      <span className={results.tallBuildingSummary.seismicDriftStatus === 'PASS' ? 'text-emerald-700' : results.tallBuildingSummary.seismicDriftStatus === 'FAIL' ? 'text-rose-700' : 'text-slate-400'}>
+                        {results.tallBuildingSummary.seismicDriftStatus}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">Stability θ (Cl. 5.5)</div>
+                    <div className="font-bold">
+                      {results.tallBuildingSummary.stabilityStatus === 'N/A'
+                        ? 'N/A'
+                        : results.tallBuildingSummary.maxStabilityTheta.toFixed(3)}{' '}
+                      <span className={results.tallBuildingSummary.stabilityStatus === 'PASS' ? 'text-emerald-700' : results.tallBuildingSummary.stabilityStatus === 'WARN' ? 'text-amber-700' : results.tallBuildingSummary.stabilityStatus === 'FAIL' ? 'text-rose-700' : 'text-slate-400'}>
+                        {results.tallBuildingSummary.stabilityStatus}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">SCWB (ΣMc ≥ 1.4ΣMb)</div>
+                    <div className="font-bold">
+                      {results.tallBuildingSummary.scwbStatus === 'N/A'
+                        ? 'N/A'
+                        : `${results.tallBuildingSummary.scwbPassJoints}/${results.tallBuildingSummary.scwbCheckedJoints}`}{' '}
+                      <span className={results.tallBuildingSummary.scwbStatus === 'PASS' ? 'text-emerald-700' : results.tallBuildingSummary.scwbStatus === 'FAIL' ? 'text-rose-700' : 'text-slate-400'}>
+                        {results.tallBuildingSummary.scwbStatus}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">Soft Storey (Tab. 5)</div>
+                    <div className={`font-bold ${results.tallBuildingSummary.softStoreyDetected ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {results.tallBuildingSummary.softStoreyDetected ? results.tallBuildingSummary.softStoreyLabel : 'NONE'}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">Torsion (Tab. 5)</div>
+                    <div className={`font-bold ${results.tallBuildingSummary.torsionalIrregularity ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {results.tallBuildingSummary.torsionalIrregularity
+                        ? results.tallBuildingSummary.torsionalMode1RzPct && results.tallBuildingSummary.torsionalMode1RzPct > 20
+                          ? `FAIL Rz=${results.tallBuildingSummary.torsionalMode1RzPct.toFixed(0)}%`
+                          : `FAIL ${results.tallBuildingSummary.torsionalMaxRatio?.toFixed(2) ?? ''}×`
+                        : 'PASS'}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded p-1.5">
+                    <div className="text-slate-500">Period T1 / Ta</div>
+                    <div className="font-bold">
+                      {results.tallBuildingSummary.modalPeriodT1Sec && results.tallBuildingSummary.empiricalPeriodTaSec
+                        ? `${results.tallBuildingSummary.modalPeriodT1Sec.toFixed(2)}s / ${results.tallBuildingSummary.empiricalPeriodTaSec.toFixed(2)}s`
+                        : 'N/A'}{' '}
+                      <span className={results.tallBuildingSummary.periodStatus === 'PASS' ? 'text-emerald-700' : results.tallBuildingSummary.periodStatus === 'WARN' ? 'text-amber-700' : 'text-slate-400'}>
+                        {results.tallBuildingSummary.periodStatus === 'N/A' ? '' : results.tallBuildingSummary.periodStatus}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                {results.tallBuildingSummary.recommendations.length > 0 && (
+                  <div className="bg-amber-50 border border-amber-300 rounded p-2 space-y-1 text-[9px] text-amber-950">
+                    <div className="font-bold uppercase tracking-wide text-amber-900">Codal Recommendations</div>
+                    <ul className="list-disc pl-3.5 space-y-0.5">
+                      {results.tallBuildingSummary.recommendations.map((rec, i) => (
+                        <li key={i}>{rec}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <h5 className="font-bold text-[10px] text-[#004A99] uppercase mb-1">
                 Story Drift Verification (IS 1893:2016 Cl. 7.11.1 — Limit 0.004h)

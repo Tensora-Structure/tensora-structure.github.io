@@ -293,6 +293,7 @@ export interface FrameDesignResult {
   steelRatioNote?: string; // Detailing advisory note (e.g. >4% couplers, L/d)
   remedyNote?: string; // Actionable Indian-code solution when member still fails after optimization
   codeReferences?: string; // Indian codes referenced for this member check
+  flexureCapacityKNm?: number; // Exact nominal/design moment capacity (for IS 13920 SCWB ΣMc >= 1.4 ΣMb)
 }
 
 export interface FrameForcesResult {
@@ -364,6 +365,42 @@ export interface StoryDriftRow {
   governingComboName: string;
 }
 
+export interface TallBuildingCodeSummary {
+  totalHeightM: number;
+  baseWidthMinM: number;
+  aspectRatio: number; // H / B_min
+  isTallBuilding: boolean; // H > 50 m (IS 16700:2017 Cl. 1.1)
+  isBeyondIS16700Scope: boolean; // H > 250 m (wind-tunnel + peer review required)
+  crackedStiffnessActive: boolean;
+  windRoofDriftMm: number;
+  windRoofDriftRatio: number; // Δ / H
+  windRoofDriftLimitDenom: number; // 500 (IS 16700 Cl. 5.3 / IS 875 Part 3)
+  windRoofDriftStatus: 'PASS' | 'FAIL' | 'N/A';
+  windInterStoryRatio: number;
+  windInterStoryStatus: 'PASS' | 'FAIL' | 'N/A'; // <= h/400 (0.0025)
+  seismicDriftRatio: number;
+  seismicDriftStory?: string;
+  seismicDriftStatus: 'PASS' | 'FAIL' | 'N/A'; // <= 0.004h (IS 1893 Cl. 7.11.1)
+  maxStabilityTheta: number;
+  stabilityStory?: string;
+  stabilityStatus: 'PASS' | 'WARN' | 'FAIL' | 'N/A'; // <=0.10 PASS, 0.10..0.25 WARN, >0.25 FAIL
+  softStoreyDetected: boolean;
+  softStoreyLabel?: string; // IS 1893:2016 Table 5
+  torsionalIrregularity: boolean; // IS 1893:2016 Table 5(i): Mode 1 Rz-dominant or Δmax/Δavg > 1.5
+  torsionalMode1RzPct?: number;
+  torsionalMaxRatio?: number; // Δmax / Δavg at governing storey
+  torsionalStoryLabel?: string;
+  scwbCheckedJoints: number;
+  scwbPassJoints: number;
+  scwbMinRatio?: number; // min (ΣMc / ΣMb) vs 1.4 (IS 13920:2016 Cl. 7.2.1)
+  scwbWorstJointId?: string;
+  scwbStatus: 'PASS' | 'FAIL' | 'N/A';
+  empiricalPeriodTaSec?: number; // IS 1893 Cl. 7.6.2 (0.075 H^0.75 RC / 0.085 H^0.75 steel)
+  modalPeriodT1Sec?: number;
+  periodStatus: 'PASS' | 'WARN' | 'N/A';
+  recommendations: string[];
+}
+
 export interface AnalysisResults {
   isAnalyzed: boolean;
   is3D?: boolean;
@@ -377,6 +414,7 @@ export interface AnalysisResults {
   caseResults?: Record<string, SingleCaseResult>; // all solved cases + combos + 'ENVELOPE'
   modalResults?: ModalResult[];
   storyDrifts?: StoryDriftRow[];
+  tallBuildingSummary?: TallBuildingCodeSummary;
   massSummary?: {
     totalDeadWeightKN: number;
     totalSeismicWeightKN: number;
@@ -387,6 +425,7 @@ export interface AnalysisResults {
 
 export interface SolverOptions {
   pDelta?: boolean;
+  useCrackedStiffness?: boolean; // IS 1893 Cl. 6.4.3.1 & IS 16700 Table 6 (0.35 Ig beams, 0.70 Ig columns/braces)
   tolerance?: number;
   maxIterations?: number;
   analysisPlane?: 'XY' | 'XZ' | 'ZY' | '3D';

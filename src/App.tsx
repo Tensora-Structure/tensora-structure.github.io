@@ -23,6 +23,7 @@ import { generateProjectTakeoff } from './lib/projectReportEngine';
 import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catalogEntryToSection } from './lib/steelSections';
 import { optimizeSteelStructure } from './lib/steelOptimizer';
 import { optimizeRccStructure } from './lib/rccOptimizer';
+import { generateLateralCoreAndOutriggers } from './lib/lateralSystemGenerator';
 import { calculateFoundationDesign } from './lib/foundationEngine';
 import type { BimArchElement, BimElement, BimIssue } from './bim/types';
 import {
@@ -544,6 +545,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
   // 4. Solver Settings
   const [solverPDelta, setSolverPDelta] = useState(false);
+  const [solverCrackedStiffness, setSolverCrackedStiffness] = useState(false);
   const [solverTol, setSolverTol] = useState(1e-5);
 
   // 5. Design Preferences & Safety Factors
@@ -609,6 +611,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     rcStirrupDia,
     rcStirrupLegs,
     solverPDelta,
+    solverCrackedStiffness,
     solverTol,
     steelGammaM0,
     steelGammaM1,
@@ -675,6 +678,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         rcDesignSpecs,
         {
           pDelta: solverPDelta,
+          useCrackedStiffness: solverCrackedStiffness,
           tolerance: solverTol,
           analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
           rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
@@ -767,6 +771,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       designSpecs: rcDesignSpecs,
       solverOptions: {
         pDelta: solverPDelta,
+        useCrackedStiffness: solverCrackedStiffness,
         tolerance: solverTol,
         analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
         rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
@@ -812,8 +817,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     const steelRemedySummary = anyFail
       ? `\n\nRecommended Engineering Solution (${failingSteel.length} member(s) still red):\n• ${opt.results.frameForces[failingSteel[0].id]?.design?.remedyNote || 'Step to welded BOX mega-column, add bracing/outriggers (IS 1893:2016), or use composite CFST column (IS 11384:1985).'}`
       : '';
+    const tallStlRecs = opt.results.tallBuildingSummary?.recommendations?.slice(0, 3) || [];
+    const tallStlSummary = tallStlRecs.length > 0 ? `\n\nIS 16700 / IS 1893 / IS 875 Checks:\n${tallStlRecs.map((r) => `• ${r}`).join('\n')}` : '';
     alert(
-      `IS 800 / IS 2062 (E250–E450) Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00 — red cleared' : `${failingSteel.length} member(s) hit max welded BOX/E450 limit`}):\n${changedSummary}${steelRemedySummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
+      `IS 800 / IS 2062 (E250–E450) Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00 — red cleared' : `${failingSteel.length} member(s) hit max welded BOX/E450 limit`}):\n${changedSummary}${steelRemedySummary}${tallStlSummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
     );
   };
 
@@ -847,6 +854,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       designSpecs: rcDesignSpecs,
       solverOptions: {
         pDelta: solverPDelta,
+        useCrackedStiffness: solverCrackedStiffness,
         tolerance: solverTol,
         analysisPlane: viewpoint === '3D' ? '3D' : analysisPlane,
         rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
@@ -890,9 +898,35 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       ? `\n\nAction Required (${opt.unsolvedMembers.length} member(s) stayed red at codal limit):\n` +
         Array.from(new Set(opt.unsolvedMembers.map((u) => `• ${u.memberType}: ${u.remedyNote}`))).slice(0, 4).join('\n')
       : '';
+    const tallRccRecs = opt.results.tallBuildingSummary?.recommendations?.slice(0, 4) || [];
+    const tallRccSummary = tallRccRecs.length > 0 ? `\n\nIS 16700 / IS 1893 / IS 13920 Checks:\n${tallRccRecs.map((r) => `• ${r}`).join('\n')}` : '';
     alert(
-      `Indian Code RCC Optimizer (IS 456 / IS 13920 / SP 16 / SP 34 / IS 16172 / IS 10262 / IS 16700) — ${opt.iterations} DSM pass(es):\n${breakdown}\nStatus: ${opt.remainingFailCount === 0 ? 'All RCC Members PASS — red cleared!' : `${opt.remainingFailCount} member(s) still exceed codal limits`}\n\n${changedSummary}${remedySummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
+      `Indian Code RCC Optimizer (IS 456 / IS 13920 / SP 16 / SP 34 / IS 16172 / IS 10262 / IS 16700) — ${opt.iterations} DSM pass(es):\n${breakdown}\nStatus: ${opt.remainingFailCount === 0 ? 'All RCC Members PASS — red cleared!' : `${opt.remainingFailCount} member(s) still exceed codal limits`}\n\n${changedSummary}${remedySummary}${tallRccSummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
     );
+  };
+
+  // IS 16700 / IS 13920 Balanced RCC Shear-Wall Core & Outrigger Truss Generator
+  const handleAddLateralCore = () => {
+    if (joints.length === 0 || frames.length === 0) {
+      alert('Please build a structural model before adding a shear-wall core or outriggers.');
+      return;
+    }
+    const gen = generateLateralCoreAndOutriggers({
+      joints,
+      frames,
+      sections,
+      materials,
+      addPerimeterBalancingWalls: true,
+      addOutriggers: true,
+    });
+    if (gen.addedWallStruts === 0 && gen.addedOutriggers === 0) {
+      alert(gen.summary);
+      return;
+    }
+    setMaterials(gen.materials);
+    setSections(gen.sections);
+    setFrames(gen.frames);
+    alert(`${gen.summary}\n\nNow click "run analysis" (enable Cracked Stiffness & P-Delta in Solver Options for tall buildings) to verify H/500 wind drift, 0.004h seismic drift, θ, and torsion.`);
   };
 
   // CAD Action: Perform code member design checking (IS 800 / IS 456)
@@ -3113,6 +3147,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   ⚡ Auto-Size Steel Sections (Optimizer)...
                 </button>
                 <button
+                  id="design-item-add-core"
+                  onClick={() => { handleAddLateralCore(); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
+                >
+                  🏗 Add Shear Walls / Core & Outriggers (IS 16700)
+                </button>
+                <button
                   id="design-item-prefs"
                   onClick={() => { setShowDesignPrefsModal(true); setActiveMenu(null); }}
                   className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
@@ -3236,9 +3277,17 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               id="btn-optimize-rcc-top"
               onClick={handleOptimizeRcc}
               className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
-              title="Replace failing RCC beams/columns with standard Indian IS 456 sizes & concrete grades"
+              title="3-stage Indian-code RCC optimizer (rebar %, concrete grade, standard sizes)"
             >
               🧱 Optimize RCC
+            </button>
+            <button
+              id="btn-add-core-top"
+              onClick={handleAddLateralCore}
+              className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-indigo-700 hover:bg-indigo-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
+              title="Add balanced IS 16700 / IS 13920 shear walls, boundary piers & outrigger trusses to control drift and torsion"
+            >
+              + Core
             </button>
           </div>
         </div>
@@ -5992,6 +6041,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       type="checkbox"
                       checked={solverPDelta}
                       onChange={(e) => setSolverPDelta(e.target.checked)}
+                      className="w-4 h-4 cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <label className="font-bold text-slate-700">
+                      Cracked Stiffness (IS 1893 Cl. 6.4.3.1 / IS 16700)
+                      <span className="block text-[9px] font-normal text-slate-500">0.35 Ig beams · 0.70 Ig columns/braces</span>
+                    </label>
+                    <input
+                      type="checkbox"
+                      checked={solverCrackedStiffness}
+                      onChange={(e) => setSolverCrackedStiffness(e.target.checked)}
                       className="w-4 h-4 cursor-pointer"
                     />
                   </div>

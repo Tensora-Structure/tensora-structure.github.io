@@ -21,6 +21,7 @@ import {
   SolverOptions,
   SteelCode,
   StoryDriftRow,
+  TallBuildingCodeSummary,
 } from './types';
 import { checkFrameCapacity, getSectionProperties3D } from './lib/designEngine';
 
@@ -2141,6 +2142,443 @@ function computeStoryDrifts(
   return rows;
 }
 
+/**
+ * Evaluates IS 16700:2017, IS 1893 (Part 1):2016, IS 875 (Part 3):2015, and IS 13920:2016
+ * tall-building lateral serviceability, stability, soft-storey, SCWB, and period checks.
+ */
+function computeTallBuildingSummary(params: {
+  joints: Joint[];
+  frames: Frame[];
+  sections: Section[];
+  materials: Material[];
+  loadCases: LoadCase[];
+  combosToSolve: { id: string; factors: Record<string, number>; isServiceability?: boolean; isRawCase?: boolean }[];
+  caseResults: Record<string, SingleCaseResult>;
+  activeRes: SingleCaseResult;
+  storyDrifts: StoryDriftRow[];
+  modalResults: ModalResult[];
+  isPlanarXY: boolean;
+  isPlanarZY: boolean;
+  pDeltaEnabled: boolean;
+  useCrackedStiffness: boolean;
+}): TallBuildingCodeSummary {
+  const {
+    joints,
+    frames,
+    sections,
+    materials,
+    loadCases,
+    combosToSolve,
+    caseResults,
+    activeRes,
+    storyDrifts,
+    modalResults,
+    isPlanarXY,
+    isPlanarZY,
+    pDeltaEnabled,
+    useCrackedStiffness,
+  } = params;
+
+  const ys = joints.map((j) => j.y);
+  const xs = joints.map((j) => j.x);
+  const zs = joints.map((j) => j.z || 0);
+  const minY = ys.length > 0 ? Math.min(...ys) : 0;
+  const maxY = ys.length > 0 ? Math.max(...ys) : 0;
+  const spanX = xs.length > 0 ? Math.max(...xs) - Math.min(...xs) : 0;
+  const spanZ = zs.length > 0 ? Math.max(...zs) - Math.min(...zs) : 0;
+  const totalHeightM = Math.max(0, maxY - minY);
+  const baseWidthMinM = isPlanarXY
+    ? Math.max(0.5, spanX)
+    : isPlanarZY
+      ? Math.max(0.5, spanZ)
+      : Math.max(0.5, Math.min(spanX > 0.1 ? spanX : spanZ, spanZ > 0.1 ? spanZ : spanX));
+  const aspectRatio = totalHeightM / baseWidthMinM;
+  const isTallBuilding = totalHeightM > 50;
+  const isBeyondIS16700Scope = totalHeightM > 250;
+
+  // Identify lateral (Wind / Quake) load cases and select unfactored SLS/raw drift case
+  const windIds = new Set(loadCases.filter((lc) => lc.type === 'Wind').map((lc) => lc.id));
+  const latIds = new Set(loadCases.filter((lc) => lc.type === 'Wind' || lc.type === 'Quake').map((lc) => lc.id));
+  const hasLateralLoad = latIds.size > 0;
+
+  const comboEntries = Object.values(caseResults).filter((cr) => cr.caseOrComboId !== 'ENVELOPE');
+  const rawWindEntries = comboEntries.filter((cr) => {
+    const meta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+    return Boolean(meta?.isRawCase && Object.keys(meta.factors).some((id) => windIds.has(id) && Math.abs(meta.factors[id]) > 1e-4));
+  });
+  const rawLatEntries = comboEntries.filter((cr) => {
+    const meta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+    return Boolean(meta?.isRawCase && Object.keys(meta.factors).some((id) => latIds.has(id) && Math.abs(meta.factors[id]) > 1e-4));
+  });
+  const slsLatEntries = comboEntries.filter((cr) => {
+    const meta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+    return Boolean(meta?.isServiceability && !meta?.isRawCase && Object.keys(meta.factors).some((id) => latIds.has(id) && Math.abs(meta.factors[id]) > 1e-4));
+  });
+  const windEntries =
+    rawWindEntries.length > 0
+      ? rawWindEntries
+      : rawLatEntries.length > 0
+        ? rawLatEntries
+        : slsLatEntries.length > 0
+          ? slsLatEntries
+          : hasLateralLoad
+            ? comboEntries.filter((cr) => {
+                const meta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+                return Boolean(meta && Object.keys(meta.factors).some((id) => latIds.has(id) && Math.abs(meta.factors[id]) > 1e-4));
+              })
+            : [];
+
+  let windRoofDriftMm = 0;
+  let windInterStoryRatio = 0;
+  const levels = Array.from(new Set(joints.map((j) => Number(j.y.toFixed(2))))).sort((a, b) => a - b);
+  const roofJoints = levels.length >= 2 ? joints.filter((j) => Math.abs(j.y - levels[levels.length - 1]) < 0.05) : [];
+
+  for (const cr of windEntries) {
+    const meta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+    let scale = 1.0;
+    if (meta && !meta.isRawCase && !meta.isServiceability) {
+      scale = Math.max(1.0, ...Array.from(latIds).map((id) => Math.abs(meta.factors[id] || 0)));
+    }
+    if (roofJoints.length > 0) {
+      const avgDx = roofJoints.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / roofJoints.length;
+      const avgDz = roofJoints.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / roofJoints.length;
+      const rMag = Math.max(Math.abs(avgDx), Math.abs(avgDz)) / scale;
+      if (rMag > windRoofDriftMm) windRoofDriftMm = rMag;
+    }
+    for (let i = 1; i < levels.length; i++) {
+      const hSt = Math.max(0.5, levels[i] - levels[i - 1]);
+      const topJ = joints.filter((j) => Math.abs(j.y - levels[i]) < 0.05);
+      const botJ = joints.filter((j) => Math.abs(j.y - levels[i - 1]) < 0.05);
+      if (topJ.length === 0 || botJ.length === 0) continue;
+      const avgTx = topJ.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / topJ.length;
+      const avgTz = topJ.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / topJ.length;
+      const avgBx = botJ.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / botJ.length;
+      const avgBz = botJ.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / botJ.length;
+      const rInter = Math.max(Math.abs(avgTx - avgBx), Math.abs(avgTz - avgBz)) / (scale * hSt * 1000);
+      if (rInter > windInterStoryRatio) windInterStoryRatio = rInter;
+    }
+  }
+
+  const windRoofDriftRatio = totalHeightM > 0.5 ? (windRoofDriftMm / 1000) / totalHeightM : 0;
+  const windRoofDriftStatus: TallBuildingCodeSummary['windRoofDriftStatus'] =
+    windEntries.length === 0 || totalHeightM < 1.0 ? 'N/A' : windRoofDriftRatio <= 1 / 500 ? 'PASS' : 'FAIL';
+  const windInterStoryStatus: TallBuildingCodeSummary['windInterStoryStatus'] =
+    windEntries.length === 0 || levels.length < 2 ? 'N/A' : windInterStoryRatio <= 1 / 400 ? 'PASS' : 'FAIL';
+
+  // Seismic inter-storey drift (IS 1893:2016 Cl. 7.11.1 — 0.004h)
+  let seismicDriftRatio = 0;
+  let seismicDriftStory: string | undefined;
+  for (const sd of storyDrifts) {
+    const r = Math.max(sd.driftRatioX, sd.driftRatioZ);
+    if (r > seismicDriftRatio) {
+      seismicDriftRatio = r;
+      seismicDriftStory = sd.storyLabel;
+    }
+  }
+  const seismicDriftStatus: TallBuildingCodeSummary['seismicDriftStatus'] =
+    storyDrifts.length === 0 || !hasLateralLoad ? 'N/A' : seismicDriftRatio <= 0.004 ? 'PASS' : 'FAIL';
+
+  // Soft-storey irregularity check (IS 1893:2016 Table 5: K_i < 0.70 K_{i+1} ~ driftRatio_i > 1.43 driftRatio_{i+1})
+  let softStoreyDetected = false;
+  let softStoreyLabel: string | undefined;
+  if (hasLateralLoad && storyDrifts.length >= 3) {
+    for (let i = 0; i < storyDrifts.length - 1; i++) {
+      const rCur = Math.max(storyDrifts[i].driftRatioX, storyDrifts[i].driftRatioZ);
+      const rAbove = Math.max(storyDrifts[i + 1].driftRatioX, storyDrifts[i + 1].driftRatioZ);
+      if (rAbove > 1e-4 && rCur > 1.43 * rAbove) {
+        softStoreyDetected = true;
+        softStoreyLabel = storyDrifts[i].storyLabel;
+        break;
+      }
+    }
+  }
+
+  // Torsional irregularity check (IS 1893:2016 Table 5(i): Δmax / Δavg > 1.5 OR Mode 1 torsion-dominant)
+  const torsionalMode1RzPct = modalResults[0]?.rzMassPct;
+  const mode1TorsionDominant = Boolean(
+    modalResults[0] &&
+    modalResults[0].rzMassPct > 20 &&
+    modalResults[0].rzMassPct >= Math.max(modalResults[0].uxMassPct, modalResults[0].uzMassPct)
+  );
+  let torsionalMaxRatio = 1.0;
+  let torsionalStoryLabel: string | undefined;
+  if (hasLateralLoad && levels.length >= 2) {
+    for (const cr of windEntries) {
+      for (let i = 1; i < levels.length; i++) {
+        const topJ = joints.filter((j) => Math.abs(j.y - levels[i]) < 0.05);
+        const botJ = joints.filter((j) => Math.abs(j.y - levels[i - 1]) < 0.05);
+        if (topJ.length < 2) continue;
+        // Measure storey drift along both X and Z across plan joints
+        const avgBotX = botJ.length > 0 ? botJ.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / botJ.length : 0;
+        const avgBotZ = botJ.length > 0 ? botJ.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / botJ.length : 0;
+        const driftsX = topJ.map((j) => Math.abs((cr.displacements[j.id]?.dx || 0) - avgBotX));
+        const driftsZ = topJ.map((j) => Math.abs((cr.displacements[j.id]?.dz || 0) - avgBotZ));
+        const checkDir = (arr: number[]) => {
+          const avg = arr.reduce((s, v) => s + v, 0) / arr.length;
+          const mx = Math.max(...arr);
+          if (avg > 0.5 && mx / avg > torsionalMaxRatio) {
+            torsionalMaxRatio = mx / avg;
+            torsionalStoryLabel =
+              i === levels.length - 1 ? `Roof (${levels[i].toFixed(1)}m)` : `Story ${i} (${levels[i].toFixed(1)}m)`;
+          }
+        };
+        checkDir(driftsX);
+        checkDir(driftsZ);
+      }
+    }
+  }
+  const torsionalIrregularity = mode1TorsionDominant || torsionalMaxRatio > 1.5;
+
+  // Storey stability coefficient θ_i = (P_i * Δ_i) / (V_i * h_i) (IS 16700:2017 Cl. 5.5)
+  const jointById = new Map(joints.map((j) => [j.id, j]));
+  const gravityCase =
+    comboEntries.find((cr) => {
+      const meta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+      return Boolean(meta?.isServiceability && !meta?.isRawCase);
+    }) || activeRes;
+  const gravityMeta = combosToSolve.find((c) => c.id === gravityCase.caseOrComboId);
+  const gravScale =
+    gravityMeta && !gravityMeta.isServiceability && !gravityMeta.isRawCase
+      ? Math.max(1.0, ...Object.values(gravityMeta.factors).map((v) => Math.abs(v || 0)))
+      : 1.0;
+
+  let maxStabilityTheta = 0;
+  let stabilityStory: string | undefined;
+  const latCaseForShear = windEntries[0];
+  const latShearMeta = latCaseForShear ? combosToSolve.find((c) => c.id === latCaseForShear.caseOrComboId) : undefined;
+  const latShearScale =
+    latShearMeta && !latShearMeta.isRawCase && !latShearMeta.isServiceability
+      ? Math.max(1.0, ...Array.from(latIds).map((id) => Math.abs(latShearMeta.factors[id] || 0)))
+      : 1.0;
+
+  if (latCaseForShear && levels.length >= 2) {
+    // Include both Columns and Braces (shear-wall eq. struts SW_* & outriggers OUT_*) for exact storey P and V
+    const vertAndBraceFrames = frames.filter((f) => f.type === 'Column' || f.type === 'Brace');
+    for (let i = 1; i < levels.length; i++) {
+      const yMid = 0.5 * (levels[i - 1] + levels[i]);
+      let P_story = 0;
+      let V_story = 0;
+      for (const cf of vertAndBraceFrames) {
+        const nI = jointById.get(cf.nodeI);
+        const nJ = jointById.get(cf.nodeJ);
+        if (!nI || !nJ) continue;
+        const yMinC = Math.min(nI.y, nJ.y);
+        const yMaxC = Math.max(nI.y, nJ.y);
+        if (yMinC <= yMid && yMaxC >= yMid) {
+          const dx = nJ.x - nI.x;
+          const dy = nJ.y - nI.y;
+          const dz = (nJ.z || 0) - (nI.z || 0);
+          const Lc = Math.max(1e-6, Math.hypot(dx, dy, dz));
+          const ffG = gravityCase.frameForces[cf.id];
+          if (ffG) {
+            const pAxial = Math.max(0, -(ffG.minAxial ?? -ffG.maxAxial)) / gravScale;
+            P_story += cf.type === 'Column' ? pAxial : pAxial * (Math.abs(dy) / Lc);
+          }
+          const ffL = latCaseForShear.frameForces[cf.id];
+          if (ffL) {
+            if (cf.type === 'Column') {
+              V_story += Math.hypot(ffL.maxShear, ffL.maxShearZ || 0) / latShearScale;
+            } else {
+              V_story += (ffL.maxAxial * Math.hypot(dx, dz)) / (Lc * latShearScale);
+            }
+          }
+        }
+      }
+      const sd = storyDrifts[i - 1];
+      if (sd && V_story > 1.0 && P_story > 1.0) {
+        const dMeters = Math.max(sd.maxDriftXMm, sd.maxDriftZMm) / 1000;
+        const theta = (P_story * dMeters) / (V_story * sd.storyHeightM);
+        if (Number.isFinite(theta) && theta > maxStabilityTheta) {
+          maxStabilityTheta = theta;
+          stabilityStory = sd.storyLabel;
+        }
+      }
+    }
+  }
+  const stabilityStatus: TallBuildingCodeSummary['stabilityStatus'] =
+    !hasLateralLoad || levels.length < 2
+      ? 'N/A'
+      : maxStabilityTheta > 0.25
+        ? 'FAIL'
+        : maxStabilityTheta > 0.10
+          ? 'WARN'
+          : 'PASS';
+
+  // Strong-Column / Weak-Beam check (IS 13920:2016 Cl. 7.2.1: ΣMc >= 1.4 ΣMb)
+  const secMap = new Map(sections.map((s) => [s.id, s]));
+  const matMap = new Map(materials.map((m) => [m.id, m]));
+  const framesAtJoint = new Map<string, Frame[]>();
+  for (const f of frames) {
+    const sec = secMap.get(f.sectionId);
+    const mat = sec ? matMap.get(sec.materialId) : undefined;
+    if (mat?.type !== 'Concrete') continue;
+    if (!framesAtJoint.has(f.nodeI)) framesAtJoint.set(f.nodeI, []);
+    if (!framesAtJoint.has(f.nodeJ)) framesAtJoint.set(f.nodeJ, []);
+    framesAtJoint.get(f.nodeI)!.push(f);
+    framesAtJoint.get(f.nodeJ)!.push(f);
+  }
+  let scwbCheckedJoints = 0;
+  let scwbPassJoints = 0;
+  let scwbMinRatio: number | undefined;
+  let scwbWorstJointId: string | undefined;
+  for (const j of joints) {
+    if (j.y <= minY + 0.05 || j.y >= maxY - 0.05) continue; // Base & roof exempt per IS 13920
+    const conn = framesAtJoint.get(j.id);
+    if (!conn || conn.length < 2) continue;
+    const cols = conn.filter((f) => f.type === 'Column');
+    const bms = conn.filter((f) => f.type === 'Beam');
+    if (cols.length === 0 || bms.length === 0) continue;
+    let sumMc = 0;
+    let sumMb = 0;
+    let hasAll = true;
+    for (const c of cols) {
+      const mc = activeRes.frameForces[c.id]?.design?.flexureCapacityKNm;
+      if (mc === undefined || !Number.isFinite(mc)) { hasAll = false; break; }
+      sumMc += mc;
+    }
+    for (const b of bms) {
+      const mb = activeRes.frameForces[b.id]?.design?.flexureCapacityKNm;
+      if (mb === undefined || !Number.isFinite(mb)) { hasAll = false; break; }
+      sumMb += mb;
+    }
+    if (!hasAll || sumMb < 1e-3) continue;
+    scwbCheckedJoints++;
+    const ratio = sumMc / sumMb;
+    if (ratio >= 1.4) scwbPassJoints++;
+    if (scwbMinRatio === undefined || ratio < scwbMinRatio) {
+      scwbMinRatio = ratio;
+      scwbWorstJointId = j.id;
+    }
+  }
+  const scwbStatus: TallBuildingCodeSummary['scwbStatus'] =
+    scwbCheckedJoints === 0 ? 'N/A' : scwbPassJoints === scwbCheckedJoints ? 'PASS' : 'FAIL';
+
+  // Empirical fundamental period check (IS 1893:2016 Cl. 7.6.2)
+  const concCount = frames.filter((f) => {
+    const s = secMap.get(f.sectionId);
+    const m = s ? matMap.get(s.materialId) : undefined;
+    return m?.type === 'Concrete';
+  }).length;
+  const isPredomConcrete = concCount >= frames.length * 0.5;
+  const empiricalPeriodTaSec =
+    totalHeightM > 1.0 ? (isPredomConcrete ? 0.075 : 0.085) * Math.pow(totalHeightM, 0.75) : undefined;
+  const modalPeriodT1Sec = modalResults[0]?.periodSec;
+  const periodStatus: TallBuildingCodeSummary['periodStatus'] =
+    !empiricalPeriodTaSec || !modalPeriodT1Sec
+      ? 'N/A'
+      : modalPeriodT1Sec > 2.0 * empiricalPeriodTaSec
+        ? 'WARN'
+        : 'PASS';
+
+  const recommendations: string[] = [];
+  if (isBeyondIS16700Scope) {
+    recommendations.push(
+      `IS 16700:2017 Cl. 1.1: H=${totalHeightM.toFixed(1)} m exceeds 250 m — site-specific wind-tunnel study (IS 875 Part 3:2015), site-specific seismic spectrum, and independent peer review are mandatory.`
+    );
+  } else if (isTallBuilding) {
+    recommendations.push(
+      `IS 16700:2017 applies (H=${totalHeightM.toFixed(1)} m > 50 m): verify dynamic wind acceleration, core/shear-wall lateral stiffness, and HSC concrete creep/shrinkage (IS 10262:2019).`
+    );
+  }
+  if ((isTallBuilding || hasLateralLoad) && !useCrackedStiffness && isPredomConcrete) {
+    recommendations.push(
+      `IS 1893:2016 Cl. 6.4.3.1 / IS 16700:2017 Table 6: Enable cracked stiffness modifiers (beams 0.35 Ig, columns 0.70 Ig) in Solver Options for code-compliant drift and modal period checks.`
+    );
+  }
+  if (windRoofDriftStatus === 'FAIL') {
+    recommendations.push(
+      `IS 16700:2017 Cl. 5.3 / IS 875 Part 3 Wind Drift FAIL (Δ/H = 1/${Math.round(1 / Math.max(1e-9, windRoofDriftRatio))} > 1/500): add RCC shear walls / central core (IS 13920 Cl. 10), outrigger + belt trusses, or a tuned mass damper.`
+    );
+  }
+  if (windInterStoryStatus === 'FAIL') {
+    recommendations.push(
+      `IS 16700:2017 inter-storey wind drift exceeds h/400 (Δ/h = ${windInterStoryRatio.toFixed(5)}): stiffen lateral-force-resisting system with shear walls or bracing.`
+    );
+  }
+  if (seismicDriftStatus === 'FAIL') {
+    recommendations.push(
+      `IS 1893:2016 Cl. 7.11.1 Seismic Drift FAIL at ${seismicDriftStory} (Δ/h = ${seismicDriftRatio.toFixed(5)} > 0.00400): stiffen frame with shear core, bracing, or deeper columns/beams.`
+    );
+  }
+  if (stabilityStatus === 'FAIL') {
+    recommendations.push(
+      `IS 16700:2017 Cl. 5.5 Stability Index θ=${maxStabilityTheta.toFixed(3)} > 0.25 at ${stabilityStory}: excessive P-Delta sway — stiffen building laterally with shear walls/outriggers/core.`
+    );
+  } else if (stabilityStatus === 'WARN' && !pDeltaEnabled) {
+    recommendations.push(
+      `IS 16700:2017 Cl. 5.5 Stability Index θ=${maxStabilityTheta.toFixed(3)} (>0.10) at ${stabilityStory}: enable Second-Order P-Delta analysis in Solver Options.`
+    );
+  }
+  if (softStoreyDetected) {
+    recommendations.push(
+      `IS 1893:2016 Table 5 Soft-Storey Irregularity detected near ${softStoreyLabel}: increase column/wall stiffness at that level to eliminate sudden stiffness drop.`
+    );
+  }
+  if (torsionalIrregularity) {
+    const parts: string[] = [];
+    if (mode1TorsionDominant && torsionalMode1RzPct !== undefined) {
+      parts.push(`Mode 1 torsion-dominant (Rz=${torsionalMode1RzPct.toFixed(1)}%)`);
+    }
+    if (torsionalMaxRatio > 1.5) {
+      parts.push(`Δmax/Δavg=${torsionalMaxRatio.toFixed(2)} > 1.50 @ ${torsionalStoryLabel}`);
+    }
+    recommendations.push(
+      `IS 1893:2016 Table 5(i) Torsional Irregularity (${parts.join(', ')}): add balanced perimeter shear walls or a stiff central core (+ outriggers) to align CoM and CoR.`
+    );
+  }
+  if (scwbStatus === 'FAIL') {
+    recommendations.push(
+      `IS 13920:2016 Cl. 7.2.1 Strong-Column / Weak-Beam FAIL (${scwbCheckedJoints - scwbPassJoints}/${scwbCheckedJoints} joint(s) below ΣMc/ΣMb = 1.4, min ${scwbMinRatio?.toFixed(2)} @ ${scwbWorstJointId}): strengthen columns relative to beams.`
+    );
+  }
+  if (periodStatus === 'WARN' && empiricalPeriodTaSec && modalPeriodT1Sec) {
+    recommendations.push(
+      `IS 1893:2016 Cl. 7.6.2 Period Warning: T1=${modalPeriodT1Sec.toFixed(2)} s > 2×Ta (${(2 * empiricalPeriodTaSec).toFixed(2)} s) — bare frame is too flexible; add shear walls/bracing/outriggers.`
+    );
+  }
+  if (aspectRatio > 10 && totalHeightM > 30) {
+    recommendations.push(
+      `Slenderness Advisory (H/B = ${aspectRatio.toFixed(1)} > 10): pair moment frame with a central core, outrigger trusses, or composite CFST mega-columns (IS 11384:1985).`
+    );
+  }
+
+  return {
+    totalHeightM,
+    baseWidthMinM,
+    aspectRatio,
+    isTallBuilding,
+    isBeyondIS16700Scope,
+    crackedStiffnessActive: useCrackedStiffness,
+    windRoofDriftMm,
+    windRoofDriftRatio,
+    windRoofDriftLimitDenom: 500,
+    windRoofDriftStatus,
+    windInterStoryRatio,
+    windInterStoryStatus,
+    seismicDriftRatio,
+    seismicDriftStory,
+    seismicDriftStatus,
+    maxStabilityTheta,
+    stabilityStory,
+    stabilityStatus,
+    softStoreyDetected,
+    softStoreyLabel,
+    torsionalIrregularity,
+    torsionalMode1RzPct,
+    torsionalMaxRatio: torsionalMaxRatio > 1.001 ? torsionalMaxRatio : undefined,
+    torsionalStoryLabel,
+    scwbCheckedJoints,
+    scwbPassJoints,
+    scwbMinRatio,
+    scwbWorstJointId,
+    scwbStatus,
+    empiricalPeriodTaSec,
+    modalPeriodT1Sec,
+    periodStatus,
+    recommendations,
+  };
+}
+
 export function solveStructure3D(
   joints: Joint[],
   frames: Frame[],
@@ -2249,9 +2687,19 @@ export function solveStructure3D(
     const G = E / (2 * (1 + nu));
     const L = axes.L;
 
+    // Cracked stiffness modifiers (IS 1893:2016 Cl. 6.4.3.1 & IS 16700:2017 Table 6) when requested
+    const useCracked = Boolean(solverOptions?.useCrackedStiffness);
+    const iCrackedFactor =
+      useCracked && material.type === 'Concrete'
+        ? frame.type === 'Beam'
+          ? 0.35
+          : 0.70
+        : 1.0;
+    const effIz = props.Iz * iCrackedFactor;
+    const effIy = props.Iy * iCrackedFactor;
     // Cracked torsional stiffness (0.10 J) for concrete beams prevents artificial 3D compatibility torsion traps
     const effJ = material.type === 'Concrete' && frame.type === 'Beam' ? 0.10 * props.J : props.J;
-    const kLocalRaw = buildLocalStiffness12(props.A, props.Iz, props.Iy, effJ, E, G, L);
+    const kLocalRaw = buildLocalStiffness12(props.A, effIz, effIy, effJ, E, G, L);
     const relIndices = getReleasedDofIndices(frame);
     const { kEff: kLocalEff, recoverDisplacements, condenseForceVector } = condenseLocalReleases(kLocalRaw, relIndices);
     const kGlobal = transformMatrix12ToGlobal(kLocalEff, axes.R);
@@ -2273,8 +2721,8 @@ export function solveStructure3D(
       idxJ,
       axes,
       E,
-      Iz: props.Iz,
-      Iy: props.Iy,
+      Iz: effIz,
+      Iy: effIy,
       kLocalRaw,
       kLocalEff,
       kGlobal,
@@ -2612,6 +3060,12 @@ export function solveStructure3D(
           const N_j = f6 + memberFefs[mIdx].fLocalFefRaw[6];
           const P_avg = 0.5 * (N_i + N_j);
 
+          // Equivalent shear-wall panel diagonals (SW_*) represent continuum in-plane shear stiffness;
+          // exclude them from K_g to prevent rigid-diaphragm wedging artifacts while real columns/beams/outriggers retain exact P-Delta.
+          if (mem.frame.id.startsWith('SW_')) {
+            memberKgList[mIdx] = null;
+            continue;
+          }
           const kgLocalRaw = buildGeometricStiffness12(P_avg, mem.axes.L);
           const relIndices = getReleasedDofIndices(mem.frame);
           let kgLocalEff = kgLocalRaw;
@@ -2951,6 +3405,22 @@ export function solveStructure3D(
 
   const storyDrifts = computeStoryDrifts(joints, caseResults, selectedCombo.id, loadCases, combosToSolve);
   const activeRes = caseResults[selectedCombo.id];
+  const tallBuildingSummary = computeTallBuildingSummary({
+    joints,
+    frames,
+    sections,
+    materials,
+    loadCases,
+    combosToSolve,
+    caseResults,
+    activeRes,
+    storyDrifts,
+    modalResults,
+    isPlanarXY,
+    isPlanarZY,
+    pDeltaEnabled,
+    useCrackedStiffness: Boolean(solverOptions?.useCrackedStiffness),
+  });
 
   return {
     isAnalyzed: true,
@@ -2965,6 +3435,7 @@ export function solveStructure3D(
     caseResults,
     modalResults,
     storyDrifts,
+    tallBuildingSummary,
     massSummary,
   };
 }
