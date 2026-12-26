@@ -13,9 +13,30 @@ export type BimCategory =
   | 'IfcSpace'
   | 'IfcRoof'
   | 'IfcStair'
-  | 'IfcPile';
+  | 'IfcPile'
+  | 'IfcDuctSegment'
+  | 'IfcPipeSegment'
+  | 'IfcCableCarrierSegment'
+  | 'IfcAirTerminal';
 
-export type BimDiscipline = 'Structural' | 'Architectural' | 'Foundation' | 'Spatial';
+export type BimDiscipline = 'Structural' | 'Architectural' | 'Foundation' | 'Spatial' | 'MEP';
+
+export type ConstructionPhase =
+  | '1-Foundation'
+  | '2-Substructure'
+  | '3-Superstructure'
+  | '4-Envelope'
+  | '5-MEP'
+  | '6-Interiors';
+
+export const CONSTRUCTION_PHASES: Array<{ id: ConstructionPhase; order: number; label: string }> = [
+  { id: '1-Foundation', order: 1, label: '1. Foundation & Piles' },
+  { id: '2-Substructure', order: 2, label: '2. Ground / Plinth' },
+  { id: '3-Superstructure', order: 3, label: '3. Frame, Slabs & Stairs' },
+  { id: '4-Envelope', order: 4, label: '4. Walls, Facade & Roof' },
+  { id: '5-MEP', order: 5, label: '5. MEP Systems' },
+  { id: '6-Interiors', order: 6, label: '6. Doors, Windows & Spaces' },
+];
 
 export type BimColorMode =
   | 'category'
@@ -62,16 +83,18 @@ export interface BimElement {
   storeyId: string;
   storeyElevation: number; // m
   materialName: string;
-  materialType: 'Concrete' | 'Steel' | 'Masonry' | 'Glass' | 'Timber' | 'Space';
+  materialType: 'Concrete' | 'Steel' | 'Masonry' | 'Glass' | 'Timber' | 'Space' | 'MEP';
   colorHex: string;
-  source: 'structural' | 'foundation' | 'arch' | 'imported';
+  source: 'structural' | 'foundation' | 'arch' | 'mep' | 'imported';
+  phase?: ConstructionPhase;
+  phaseOrder?: number;
   linkedFrameId?: string;
   linkedSlabId?: string;
   linkedJointId?: string;
   linkedArchId?: string;
   hostedInWallId?: string;
   // Geometry representations (Y-up in meters, matching Tensora solver coords)
-  geomType: 'extrudedMember' | 'slabPolygon' | 'box' | 'wall' | 'openingHosted' | 'spaceBox' | 'roof' | 'stair' | 'pile';
+  geomType: 'extrudedMember' | 'slabPolygon' | 'box' | 'wall' | 'openingHosted' | 'spaceBox' | 'roof' | 'stair' | 'pile' | 'mepSegment' | 'mepTerminal';
   start?: Vec3;
   end?: Vec3;
   rollAngleDeg?: number;
@@ -111,6 +134,11 @@ export interface BimElement {
   pileCenter?: { x: number; z: number };
   pileDiameter?: number;
   pileLength?: number;
+  // MEP fields
+  mepSystem?: 'HVAC Supply' | 'HVAC Return' | 'Chilled Water' | 'Domestic Water' | 'Fire Sprinkler' | 'Sanitary' | 'Electrical Tray';
+  mepDiameter?: number;
+  mepWidth?: number;
+  mepHeight?: number;
   assemblyId?: string;
   embodiedCarbonKgCO2e?: number;
   estimatedCostINR?: number;
@@ -164,6 +192,7 @@ export interface BimModel {
     structuralCount: number;
     archCount: number;
     foundationCount: number;
+    mepCount: number;
     importedCount: number;
     totalConcreteM3: number;
     totalSteelKg: number;
@@ -175,10 +204,11 @@ export interface BimModel {
 
 export interface BimArchElement {
   id: string;
-  kind: 'wall' | 'curtainWall' | 'door' | 'window' | 'space' | 'roof' | 'stair' | 'pile';
+  kind: 'wall' | 'curtainWall' | 'door' | 'window' | 'space' | 'roof' | 'stair' | 'pile' | 'duct' | 'pipe' | 'cableTray' | 'airTerminal';
   name: string;
   storeyElevation: number; // m
   assemblyId?: string;
+  phase?: ConstructionPhase;
   // For wall / curtainWall:
   start?: { x: number; z: number };
   end?: { x: number; z: number };
@@ -215,6 +245,13 @@ export interface BimArchElement {
   pileCenter?: { x: number; z: number };
   pileDiameter?: number;
   pileLength?: number;
+  // For MEP duct / pipe / cableTray / airTerminal:
+  mepStart?: Vec3;
+  mepEnd?: Vec3;
+  mepSystem?: 'HVAC Supply' | 'HVAC Return' | 'Chilled Water' | 'Domestic Water' | 'Fire Sprinkler' | 'Sanitary' | 'Electrical Tray';
+  mepDiameter?: number; // m (pipes)
+  mepWidth?: number; // m (ducts/trays)
+  mepHeight?: number; // m (ducts/trays)
 }
 
 export interface BimSectionCut {
@@ -244,6 +281,36 @@ export interface BimClash {
   midpoint: Vec3;
   overlapBox: Aabb3;
   pairLabel: string;
+  status?: 'New' | 'Active' | 'Approved' | 'Resolved';
+}
+
+export interface BimClashMatrix {
+  categories: BimCategory[];
+  counts: Record<string, Record<string, number>>;
+}
+
+export interface BimRevisionSnapshot {
+  label: string;
+  timestamp: string;
+  totalCostINR: number;
+  totalCarbonKgCO2e: number;
+  totalConcreteM3: number;
+  totalSteelKg: number;
+  elements: Record<string, { name: string; category: BimCategory; volumeM3: number; hash: string }>;
+}
+
+export interface BimDiffResult {
+  baselineLabel: string;
+  addedIds: string[];
+  removedIds: string[];
+  modifiedIds: string[];
+  addedNames: string[];
+  removedNames: string[];
+  modifiedNames: string[];
+  deltaCostINR: number;
+  deltaCarbonKgCO2e: number;
+  deltaConcreteM3: number;
+  deltaSteelKg: number;
 }
 
 export interface BimValidationRule {
@@ -262,7 +329,10 @@ export interface BimValidationRule {
     | 'designRatioOk'
     | 'storeyAssigned'
     | 'hostedOpeningValid'
-    | 'noCriticalClashes';
+    | 'noCriticalClashes'
+    | 'stairBlondelOk'
+    | 'spaceDaylightOk'
+    | 'hasPhase';
 }
 
 export interface BimValidationResult {

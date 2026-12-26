@@ -530,8 +530,25 @@ export function runBimScriptCommands(rawJson: string): ScriptExecutionLog {
         occupancy: String(c.occupancy || 'Office'),
       });
       messages.push(`[#${idx + 1}] Added space '${id}'.`);
+    } else if (op === 'add_duct' || op === 'add_pipe' || op === 'add_cable_tray') {
+      const s = (c.start as { x?: number; y?: number; z?: number }) || { x: 0, y: elev + 2.8, z: 2 };
+      const e = (c.end as { x?: number; y?: number; z?: number }) || { x: 10, y: elev + 2.8, z: 2 };
+      const kind = op === 'add_duct' ? 'duct' : op === 'add_pipe' ? 'pipe' : 'cableTray';
+      addedArchElements.push({
+        id,
+        kind,
+        name: String(c.name || `${kind.toUpperCase()} ${idx + 1}`),
+        storeyElevation: elev,
+        mepStart: { x: Number(s.x ?? 0), y: Number(s.y ?? elev + 2.8), z: Number(s.z ?? 2) },
+        mepEnd: { x: Number(e.x ?? 10), y: Number(e.y ?? elev + 2.8), z: Number(e.z ?? 2) },
+        mepSystem: op === 'add_duct' ? 'HVAC Supply' : op === 'add_pipe' ? 'Fire Sprinkler' : 'Electrical Tray',
+        mepDiameter: Math.max(0.05, Number(c.diameter ?? 0.12)),
+        mepWidth: Math.max(0.1, Number(c.width ?? (op === 'add_duct' ? 0.5 : 0.3))),
+        mepHeight: Math.max(0.05, Number(c.height ?? (op === 'add_duct' ? 0.3 : 0.08))),
+      });
+      messages.push(`[#${idx + 1}] Added ${kind} '${id}'.`);
     } else {
-      messages.push(`[#${idx + 1}] Unknown command '${op}'. Supported: add_wall, add_curtain_wall, add_roof, add_stair, add_pile, add_space, clear_arch.`);
+      messages.push(`[#${idx + 1}] Unknown command '${op}'. Supported: add_wall, add_curtain_wall, add_roof, add_stair, add_pile, add_space, add_duct, add_pipe, add_cable_tray, clear_arch.`);
     }
   });
 
@@ -544,6 +561,8 @@ export const SAMPLE_BIM_SCRIPT = JSON.stringify(
     { cmd: 'add_space', name: 'Conference Room', elevation: 0, min: { x: 0.2, z: 0.2 }, max: { x: 4.9, z: 4.3 }, height: 3.0, occupancy: 'Assembly' },
     { cmd: 'add_stair', name: 'Entry Stair', elevation: 0, origin: { x: 6, z: 1 }, width: 1.2, rise: 3.2, run: 3.6, shape: 'u-shape' },
     { cmd: 'add_roof', name: 'Overhang Gable Roof', elevation: 3.2, min: { x: 0, z: 0 }, max: { x: 10, z: 4.5 }, style: 'gable', pitchHeight: 1.8, overhang: 0.5 },
+    { cmd: 'add_duct', name: 'Main Supply Duct', elevation: 0, start: { x: 0.5, y: 2.85, z: 2.2 }, end: { x: 9.5, y: 2.85, z: 2.2 }, width: 0.5, height: 0.3 },
+    { cmd: 'add_pipe', name: 'Fire Sprinkler Main', elevation: 0, start: { x: 0.5, y: 2.65, z: 3.0 }, end: { x: 9.5, y: 2.65, z: 3.0 }, diameter: 0.12 },
   ],
   null,
   2

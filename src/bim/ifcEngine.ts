@@ -5,8 +5,10 @@ import type {
   BimCategory,
   BimElement,
   BimImportedResult,
+  BimIssue,
   BimModel,
   BimSectionProfile,
+  BimValidationRule,
   Vec3,
 } from './types';
 
@@ -327,6 +329,18 @@ export function exportToIFC4(model: BimModel): string {
       case 'IfcPile':
         elemIfc = add(`IFCPILE('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.BORED.,.CAST_IN_PLACE.)`);
         break;
+      case 'IfcDuctSegment':
+        elemIfc = add(`IFCDUCTSEGMENT('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.RIGIDSEGMENT.)`);
+        break;
+      case 'IfcPipeSegment':
+        elemIfc = add(`IFCPIPESEGMENT('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.RIGIDSEGMENT.)`);
+        break;
+      case 'IfcCableCarrierSegment':
+        elemIfc = add(`IFCCABLECARRIERSEGMENT('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.CABLETRAYSEGMENT.)`);
+        break;
+      case 'IfcAirTerminal':
+        elemIfc = add(`IFCAIRTERMINAL('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.DIFFUSER.)`);
+        break;
     }
 
     elementIfcByBimId.set(el.id, elemIfc);
@@ -613,6 +627,10 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     IFCROOF: 'IfcRoof',
     IFCSTAIR: 'IfcStair',
     IFCPILE: 'IfcPile',
+    IFCDUCTSEGMENT: 'IfcDuctSegment',
+    IFCPIPESEGMENT: 'IfcPipeSegment',
+    IFCCABLECARRIERSEGMENT: 'IfcCableCarrierSegment',
+    IFCAIRTERMINAL: 'IfcAirTerminal',
   };
 
   const elements: BimElement[] = [];
@@ -695,9 +713,11 @@ export function importFromIFC4(stepText: string): BimImportedResult {
           ? 'Foundation'
           : category === 'IfcSpace'
             ? 'Spatial'
-            : category === 'IfcWall' || category === 'IfcCurtainWall' || category === 'IfcDoor' || category === 'IfcWindow' || category === 'IfcRoof' || category === 'IfcStair'
-              ? 'Architectural'
-              : 'Structural',
+            : category === 'IfcDuctSegment' || category === 'IfcPipeSegment' || category === 'IfcCableCarrierSegment' || category === 'IfcAirTerminal'
+              ? 'MEP'
+              : category === 'IfcWall' || category === 'IfcCurtainWall' || category === 'IfcDoor' || category === 'IfcWindow' || category === 'IfcRoof' || category === 'IfcStair'
+                ? 'Architectural'
+                : 'Structural',
       storeyId: 'STOREY_0',
       storeyElevation: Math.min(startWorld.y, endWorld.y),
       materialName: matName,
@@ -901,4 +921,135 @@ export function exportToSamJson(params: {
     null,
     2
   );
+}
+
+/**
+ * Imports an IFCX JSON node graph back into overlay BimElement records.
+ */
+export function importFromIFCX(jsonText: string): BimImportedResult {
+  const parsed = JSON.parse(jsonText) as { data?: Array<{ path?: string; attributes?: Record<string, any> }> };
+  const nodes = Array.isArray(parsed.data) ? parsed.data : [];
+  const storeys: Array<{ name: string; elevation: number }> = [];
+  const elements: BimElement[] = [];
+
+  for (const n of nodes) {
+    const a = n.attributes || {};
+    const cls = a['bsi::ifc::class']?.code as string | undefined;
+    if (cls === 'IfcBuildingStorey') {
+      storeys.push({ name: String(a.name || 'Storey'), elevation: Number(a.elevationM || 0) });
+    } else if (cls && cls !== 'IfcProject' && cls !== 'IfcSite' && cls !== 'IfcBuilding' && a.bbox) {
+      const bb = a.bbox as { min: Vec3; max: Vec3 };
+      const cat = cls as BimCategory;
+      elements.push({
+        id: `IFCX_${String(a['tensora::id'] || elements.length + 1)}`,
+        globalId: String((n.path || '').split('/').pop() || generateIfcGlobalId(`IFCX:${elements.length}`)),
+        name: String(a.name || cls),
+        category: cat,
+        discipline: (a.discipline as BimElement['discipline']) || 'Architectural',
+        storeyId: 'STOREY_0',
+        storeyElevation: bb.min.y,
+        materialName: String(a.material || 'IFCX Material'),
+        materialType: 'Concrete',
+        colorHex: CATEGORY_COLORS[cat] || '#94a3b8',
+        source: 'imported',
+        geomType: 'box',
+        boxCenter: {
+          x: (bb.min.x + bb.max.x) * 0.5,
+          y: (bb.min.y + bb.max.y) * 0.5,
+          z: (bb.min.z + bb.max.z) * 0.5,
+        },
+        boxSize: {
+          x: Math.max(0.1, bb.max.x - bb.min.x),
+          y: Math.max(0.1, bb.max.y - bb.min.y),
+          z: Math.max(0.1, bb.max.z - bb.min.z),
+        },
+        bbox: bb,
+        centroid: {
+          x: (bb.min.x + bb.max.x) * 0.5,
+          y: (bb.min.y + bb.max.y) * 0.5,
+          z: (bb.min.z + bb.max.z) * 0.5,
+        },
+        loadBearing: Boolean(a.loadBearing),
+        fireRating: a.fireRating ? String(a.fireRating) : undefined,
+        propertySets: Array.isArray(a.propertySets) ? a.propertySets : [],
+        quantities: a.quantities || {},
+      });
+    }
+  }
+
+  return {
+    elements,
+    storeys,
+    archElements: [],
+    warnings: elements.length === 0 ? ['No element nodes found in IFCX file.'] : [],
+    schemaDetected: 'IFCX',
+    entityCount: nodes.length,
+  };
+}
+
+/**
+ * Exports active BIM validation rules as buildingSMART IDS 1.0 XML (.ids).
+ */
+export function exportIdsXml(rules: BimValidationRule[], projectName: string): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const specs = rules
+    .filter((r) => r.enabled)
+    .map((r) => {
+      const entity =
+        r.appliesTo === 'ALL'
+          ? '<entity><name><simpleValue>IFCPRODUCT</simpleValue></name></entity>'
+          : r.appliesTo
+              .map((cat) => `<entity><name><simpleValue>${cat.toUpperCase()}</simpleValue></name></entity>`)
+              .join('\n          ');
+      return `    <specification name="${esc(r.name)}" ifcVersion="IFC4" description="${esc(r.specification)}">
+      <applicability minOccurs="0">
+        ${entity}
+      </applicability>
+      <requirements>
+        <attribute cardinality="required">
+          <name><simpleValue>${esc(r.checkType)}</simpleValue></name>
+        </attribute>
+      </requirements>
+    </specification>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ids xmlns="http://standards.buildingsmart.org/IDS" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <info>
+    <title>${esc(projectName)} — BIM Validation Specification</title>
+    <date>${new Date().toISOString().split('T')[0]}</date>
+    <author>Tensora Structure BIM Studio</author>
+  </info>
+  <specifications>
+${specs}
+  </specifications>
+</ids>
+`;
+}
+
+/**
+ * Imports BCF-JSON topics back into the BIM Issue Tracker.
+ */
+export function importIssuesFromBcfJson(jsonText: string): BimIssue[] {
+  const parsed = JSON.parse(jsonText) as { topics?: Array<Record<string, any>> };
+  const topics = Array.isArray(parsed.topics) ? parsed.topics : [];
+  return topics.map((t, idx) => ({
+    id: String(t.topic_id || `BCF_${idx + 1}`),
+    guid: String(t.guid || generateIfcGlobalId(`BCF:${idx}:${Date.now()}`)),
+    title: String(t.title || `Imported Issue ${idx + 1}`),
+    description: String(t.description || ''),
+    status: (['Open', 'In Progress', 'Resolved', 'Closed'].includes(t.topic_status) ? t.topic_status : 'Open') as BimIssue['status'],
+    priority: (['Critical', 'High', 'Normal', 'Low'].includes(t.priority) ? t.priority : 'Normal') as BimIssue['priority'],
+    type: (['Clash', 'Design', 'IDS', 'Coordination', 'RFI'].includes(t.topic_type) ? t.topic_type : 'Coordination') as BimIssue['type'],
+    assignedTo: String(t.assigned_to || 'BIM Coordinator'),
+    createdAt: String(t.creation_date || new Date().toISOString().split('T')[0]),
+    elementIds: Array.isArray(t.reference_links) ? t.reference_links.map(String) : [],
+    viewpoint: t.viewpoints?.[0]?.perspective_camera
+      ? {
+          position: t.viewpoints[0].perspective_camera.camera_view_point,
+          target: t.viewpoints[0].perspective_camera.camera_target,
+        }
+      : undefined,
+  }));
 }

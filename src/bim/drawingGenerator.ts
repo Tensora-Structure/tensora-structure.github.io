@@ -169,6 +169,15 @@ export function generateBimSheet(
           drawLine(el.bbox.min.x, zStep, el.bbox.max.x, zStep, '#64748b', 'STRUCTURE', 0.6);
         }
         drawText(el.centroid.x, el.centroid.z, 'UP ↑', 8, '#0f172a', 'middle', true);
+      } else if (el.category === 'IfcDuctSegment' || el.category === 'IfcPipeSegment' || el.category === 'IfcCableCarrierSegment') {
+        if (el.start && el.end) {
+          const stroke = el.category === 'IfcPipeSegment' ? '#16a34a' : el.category === 'IfcCableCarrierSegment' ? '#d97706' : '#0284c7';
+          drawLine(el.start.x, el.start.z, el.end.x, el.end.z, stroke, 'OPENINGS', el.category === 'IfcPipeSegment' ? 1.8 : 3.2, el.category === 'IfcCableCarrierSegment' ? '4,2' : '');
+        }
+      } else if (el.category === 'IfcAirTerminal') {
+        drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#cffafe', '#0891b2', 'OPENINGS', 1.0);
+        drawLine(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#0891b2', 'OPENINGS', 0.7);
+        drawLine(el.bbox.max.x, el.bbox.min.z, el.bbox.min.x, el.bbox.max.z, '#0891b2', 'OPENINGS', 0.7);
       }
     } else {
       // Elevation / Section projection
@@ -208,8 +217,16 @@ export function generateBimSheet(
         }
       } else if (el.category === 'IfcStair') {
         drawRect(u1, v1, u2, v2, 'rgba(254,240,138,0.4)', '#475569', 'STRUCTURE', 1.0, '3,2');
+      } else if (el.category === 'IfcDuctSegment' || el.category === 'IfcPipeSegment' || el.category === 'IfcCableCarrierSegment') {
+        const stroke = el.category === 'IfcPipeSegment' ? '#16a34a' : el.category === 'IfcCableCarrierSegment' ? '#d97706' : '#0284c7';
+        drawRect(u1, v1, u2, v2, 'rgba(14,165,233,0.18)', stroke, 'OPENINGS', 1.0);
       }
     }
+  }
+
+  // North arrow on floor plans
+  if (isPlan) {
+    svgParts.push(`<g transform="translate(${W - 58},56)"><circle cx="0" cy="0" r="18" fill="#ffffff" stroke="#004A99" stroke-width="1.4" /><polygon points="0,-14 -5,4 0,0 5,4" fill="#004A99" /><text x="0" y="13" font-size="8" font-weight="bold" fill="#004A99" text-anchor="middle" font-family="sans-serif">N</text></g>`);
   }
 
   // Overall dimension strings
@@ -250,4 +267,22 @@ export function generateBimSheet(
     svg,
     dxf: dxf.toDxfString(),
   };
+}
+
+/**
+ * Generates a print-ready A3 multi-sheet HTML pack containing Plan, Sections, and Elevations.
+ */
+export function generateSheetPackHtml(model: BimModel): string {
+  const kinds: DrawingSheetKind[] = ['plan', 'section_x', 'section_z', 'elev_south', 'elev_north', 'elev_east', 'elev_west'];
+  const pages = kinds.map((k) => {
+    const s = generateBimSheet(model, k, model.storeys[0]?.id);
+    return `<section class="sheet">${s.svg}</section>`;
+  });
+  return `<!doctype html><html><head><meta charset="utf-8" /><title>${escXml(model.metadata.projectName)} — BIM Sheet Set</title>
+<style>
+  @page { size: A3 landscape; margin: 6mm; }
+  body { margin: 0; background: #cbd5e1; font-family: sans-serif; }
+  .sheet { background: #fff; margin: 12px auto; max-width: 1120px; padding: 4px; page-break-after: always; box-shadow: 0 2px 12px rgba(0,0,0,0.2); }
+  @media print { body { background: #fff; } .sheet { margin: 0; box-shadow: none; } }
+</style></head><body>${pages.join('')}</body></html>`;
 }

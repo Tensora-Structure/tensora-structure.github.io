@@ -74,6 +74,10 @@ export const CATEGORY_COLORS: Record<BimCategory, string> = {
   IfcRoof: '#64748b',
   IfcStair: '#eab308',
   IfcPile: '#78350f',
+  IfcDuctSegment: '#0ea5e9',
+  IfcPipeSegment: '#16a34a',
+  IfcCableCarrierSegment: '#f59e0b',
+  IfcAirTerminal: '#06b6d4',
 };
 
 const STOREY_PALETTE = ['#64748b', '#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
@@ -173,6 +177,9 @@ export interface BuildBimModelInput {
   bimMaterials?: BimLibraryMaterial[];
   assemblies?: BimCompositeAssembly[];
   projectName?: string;
+  siteName?: string;
+  buildingName?: string;
+  author?: string;
 }
 
 export function buildBimModel(input: BuildBimModelInput): BimModel {
@@ -191,6 +198,9 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     bimMaterials = DEFAULT_BIM_MATERIALS,
     assemblies = DEFAULT_COMPOSITE_ASSEMBLIES,
     projectName = 'Tensora Structural Project',
+    siteName = 'Default Project Site',
+    buildingName = 'Primary Building',
+    author = 'Tensora Structure BIM Studio',
   } = input;
   const assemblyById = new Map(assemblies.map((a) => [a.id, a]));
 
@@ -1059,6 +1069,133 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       };
       baseStorey.elementIds.push(el.id);
       elements.push(el);
+    } else if ((a.kind === 'duct' || a.kind === 'pipe' || a.kind === 'cableTray') && a.mepStart && a.mepEnd) {
+      const len = Math.hypot(a.mepEnd.x - a.mepStart.x, a.mepEnd.y - a.mepStart.y, a.mepEnd.z - a.mepStart.z);
+      if (len < 0.05) continue;
+      const isPipe = a.kind === 'pipe';
+      const isTray = a.kind === 'cableTray';
+      const dia = Math.max(0.04, a.mepDiameter ?? 0.12);
+      const w = Math.max(0.08, a.mepWidth ?? (isTray ? 0.3 : 0.5));
+      const h = Math.max(0.04, a.mepHeight ?? (isTray ? 0.08 : 0.3));
+      const pad = isPipe ? dia * 0.5 : Math.max(w, h) * 0.5;
+      const bbox: Aabb3 = {
+        min: {
+          x: Math.min(a.mepStart.x, a.mepEnd.x) - (isPipe ? dia * 0.5 : pad * 0.5),
+          y: Math.min(a.mepStart.y, a.mepEnd.y) - (isPipe ? dia * 0.5 : h * 0.5),
+          z: Math.min(a.mepStart.z, a.mepEnd.z) - (isPipe ? dia * 0.5 : pad * 0.5),
+        },
+        max: {
+          x: Math.max(a.mepStart.x, a.mepEnd.x) + (isPipe ? dia * 0.5 : pad * 0.5),
+          y: Math.max(a.mepStart.y, a.mepEnd.y) + (isPipe ? dia * 0.5 : h * 0.5),
+          z: Math.max(a.mepStart.z, a.mepEnd.z) + (isPipe ? dia * 0.5 : pad * 0.5),
+        },
+      };
+      const category: BimCategory = isPipe ? 'IfcPipeSegment' : isTray ? 'IfcCableCarrierSegment' : 'IfcDuctSegment';
+      const areaM2 = isPipe ? Math.PI * dia * len : 2 * (w + h) * len;
+      const sysColor =
+        a.mepSystem === 'Fire Sprinkler' ? '#dc2626'
+        : a.mepSystem === 'Domestic Water' ? '#2563eb'
+        : a.mepSystem === 'Sanitary' ? '#713f12'
+        : a.mepSystem === 'HVAC Return' ? '#6366f1'
+        : a.mepSystem === 'Electrical Tray' ? '#f59e0b'
+        : CATEGORY_COLORS[category];
+      const mepVol = isPipe ? Math.PI * (dia * 0.5) ** 2 * len : w * h * len;
+      const el: BimElement = {
+        id: `BIM_${a.id}`,
+        globalId: generateIfcGlobalId(`MEP:${a.id}`),
+        name: a.name,
+        tag: a.id,
+        category,
+        discipline: 'MEP',
+        storeyId: storey.id,
+        storeyElevation: a.storeyElevation,
+        materialName: isPipe ? 'GI / Seamless Steel Pipe' : isTray ? 'Hot-Dip Galv Cable Tray' : 'Galvanized Sheet Steel Duct',
+        materialType: 'MEP',
+        colorHex: sysColor,
+        source: 'mep',
+        linkedArchId: a.id,
+        phase: a.phase || '5-MEP',
+        phaseOrder: 5,
+        geomType: 'mepSegment',
+        start: a.mepStart,
+        end: a.mepEnd,
+        mepSystem: a.mepSystem || (isPipe ? 'Fire Sprinkler' : isTray ? 'Electrical Tray' : 'HVAC Supply'),
+        mepDiameter: isPipe ? dia : undefined,
+        mepWidth: isPipe ? undefined : w,
+        mepHeight: isPipe ? undefined : h,
+        bbox,
+        centroid: bboxCentroid(bbox),
+        loadBearing: false,
+        fireRating: isPipe && a.mepSystem === 'Fire Sprinkler' ? 'A1' : 'B',
+        embodiedCarbonKgCO2e: Number((areaM2 * 4.5).toFixed(1)),
+        estimatedCostINR: Math.round(len * (isPipe ? 1400 : isTray ? 950 : 2200)),
+        propertySets: [
+          {
+            name: 'Pset_DistributionSystem',
+            properties: {
+              System: a.mepSystem || (isPipe ? 'Fire Sprinkler' : isTray ? 'Electrical Tray' : 'HVAC Supply'),
+              LengthM: Number(len.toFixed(2)),
+              Size: isPipe ? `DN${Math.round(dia * 1000)}` : `${Math.round(w * 1000)}×${Math.round(h * 1000)} mm`,
+            },
+          },
+          {
+            name: 'Qto_MepBaseQuantities',
+            properties: {
+              Length: Number(len.toFixed(2)),
+              OuterSurfaceArea: Number(areaM2.toFixed(2)),
+              GrossVolume: Number(mepVol.toFixed(3)),
+            },
+          },
+        ],
+        quantities: { lengthM: len, areaM2, volumeM3: mepVol },
+      };
+      storey.elementIds.push(el.id);
+      elements.push(el);
+    } else if (a.kind === 'airTerminal' && a.mepStart) {
+      const sz = Math.max(0.3, a.mepWidth ?? 0.6);
+      const center = a.mepStart;
+      const bbox: Aabb3 = {
+        min: { x: center.x - sz * 0.5, y: center.y - 0.12, z: center.z - sz * 0.5 },
+        max: { x: center.x + sz * 0.5, y: center.y + 0.05, z: center.z + sz * 0.5 },
+      };
+      const el: BimElement = {
+        id: `BIM_${a.id}`,
+        globalId: generateIfcGlobalId(`MEP:${a.id}`),
+        name: a.name,
+        tag: a.id,
+        category: 'IfcAirTerminal',
+        discipline: 'MEP',
+        storeyId: storey.id,
+        storeyElevation: a.storeyElevation,
+        materialName: 'Powder-Coated Aluminium Diffuser',
+        materialType: 'MEP',
+        colorHex: CATEGORY_COLORS.IfcAirTerminal,
+        source: 'mep',
+        linkedArchId: a.id,
+        phase: a.phase || '5-MEP',
+        phaseOrder: 5,
+        geomType: 'mepTerminal',
+        boxCenter: center,
+        boxSize: { x: sz, y: 0.16, z: sz },
+        mepSystem: a.mepSystem || 'HVAC Supply',
+        bbox,
+        centroid: center,
+        loadBearing: false,
+        estimatedCostINR: 3500,
+        embodiedCarbonKgCO2e: 8.5,
+        propertySets: [
+          {
+            name: 'Pset_AirTerminalCommon',
+            properties: {
+              System: a.mepSystem || 'HVAC Supply',
+              FaceSizeMm: Math.round(sz * 1000),
+            },
+          },
+        ],
+        quantities: { areaM2: sz * sz, volumeM3: sz * sz * 0.16 },
+      };
+      storey.elementIds.push(el.id);
+      elements.push(el);
     }
   }
 
@@ -1078,15 +1215,34 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
   let structuralCount = 0;
   let archCount = 0;
   let foundationCount = 0;
+  let mepCount = 0;
   let importedCount = 0;
   let totalEmbodiedCarbonKgCO2e = 0;
   let totalEstimatedCostINR = 0;
 
   for (const el of elements) {
+    // Auto-assign 4D Construction Phase if not explicitly set
+    if (!el.phase || !el.phaseOrder) {
+      if (el.category === 'IfcFooting' || el.category === 'IfcPile') {
+        el.phase = '1-Foundation'; el.phaseOrder = 1;
+      } else if (el.discipline === 'Structural' && el.storeyElevation <= 0.05 && el.category === 'IfcBeam') {
+        el.phase = '2-Substructure'; el.phaseOrder = 2;
+      } else if (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcMember' || el.category === 'IfcSlab' || el.category === 'IfcStair') {
+        el.phase = '3-Superstructure'; el.phaseOrder = 3;
+      } else if (el.category === 'IfcWall' || el.category === 'IfcCurtainWall' || el.category === 'IfcRoof') {
+        el.phase = '4-Envelope'; el.phaseOrder = 4;
+      } else if (el.discipline === 'MEP') {
+        el.phase = '5-MEP'; el.phaseOrder = 5;
+      } else {
+        el.phase = '6-Interiors'; el.phaseOrder = 6;
+      }
+    }
+
     expandBbox(overall, el.bbox);
     if (el.source === 'structural') structuralCount++;
     else if (el.source === 'arch') archCount++;
     else if (el.source === 'foundation') foundationCount++;
+    else if (el.source === 'mep') mepCount++;
     else if (el.source === 'imported') importedCount++;
 
     if (el.materialType === 'Concrete') totalConcreteM3 += el.quantities.volumeM3 || 0;
@@ -1132,9 +1288,9 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       siteGlobalId: generateIfcGlobalId(`SITE:${projectName}`),
       buildingGlobalId: generateIfcGlobalId(`BUILDING:${projectName}`),
       projectName,
-      siteName: 'Default Project Site',
-      buildingName: 'Primary Building',
-      author: 'Tensora Structure BIM Engine',
+      siteName,
+      buildingName,
+      author,
       schema: 'IFC4',
       coordinateSystem: 'Y-Up (Tensora) / Z-Up (IFC Exported)',
     },
@@ -1147,6 +1303,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       structuralCount,
       archCount,
       foundationCount,
+      mepCount,
       importedCount,
       totalConcreteM3: Number(totalConcreteM3.toFixed(2)),
       totalSteelKg: Number(totalSteelKg.toFixed(1)),

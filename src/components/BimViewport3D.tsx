@@ -44,6 +44,16 @@ interface BimViewport3DProps {
   focusRequest: BimFocusRequest | null;
   onCameraSnapshot?: () => { position: Vec3; target: Vec3 } | null;
   cameraApiRef?: React.MutableRefObject<(() => { position: Vec3; target: Vec3 } | null) | null>;
+  screenshotApiRef?: React.MutableRefObject<(() => string | null) | null>;
+  exportModelRef?: React.MutableRefObject<THREE.Object3D | null>;
+  showRebar?: boolean;
+  showConnections?: boolean;
+  showLevels?: boolean;
+  xrayMode?: boolean;
+  sunEnabled?: boolean;
+  sunAzimuth?: number;
+  sunElevation?: number;
+  activePhaseMax?: number;
 }
 
 function getDesignRatioColor(ratio?: number): string {
@@ -63,6 +73,7 @@ function getMaterialColor(matType: BimElement['materialType']): string {
     case 'Glass': return '#7dd3fc';
     case 'Timber': return '#b45309';
     case 'Space': return '#c084fc';
+    case 'MEP': return '#0ea5e9';
     default: return '#94a3b8';
   }
 }
@@ -226,6 +237,16 @@ export default function BimViewport3D({
   presetRequest,
   focusRequest,
   cameraApiRef,
+  screenshotApiRef,
+  exportModelRef,
+  showRebar = false,
+  showConnections = true,
+  showLevels = false,
+  xrayMode = false,
+  sunEnabled = false,
+  sunAzimuth = 45,
+  sunElevation = 48,
+  activePhaseMax = 6,
 }: BimViewport3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -242,6 +263,8 @@ export default function BimViewport3D({
   const gridGroupRef = useRef<THREE.Group | null>(null);
   const clashGroupRef = useRef<THREE.Group | null>(null);
   const measureGroupRef = useRef<THREE.Group | null>(null);
+  const levelsGroupRef = useRef<THREE.Group | null>(null);
+  const sunLightRef = useRef<THREE.DirectionalLight | null>(null);
   const pickablesRef = useRef<THREE.Mesh[]>([]);
   const clipPlanesRef = useRef<THREE.Plane[]>([]);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -273,7 +296,8 @@ export default function BimViewport3D({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h);
     renderer.localClippingEnabled = true;
-    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setClearColor(0x0f172a, 1);
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -285,9 +309,17 @@ export default function BimViewport3D({
     // CAD studio lighting (bright, crisp engineering readability matching Tensora's light UI)
     const hemi = new THREE.HemisphereLight('#ffffff', '#94a3b8', 0.95);
     scene.add(hemi);
-    const dir1 = new THREE.DirectionalLight('#ffffff', 0.85);
+    const dir1 = new THREE.DirectionalLight('#ffffff', 0.9);
     dir1.position.set(28, 45, 32);
+    dir1.shadow.mapSize.set(1024, 1024);
+    dir1.shadow.camera.near = 2;
+    dir1.shadow.camera.far = 180;
+    dir1.shadow.camera.left = -45;
+    dir1.shadow.camera.right = 45;
+    dir1.shadow.camera.top = 45;
+    dir1.shadow.camera.bottom = -45;
     scene.add(dir1);
+    sunLightRef.current = dir1;
     const dir2 = new THREE.DirectionalLight('#cbd5e1', 0.45);
     dir2.position.set(-25, 18, -22);
     scene.add(dir2);
@@ -317,7 +349,8 @@ export default function BimViewport3D({
     const gridGroup = new THREE.Group();
     const clashGroup = new THREE.Group();
     const measureGroup = new THREE.Group();
-    scene.add(gridGroup, modelGroup, clashGroup, measureGroup);
+    const levelsGroup = new THREE.Group();
+    scene.add(gridGroup, levelsGroup, modelGroup, clashGroup, measureGroup);
 
     rendererRef.current = renderer;
     sceneRef.current = scene;
@@ -329,6 +362,15 @@ export default function BimViewport3D({
     gridGroupRef.current = gridGroup;
     clashGroupRef.current = clashGroup;
     measureGroupRef.current = measureGroup;
+    levelsGroupRef.current = levelsGroup;
+    if (exportModelRef) exportModelRef.current = modelGroup;
+    if (screenshotApiRef) {
+      screenshotApiRef.current = () => {
+        if (!rendererRef.current || !sceneRef.current || !activeCamRef.current) return null;
+        rendererRef.current.render(sceneRef.current, activeCamRef.current);
+        return rendererRef.current.domElement.toDataURL('image/png');
+      };
+    }
 
     if (cameraApiRef) {
       cameraApiRef.current = () => {
@@ -472,9 +514,12 @@ export default function BimViewport3D({
       disposeGroup(gridGroup);
       disposeGroup(clashGroup);
       disposeGroup(measureGroup);
+      disposeGroup(levelsGroup);
       controls.dispose();
       renderer.dispose();
       if (cameraApiRef) cameraApiRef.current = null;
+      if (screenshotApiRef) screenshotApiRef.current = null;
+      if (exportModelRef) exportModelRef.current = null;
     };
   }, []);
 
@@ -568,6 +613,63 @@ export default function BimViewport3D({
     gridGroup.add(axes);
   }, [showGrid, model.bbox, gridSettings.xLines, gridSettings.xSpacing]);
 
+  // Update sun light & shadows
+  useEffect(() => {
+    const sun = sunLightRef.current;
+    const renderer = rendererRef.current;
+    if (!sun || !renderer) return;
+    const az = THREE.MathUtils.degToRad(sunAzimuth);
+    const el = THREE.MathUtils.degToRad(Math.max(8, Math.min(85, sunElevation)));
+    const dist = 60;
+    sun.position.set(
+      dist * Math.cos(el) * Math.sin(az),
+      dist * Math.sin(el),
+      dist * Math.cos(el) * Math.cos(az)
+    );
+    sun.castShadow = sunEnabled;
+    sun.intensity = sunEnabled ? 1.35 : 0.9;
+    if (modelGroupRef.current) {
+      modelGroupRef.current.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          o.castShadow = sunEnabled;
+          o.receiveShadow = sunEnabled;
+        }
+      });
+    }
+  }, [sunEnabled, sunAzimuth, sunElevation]);
+
+  // Render translucent Level Datum Planes
+  useEffect(() => {
+    const lg = levelsGroupRef.current;
+    if (!lg) return;
+    disposeGroup(lg);
+    if (!showLevels) return;
+    const bb = model.bbox;
+    const w = Math.max(8, bb.max.x - bb.min.x + 6);
+    const d = Math.max(8, bb.max.z - bb.min.z + 6);
+    const cx = (bb.min.x + bb.max.x) * 0.5;
+    const cz = (bb.min.z + bb.max.z) * 0.5;
+    model.storeys.forEach((st, idx) => {
+      const geo = new THREE.PlaneGeometry(w, d);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: idx === 0 ? '#0f766e' : '#004A99',
+        transparent: true,
+        opacity: 0.06,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const plane = new THREE.Mesh(geo, mat);
+      plane.position.set(cx, st.elevation + explodeFactor * idx * 2.5, cz);
+      const border = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        new THREE.LineBasicMaterial({ color: '#004A99', transparent: true, opacity: 0.4 })
+      );
+      plane.add(border);
+      lg.add(plane);
+    });
+  }, [showLevels, model.storeys, model.bbox, explodeFactor]);
+
   // Build 3D BIM element geometries
   useEffect(() => {
     const group = modelGroupRef.current;
@@ -595,6 +697,7 @@ export default function BimViewport3D({
     for (const el of model.elements) {
       if (hiddenElementIds.has(el.id)) continue;
       if (el.category === 'IfcSpace' && !showSpaces) continue;
+      if ((el.phaseOrder ?? 3) > activePhaseMax) continue;
 
       const storeyIdx = storeyIndexMap.get(el.storeyId) ?? 0;
       const explodeY = explodeFactor * storeyIdx * 2.5;
@@ -643,6 +746,16 @@ export default function BimViewport3D({
         opacity = Math.min(opacity, 0.16);
       }
 
+      if (xrayMode && !isSelected) {
+        transparent = true;
+        opacity = Math.min(opacity, el.discipline === 'MEP' ? 0.85 : 0.18);
+      }
+
+      if (showRebar && el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam')) {
+        transparent = true;
+        opacity = Math.min(opacity, 0.28);
+      }
+
       const baseEmissive = isSelected ? 0x004a99 : 0x000000;
       const mat = new THREE.MeshStandardMaterial({
         color: isSelected ? '#0284c7' : hex,
@@ -688,7 +801,7 @@ export default function BimViewport3D({
         addEdgeOverlay(geom, mesh);
 
         // Steel column base plate + 4 anchor bolts detail preview at ground elevation
-        if (el.category === 'IfcColumn' && el.materialType === 'Steel' && Math.min(el.start.y, el.end.y) <= 0.05) {
+        if (showConnections && el.category === 'IfcColumn' && el.materialType === 'Steel' && Math.min(el.start.y, el.end.y) <= 0.05) {
           const bpW = (el.profile?.width ?? 0.25) + 0.16;
           const bpD = (el.profile?.depth ?? 0.3) + 0.18;
           const bpGeo = new THREE.BoxGeometry(bpW, 0.025, bpD);
@@ -710,6 +823,65 @@ export default function BimViewport3D({
             bp.add(bolt);
           });
           group.add(bp);
+        }
+
+        // Steel beam end-plate + bolts preview
+        if (showConnections && el.category === 'IfcBeam' && el.materialType === 'Steel') {
+          const epW = (el.profile?.width ?? 0.15) + 0.06;
+          const epH = (el.profile?.depth ?? 0.3) + 0.08;
+          const epGeo = new THREE.BoxGeometry(epH, epW, 0.02);
+          const epMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.75, roughness: 0.3, clippingPlanes: planes });
+          const bMat = new THREE.Matrix4().makeBasis(ey, ez, ex);
+          [0.01, len - 0.01].forEach((offset) => {
+            const ep = new THREE.Mesh(epGeo, epMat);
+            ep.quaternion.setFromRotationMatrix(bMat);
+            ep.position.set(
+              el.start!.x + ex.x * offset,
+              el.start!.y + ex.y * offset + explodeY,
+              el.start!.z + ex.z * offset
+            );
+            group.add(ep);
+          });
+        }
+
+        // 3D Rebar cage preview inside RC Columns & Beams
+        if (showRebar && el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam')) {
+          const rW = Math.max(0.08, (el.profile?.width ?? 0.3) - 0.08);
+          const rH = Math.max(0.08, (el.profile?.depth ?? 0.4) - 0.08);
+          const barGeo = new THREE.CylinderGeometry(0.01, 0.01, Math.max(0.1, len - 0.06), 6);
+          barGeo.rotateX(Math.PI / 2);
+          const barMat = new THREE.MeshBasicMaterial({ color: '#b91c1c', clippingPlanes: planes });
+          const cage = new THREE.Group();
+          const bMat = new THREE.Matrix4().makeBasis(ey, ez, ex);
+          cage.quaternion.setFromRotationMatrix(bMat);
+          cage.position.set(el.start.x, el.start.y + explodeY, el.start.z);
+          [
+            [-rH * 0.5, -rW * 0.5],
+            [rH * 0.5, -rW * 0.5],
+            [rH * 0.5, rW * 0.5],
+            [-rH * 0.5, rW * 0.5],
+          ].forEach(([cx, cy]) => {
+            const bar = new THREE.Mesh(barGeo, barMat);
+            bar.position.set(cx, cy, len * 0.5);
+            cage.add(bar);
+          });
+          const hoopMat = new THREE.LineBasicMaterial({ color: '#0f766e', clippingPlanes: planes });
+          const spacing = el.category === 'IfcColumn' ? 0.22 : 0.2;
+          const nHoops = Math.min(28, Math.max(2, Math.floor(len / spacing)));
+          const ptsHoop = [
+            new THREE.Vector3(-rH * 0.5, -rW * 0.5, 0),
+            new THREE.Vector3(rH * 0.5, -rW * 0.5, 0),
+            new THREE.Vector3(rH * 0.5, rW * 0.5, 0),
+            new THREE.Vector3(-rH * 0.5, rW * 0.5, 0),
+            new THREE.Vector3(-rH * 0.5, -rW * 0.5, 0),
+          ];
+          const hoopGeo = new THREE.BufferGeometry().setFromPoints(ptsHoop);
+          for (let hIdx = 0; hIdx <= nHoops; hIdx++) {
+            const loop = new THREE.Line(hoopGeo, hoopMat);
+            loop.position.z = 0.04 + (hIdx / Math.max(1, nHoops)) * Math.max(0.05, len - 0.08);
+            cage.add(loop);
+          }
+          group.add(cage);
         }
       } else if (el.geomType === 'slabPolygon' && el.polygonXZ && el.polygonXZ.length >= 3) {
         const thickness = Math.max(0.05, el.thickness ?? 0.15);
@@ -883,6 +1055,31 @@ export default function BimViewport3D({
             addEdgeOverlay(g, sm, '#334155', 0.4);
             mesh.add(sm);
           }
+        } else if (shape === 'l-shape') {
+          const halfSteps = Math.ceil(steps / 2);
+          const riserH = rise / steps;
+          const fRun = Math.max(1.2, run * 0.6);
+          const treadD = fRun / halfSteps;
+          for (let i = 0; i < halfSteps; i++) {
+            const g = new THREE.BoxGeometry(treadD * 1.02, riserH * (i + 1), w);
+            const sm = new THREE.Mesh(g, mat);
+            sm.position.set(i * treadD + treadD * 0.5, (riserH * (i + 1)) * 0.5, w * 0.5);
+            addEdgeOverlay(g, sm, '#334155', 0.4);
+            mesh.add(sm);
+          }
+          const landG = new THREE.BoxGeometry(w, 0.18, w);
+          const land = new THREE.Mesh(landG, mat);
+          land.position.set(fRun + w * 0.5, rise * 0.5 - 0.09, w * 0.5);
+          addEdgeOverlay(landG, land, '#334155', 0.45);
+          mesh.add(land);
+          const rem = steps - halfSteps;
+          for (let i = 0; i < rem; i++) {
+            const g = new THREE.BoxGeometry(w, riserH, treadD * 1.02);
+            const sm = new THREE.Mesh(g, mat);
+            sm.position.set(fRun + w * 0.5, rise * 0.5 + (i + 0.5) * riserH, w + i * treadD + treadD * 0.5);
+            addEdgeOverlay(g, sm, '#334155', 0.4);
+            mesh.add(sm);
+          }
         } else {
           const riserH = rise / steps;
           const treadD = run / steps;
@@ -901,6 +1098,25 @@ export default function BimViewport3D({
         mesh = new THREE.Mesh(geom, mat);
         mesh.position.set(el.pileCenter.x, -len * 0.5 + explodeY, el.pileCenter.z);
         addEdgeOverlay(geom, mesh, '#451a03', 0.45);
+      } else if (el.geomType === 'mepSegment' && el.start && el.end) {
+        const { ex, ey, ez, len } = buildMemberBasis(el.start, el.end, 0);
+        const isPipe = el.category === 'IfcPipeSegment';
+        let geom: THREE.BufferGeometry;
+        if (isPipe) {
+          const r = Math.max(0.025, (el.mepDiameter ?? 0.12) * 0.5);
+          geom = new THREE.CylinderGeometry(r, r, len, 12);
+          geom.rotateX(Math.PI / 2);
+          geom.translate(0, 0, len * 0.5);
+        } else {
+          const w = Math.max(0.08, el.mepWidth ?? 0.45);
+          const h = Math.max(0.04, el.mepHeight ?? 0.25);
+          geom = new THREE.BoxGeometry(h, w, len);
+          geom.translate(0, 0, len * 0.5);
+        }
+        mesh = new THREE.Mesh(geom, mat);
+        mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ey, ez, ex));
+        mesh.position.set(el.start.x, el.start.y + explodeY, el.start.z);
+        addEdgeOverlay(geom, mesh, '#0f172a', 0.4);
       } else {
         const sz = el.boxSize ?? {
           x: Math.max(0.1, el.bbox.max.x - el.bbox.min.x),
@@ -915,6 +1131,8 @@ export default function BimViewport3D({
       }
 
       if (mesh) {
+        mesh.castShadow = sunEnabled && el.category !== 'IfcSpace';
+        mesh.receiveShadow = sunEnabled && el.category !== 'IfcSpace';
         mesh.userData = {
           bimId: el.id,
           bimName: el.name,
@@ -928,7 +1146,7 @@ export default function BimViewport3D({
         }
       }
     }
-  }, [model, hiddenElementIds, selectedElementId, colorMode, showEdges, showSpaces, clashes, explodeFactor]);
+  }, [model, hiddenElementIds, selectedElementId, colorMode, showEdges, showSpaces, clashes, explodeFactor, showRebar, showConnections, xrayMode, sunEnabled, activePhaseMax]);
 
   // Render clash intersection markers
   useEffect(() => {
@@ -1091,6 +1309,7 @@ export default function BimViewport3D({
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#64748b]" />Roof</span>
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#eab308]" />Stair</span>
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#78350f]" />Pile</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#0ea5e9]" />Duct/MEP</span>
           </>
         )}
         {colorMode === 'designRatio' && (

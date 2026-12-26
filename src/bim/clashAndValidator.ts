@@ -1,8 +1,13 @@
 import type {
   Aabb3,
+  BimCategory,
   BimClash,
+  BimClashMatrix,
+  BimDiffResult,
   BimElement,
   BimIssue,
+  BimModel,
+  BimRevisionSnapshot,
   BimValidationResult,
   BimValidationRule,
 } from './types';
@@ -145,7 +150,7 @@ export const DEFAULT_IDS_RULES: BimValidationRule[] = [
     specification: 'BIM Basis ILS §3.4',
     enabled: true,
     severity: 'Error',
-    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcRoof', 'IfcStair', 'IfcWall', 'IfcCurtainWall'],
+    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcRoof', 'IfcStair', 'IfcWall', 'IfcCurtainWall', 'IfcDuctSegment', 'IfcPipeSegment', 'IfcCableCarrierSegment'],
     checkType: 'hasMaterial',
   },
   {
@@ -210,6 +215,33 @@ export const DEFAULT_IDS_RULES: BimValidationRule[] = [
     severity: 'Error',
     appliesTo: 'ALL',
     checkType: 'noCriticalClashes',
+  },
+  {
+    id: 'IDS_STAIR_BLONDEL',
+    name: 'Stair Ergonomics (2R+T ∈ 550–680 mm)',
+    specification: 'NBC / ISO 21542 Accessibility',
+    enabled: true,
+    severity: 'Warning',
+    appliesTo: ['IfcStair'],
+    checkType: 'stairBlondelOk',
+  },
+  {
+    id: 'IDS_SPACE_DAYLIGHT',
+    name: 'Room Daylight / Window-to-Floor ≥ 10%',
+    specification: 'NBC Part 8 Daylight Guideline',
+    enabled: true,
+    severity: 'Info',
+    appliesTo: ['IfcSpace'],
+    checkType: 'spaceDaylightOk',
+  },
+  {
+    id: 'IDS_PHASE_ASSIGNED',
+    name: '4D Construction Phase Assigned',
+    specification: '4D Scheduling / BIM Execution Plan',
+    enabled: true,
+    severity: 'Info',
+    appliesTo: 'ALL',
+    checkType: 'hasPhase',
   },
 ];
 
@@ -301,6 +333,24 @@ export function runIdsValidation(
           }
           break;
         }
+        case 'stairBlondelOk': {
+          const ps = el.propertySets.find((p) => p.name === 'Pset_StairCommon');
+          const bVal = Number(ps?.properties.BlondelRule2RPlusT ?? 610);
+          ok = bVal >= 550 && bVal <= 680;
+          break;
+        }
+        case 'spaceDaylightOk': {
+          const floorArea = el.quantities.areaM2 ?? 0;
+          if (floorArea <= 0) { ok = true; break; }
+          const winArea = elements
+            .filter((x) => (x.category === 'IfcWindow' || x.category === 'IfcCurtainWall') && Math.abs(x.storeyElevation - el.storeyElevation) < 0.5)
+            .reduce((s, x) => s + (x.quantities.areaM2 ?? 0), 0);
+          ok = winArea / floorArea >= 0.1;
+          break;
+        }
+        case 'hasPhase':
+          ok = Boolean(el.phase && el.phaseOrder);
+          break;
       }
       if (!ok) failed.push(el.id);
     }
@@ -380,4 +430,90 @@ export function exportIssuesToBcfJson(issues: BimIssue[], projectName: string): 
     null,
     2
   );
+}
+
+/**
+ * Builds a category × category clash count matrix (Navisworks-style matrix view).
+ */
+export function buildClashMatrix(clashes: BimClash[]): BimClashMatrix {
+  const catSet = new Set<BimCategory>();
+  const counts: Record<string, Record<string, number>> = {};
+  for (const c of clashes) {
+    if (c.status === 'Resolved' || c.status === 'Approved') continue;
+    catSet.add(c.elementACategory);
+    catSet.add(c.elementBCategory);
+    counts[c.elementACategory] = counts[c.elementACategory] || {};
+    counts[c.elementBCategory] = counts[c.elementBCategory] || {};
+    counts[c.elementACategory][c.elementBCategory] = (counts[c.elementACategory][c.elementBCategory] || 0) + 1;
+    if (c.elementACategory !== c.elementBCategory) {
+      counts[c.elementBCategory][c.elementACategory] = (counts[c.elementBCategory][c.elementACategory] || 0) + 1;
+    }
+  }
+  return { categories: Array.from(catSet).sort(), counts };
+}
+
+/**
+ * Captures a lightweight baseline revision snapshot for model comparison / diff.
+ */
+export function takeRevisionSnapshot(model: BimModel, label: string): BimRevisionSnapshot {
+  const elements: BimRevisionSnapshot['elements'] = {};
+  for (const el of model.elements) {
+    const vol = el.quantities.volumeM3 ?? 0;
+    const hash = `${el.name}|${el.materialName}|${vol.toFixed(3)}|${el.bbox.min.x.toFixed(2)},${el.bbox.min.y.toFixed(2)},${el.bbox.min.z.toFixed(2)}|${el.bbox.max.x.toFixed(2)},${el.bbox.max.y.toFixed(2)},${el.bbox.max.z.toFixed(2)}`;
+    elements[el.id] = { name: el.name, category: el.category, volumeM3: vol, hash };
+  }
+  return {
+    label,
+    timestamp: new Date().toISOString(),
+    totalCostINR: model.stats.totalEstimatedCostINR,
+    totalCarbonKgCO2e: model.stats.totalEmbodiedCarbonKgCO2e,
+    totalConcreteM3: model.stats.totalConcreteM3,
+    totalSteelKg: model.stats.totalSteelKg,
+    elements,
+  };
+}
+
+/**
+ * Computes added, removed, and modified elements + KPI deltas against a baseline snapshot.
+ */
+export function diffBimModels(baseline: BimRevisionSnapshot, current: BimModel): BimDiffResult {
+  const addedIds: string[] = [];
+  const removedIds: string[] = [];
+  const modifiedIds: string[] = [];
+  const addedNames: string[] = [];
+  const removedNames: string[] = [];
+  const modifiedNames: string[] = [];
+
+  for (const el of current.elements) {
+    const prev = baseline.elements[el.id];
+    const vol = el.quantities.volumeM3 ?? 0;
+    const hash = `${el.name}|${el.materialName}|${vol.toFixed(3)}|${el.bbox.min.x.toFixed(2)},${el.bbox.min.y.toFixed(2)},${el.bbox.min.z.toFixed(2)}|${el.bbox.max.x.toFixed(2)},${el.bbox.max.y.toFixed(2)},${el.bbox.max.z.toFixed(2)}`;
+    if (!prev) {
+      addedIds.push(el.id);
+      addedNames.push(el.name);
+    } else if (prev.hash !== hash) {
+      modifiedIds.push(el.id);
+      modifiedNames.push(el.name);
+    }
+  }
+  for (const [id, prev] of Object.entries(baseline.elements)) {
+    if (!current.elementMap.has(id)) {
+      removedIds.push(id);
+      removedNames.push(prev.name);
+    }
+  }
+
+  return {
+    baselineLabel: baseline.label,
+    addedIds,
+    removedIds,
+    modifiedIds,
+    addedNames,
+    removedNames,
+    modifiedNames,
+    deltaCostINR: Math.round(current.stats.totalEstimatedCostINR - baseline.totalCostINR),
+    deltaCarbonKgCO2e: Number((current.stats.totalEmbodiedCarbonKgCO2e - baseline.totalCarbonKgCO2e).toFixed(1)),
+    deltaConcreteM3: Number((current.stats.totalConcreteM3 - baseline.totalConcreteM3).toFixed(2)),
+    deltaSteelKg: Number((current.stats.totalSteelKg - baseline.totalSteelKg).toFixed(1)),
+  };
 }
