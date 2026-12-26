@@ -13,8 +13,9 @@ export interface SteelCatalogEntry {
     | 'Tata RHS'
     | 'Tata CHS'
     | 'Jindal NPB'
-    | 'Jindal WPB';
-  catalogSource: 'IS 808' | 'Tata Steel' | 'Jindal Steel';
+    | 'Jindal WPB'
+    | 'Built-Up PG';
+  catalogSource: 'IS 808' | 'Tata Steel' | 'Jindal Steel' | 'IS 800 Welded';
   shape: SectionShape;
   h_mm: number; // depth / outer diameter (mm)
   b_mm: number; // flange width / width (mm)
@@ -24,6 +25,7 @@ export interface SteelCatalogEntry {
   r1_mm?: number; // root fillet radius (mm)
   massKgPerM: number;
   isColdFormed?: boolean;
+  isWelded?: boolean;
 }
 
 export const STEEL_MATERIAL_PRESETS: Omit<Material, 'id'>[] = [
@@ -192,6 +194,15 @@ export const STEEL_CATALOG: SteelCatalogEntry[] = [
   { designation: 'JSPL WPB 250x250', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 247, b_mm: 252, tw_mm: 11.0, tf_mm: 11.1, r1_mm: 24, massKgPerM: 67.2 },
   { designation: 'JSPL WPB 300x300 (HEA)', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 290, b_mm: 300, tw_mm: 8.5, tf_mm: 14.0, r1_mm: 27, massKgPerM: 88.3 },
   { designation: 'JSPL WPB 300x300 (HEB)', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 300, b_mm: 300, tw_mm: 11.0, tf_mm: 19.0, r1_mm: 27, massKgPerM: 117.0 },
+  { designation: 'JSPL WPB 360x370', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 359, b_mm: 370, tw_mm: 12.5, tf_mm: 20.0, r1_mm: 27, massKgPerM: 146.0 },
+  { designation: 'JSPL WPB 400x400', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 400, b_mm: 400, tw_mm: 13.5, tf_mm: 24.0, r1_mm: 27, massKgPerM: 155.0 },
+
+  // --- IS 800 Welded Built-Up Plate Girders / PEB Heavy Frames ---
+  { designation: 'PG 700x250x12x20', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 700, b_mm: 250, tw_mm: 12.0, tf_mm: 20.0, isWelded: true, massKgPerM: 140.7 },
+  { designation: 'PG 800x300x14x25', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 800, b_mm: 300, tw_mm: 14.0, tf_mm: 25.0, isWelded: true, massKgPerM: 200.2 },
+  { designation: 'PG 900x350x16x28', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 900, b_mm: 350, tw_mm: 16.0, tf_mm: 28.0, isWelded: true, massKgPerM: 263.1 },
+  { designation: 'PG 1000x400x16x32', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 1000, b_mm: 400, tw_mm: 16.0, tf_mm: 32.0, isWelded: true, massKgPerM: 317.4 },
+  { designation: 'PG 1200x450x18x36', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 1200, b_mm: 450, tw_mm: 18.0, tf_mm: 36.0, isWelded: true, massKgPerM: 412.1 },
 ];
 
 export function catalogEntryToSection(entry: SteelCatalogEntry, materialId: string, id?: string): Section {
@@ -208,6 +219,7 @@ export function catalogEntryToSection(entry: SteelCatalogEntry, materialId: stri
     wallThickness: entry.t_mm !== undefined ? entry.t_mm / 1000 : undefined,
     rootRadius: entry.r1_mm !== undefined ? entry.r1_mm / 1000 : undefined,
     isColdFormed: entry.isColdFormed,
+    isWelded: entry.isWelded,
     catalogSource: entry.catalogSource,
   };
 }

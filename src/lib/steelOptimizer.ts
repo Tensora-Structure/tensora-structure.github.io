@@ -20,9 +20,37 @@ import { solveStructure3D } from '../solver3D';
 export interface SteelOptimizationResult {
   frames: Frame[];
   sections: Section[];
+  materials: Material[];
   results: AnalysisResults;
   changedMembers: { frameId: string; oldSectionName: string; newSectionName: string; newRatio: number }[];
   iterations: number;
+}
+
+const INDIAN_STEEL_GRADES: ReadonlyArray<{ fy: number; fu: number; name: string }> = [
+  { fy: 250, fu: 410, name: 'Fe 250 / E250 Steel (IS 2062)' },
+  { fy: 300, fu: 440, name: 'IS 2062 E300 Steel' },
+  { fy: 350, fu: 490, name: 'Fe 345 / E350 Steel (IS 2062)' },
+  { fy: 410, fu: 540, name: 'IS 2062 E410 Steel' },
+];
+
+function getOrCreateSteelMaterial(fy: number, fu: number, name: string, existing: Material[]): Material {
+  const found = existing.find((m) => m.type === 'Steel' && Math.abs(m.f_yield_or_c - fy) < 2);
+  if (found) return found;
+  let uniqueId = `M_STEEL_E${fy}`;
+  let idx = 1;
+  while (existing.some((m) => m.id === uniqueId)) uniqueId = `M_STEEL_E${fy}_${idx++}`;
+  const created: Material = {
+    id: uniqueId,
+    name,
+    type: 'Steel',
+    E: 200,
+    unitWeight: 78.5,
+    f_yield_or_c: fy,
+    fu,
+    poissonRatio: 0.3,
+  };
+  existing.push(created);
+  return created;
 }
 
 /**
@@ -65,6 +93,7 @@ export function optimizeSteelStructure(params: {
 
   let curFrames = params.frames.map((f) => ({ ...f }));
   const curSections = params.sections.map((s) => ({ ...s }));
+  const curMaterials = params.materials.map((m) => ({ ...m }));
   const initialSectionNameByFrame: Record<string, string> = {};
   curFrames.forEach((f) => {
     initialSectionNameByFrame[f.id] = curSections.find((s) => s.id === f.sectionId)?.name || f.sectionId;
@@ -75,13 +104,12 @@ export function optimizeSteelStructure(params: {
     f.type === 'Beam' && slabNodeIdsSet.some((set) => set.has(f.nodeI) && set.has(f.nodeJ));
 
   const jointById = new Map(joints.map((j) => [j.id, j]));
-  const materialById = new Map(materials.map((m) => [m.id, m]));
 
   let latestResults = solveStructure3D(
     joints,
     curFrames,
     slabs,
-    materials,
+    curMaterials,
     curSections,
     loadCases,
     combinations,
@@ -97,6 +125,7 @@ export function optimizeSteelStructure(params: {
     return {
       frames: curFrames,
       sections: curSections,
+      materials: curMaterials,
       results: latestResults,
       changedMembers: [],
       iterations: 0,
@@ -117,7 +146,7 @@ export function optimizeSteelStructure(params: {
     curFrames = curFrames.map((f) => {
       const curSect = curSections.find((s) => s.id === f.sectionId);
       if (!curSect) return f;
-      const mat = materialById.get(curSect.materialId);
+      const mat = curMaterials.find((m) => m.id === curSect.materialId);
       if (!mat || mat.type !== 'Steel') return f;
 
       const currentDesign = latestResults.frameForces[f.id]?.design;
@@ -149,7 +178,9 @@ export function optimizeSteelStructure(params: {
         (a, b) => a.massKgPerM - b.massKgPerM
       );
       let chosenEntry = null as ReturnType<typeof getOrderedCandidateCatalog>[number] | null;
+      let chosenMat: Material = mat;
       let bestFallback = null as ReturnType<typeof getOrderedCandidateCatalog>[number] | null;
+      let bestFallbackMat: Material = mat;
       let bestFallbackRatio = Infinity;
 
       const evalOptsBase = {
@@ -161,9 +192,9 @@ export function optimizeSteelStructure(params: {
         pDeltaActive: Boolean(solverOptions?.pDelta),
       };
 
-      const testPool = (pool: typeof primaryCandidates) => {
+      const testPool = (pool: typeof primaryCandidates, testMat: Material) => {
         for (const cand of pool) {
-          const testSect = catalogEntryToSection(cand, curSect.materialId, curSect.id);
+          const testSect = catalogEntryToSection(cand, testMat.id, curSect.id);
           let maxRatio = 0;
           for (const cr of checkCases) {
             const ff = cr.frameForces[f.id];
@@ -171,7 +202,7 @@ export function optimizeSteelStructure(params: {
             const d = checkFrameCapacity(
               f,
               testSect,
-              mat,
+              testMat,
               L,
               ff.stations,
               steelCode,
@@ -190,27 +221,51 @@ export function optimizeSteelStructure(params: {
           if (maxRatio < bestFallbackRatio) {
             bestFallbackRatio = maxRatio;
             bestFallback = cand;
+            bestFallbackMat = testMat;
           }
           if (maxRatio <= targetMaxRatio) {
             chosenEntry = cand;
+            chosenMat = testMat;
             return true;
           }
         }
         return false;
       };
 
-      if (!testPool(primaryCandidates)) {
-        testPool(fallbackPool);
+      // Stage 1: Preferred brand pool on current grade
+      // Stage 2: Full catalog (including wide-flange WPB / SHS / CHS / Built-Up Plate Girders) on current grade
+      // Stage 3: Step steel grade up (E250 -> E300 -> E350 -> E410) if still failing
+      if (!testPool(primaryCandidates, mat) && !testPool(fallbackPool, mat)) {
+        const higherGrades = INDIAN_STEEL_GRADES.filter((g) => g.fy > mat.f_yield_or_c + 5);
+        for (const g of higherGrades) {
+          const tmpMat: Material = {
+            id: `__TMP_E${g.fy}`,
+            name: g.name,
+            type: 'Steel',
+            E: 200,
+            unitWeight: 78.5,
+            f_yield_or_c: g.fy,
+            fu: g.fu,
+            poissonRatio: 0.3,
+          };
+          if (testPool(primaryCandidates, tmpMat) || testPool(fallbackPool, tmpMat)) break;
+        }
       }
 
       const finalEntry =
         chosenEntry ||
-        (currentDesign.ratio > 1.0 && bestFallback && bestFallbackRatio < currentDesign.ratio - 0.005
+        (currentDesign.ratio > 1.0 && bestFallback && bestFallbackRatio < currentDesign.ratio - 1e-4
           ? bestFallback
           : null);
       if (!finalEntry) return f;
 
-      const newSectObj = catalogEntryToSection(finalEntry, curSect.materialId);
+      const rawMat = chosenEntry ? chosenMat : bestFallbackMat;
+      const finalMat =
+        rawMat.id.startsWith('__TMP_')
+          ? getOrCreateSteelMaterial(rawMat.f_yield_or_c, rawMat.fu || 490, rawMat.name, curMaterials)
+          : rawMat;
+
+      const newSectObj = catalogEntryToSection(finalEntry, finalMat.id);
       // Reuse existing matching section if same name (with or without catalog suffix) & material
       let existing = curSections.find(
         (s) => (s.name === newSectObj.name || s.name === finalEntry.designation) && s.materialId === newSectObj.materialId
@@ -238,7 +293,7 @@ export function optimizeSteelStructure(params: {
       joints,
       curFrames,
       slabs,
-      materials,
+      curMaterials,
       curSections,
       loadCases,
       combinations,
@@ -268,6 +323,7 @@ export function optimizeSteelStructure(params: {
   return {
     frames: curFrames,
     sections: curSections,
+    materials: curMaterials,
     results: latestResults,
     changedMembers,
     iterations,

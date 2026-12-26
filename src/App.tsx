@@ -784,6 +784,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     });
 
     skipNextResetRef.current = true;
+    setMaterials(opt.materials);
     setSections(opt.sections);
     setFrames(opt.frames);
     setResults(opt.results);
@@ -796,14 +797,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       const ratio = opt.results.frameForces[f.id]?.design?.ratio ?? 0;
       const isSteel = (() => {
         const s = opt.sections.find((sec) => sec.id === f.sectionId);
-        const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+        const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
         return m?.type !== 'Concrete';
       })();
       return isSteel && ratio > 1.0;
     });
     const otherRccFails = opt.frames.filter((f) => {
       const s = opt.sections.find((sec) => sec.id === f.sectionId);
-      const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+      const m = s ? opt.materials.find((mat) => mat.id === s.materialId) : undefined;
       return m?.type === 'Concrete' && (opt.results.frameForces[f.id]?.design?.ratio ?? 0) > 1.0;
     }).length;
     const changedSummary = opt.changedMembers.length > 0

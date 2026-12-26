@@ -117,7 +117,7 @@ export interface Section {
   rootRadius?: number; // meters (r1 fillet radius)
   isWelded?: boolean;
   isColdFormed?: boolean;
-  catalogSource?: 'IS 808' | 'Tata Steel' | 'Jindal Steel' | 'Custom';
+  catalogSource?: 'IS 808' | 'Tata Steel' | 'Jindal Steel' | 'IS 800 Welded' | 'Custom';
 }
 
 export interface LoadCase {

@@ -74,6 +74,8 @@ export const INDIAN_RCC_BEAM_SIZES_MM: ReadonlyArray<readonly [number, number]> 
   [500, 1000],
   [600, 1000],
   [600, 1200],
+  [600, 1500],
+  [750, 1500],
 ];
 
 /**
@@ -117,6 +119,7 @@ export const INDIAN_RCC_COLUMN_RECT_SIZES_MM: ReadonlyArray<readonly [number, nu
   [1000, 1000],
   [900, 1200],
   [1200, 1200],
+  [1500, 1500],
 ];
 
 /**
@@ -129,7 +132,7 @@ export const INDIAN_RCC_COLUMN_CIRC_SIZES_MM: ReadonlyArray<number> = [
 /**
  * Standard IS 456:2000 concrete grades (f_ck in MPa) used in Indian RCC construction.
  */
-export const INDIAN_CONCRETE_GRADES_MPA: ReadonlyArray<number> = [20, 25, 30, 35, 40, 45, 50];
+export const INDIAN_CONCRETE_GRADES_MPA: ReadonlyArray<number> = [20, 25, 30, 35, 40, 45, 50, 60];
 
 function buildConcreteMaterial(fck: number, existing: Material[]): Material {
   const found = existing.find((m) => m.type === 'Concrete' && Math.abs(m.f_yield_or_c - fck) < 0.5);
@@ -496,7 +499,7 @@ export function optimizeRccStructure(params: {
       }
 
       const finalPick =
-        chosen || (bestFallback && bestFallback.ratio < curRatio - 0.01 ? bestFallback : null);
+        chosen || (bestFallback && bestFallback.ratio < curRatio - 1e-4 ? bestFallback : null);
       if (!finalPick) {
         updatedFrames.push(f);
         continue;
