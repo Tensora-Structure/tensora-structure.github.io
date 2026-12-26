@@ -368,7 +368,7 @@ export default function ResultsPanel({
                               </span>
                             </div>
                             <div>
-                              <span className="font-bold text-sky-950">Defl (SLS L/300):</span>{' '}
+                              <span className="font-bold text-sky-950">Defl (SLS):</span>{' '}
                               <span className={`font-mono font-semibold ${d.steelDetail.deflectionPass ? 'text-emerald-700' : 'text-rose-700'}`}>
                                 {d.steelDetail.maxDeflMm.toFixed(1)} / {d.steelDetail.deflLimitMm.toFixed(1)} mm
                               </span>
@@ -503,7 +503,7 @@ export default function ResultsPanel({
                   <div className="font-mono font-bold text-[#004A99]">{results.massSummary.totalDeadWeightKN.toFixed(1)} kN</div>
                 </div>
                 <div>
-                  <div className="text-slate-500 font-semibold">Seismic Weight (DL + 25% LL)</div>
+                  <div className="text-slate-500 font-semibold">Seismic Weight (IS 1893)</div>
                   <div className="font-mono font-bold text-emerald-700">{results.massSummary.totalSeismicWeightKN.toFixed(1)} kN</div>
                 </div>
                 <div>
@@ -570,7 +570,7 @@ export default function ResultsPanel({
                 </thead>
                 <tbody>
                   {(results.storyDrifts || []).map((sd) => (
-                    <tr key={sd.storyLabel} className="border-b border-[#E5E5E5] hover:bg-slate-50">
+                    <tr key={`${sd.storyLabel}_${sd.elevationM.toFixed(3)}`} className="border-b border-[#E5E5E5] hover:bg-slate-50">
                       <td className="p-1.5 font-bold text-[#004A99]">{sd.storyLabel}</td>
                       <td className="p-1.5 text-right">{sd.elevationM.toFixed(2)}</td>
                       <td className="p-1.5 text-right">{sd.maxDriftXMm.toFixed(2)}</td>

@@ -136,12 +136,25 @@ export function optimizeSteelStructure(params: {
 
       let slsMaxDeflMm: number | undefined = undefined;
       if (slsCases.length > 0) {
-        slsMaxDeflMm = Math.max(...slsCases.map((sc) => sc.frameForces[f.id]?.maxDeflection || 0));
+        slsMaxDeflMm = Math.max(...slsCases.map((sc) => {
+          const ff = sc.frameForces[f.id];
+          return ff ? (ff.maxRelDeflection ?? ff.maxDeflection) : 0;
+        }));
       }
 
       const candidates = getOrderedCandidateCatalog(steelCode, curSect.shape, f.type);
       let chosenEntry = null as ReturnType<typeof getOrderedCandidateCatalog>[number] | null;
       let fallbackHeaviest = candidates[candidates.length - 1] || null;
+      let fallbackHeaviestRatio = Infinity;
+
+      const evalOptsBase = {
+        hasSupportingSlab: hasSlab,
+        slsMaxDeflectionMm: slsMaxDeflMm,
+        computedKz: currentDesign.effectiveLengthFactorZ,
+        computedKy: currentDesign.effectiveLengthFactorY,
+        clearLengthM: currentDesign.clearLengthM,
+        pDeltaActive: Boolean(solverOptions?.pDelta),
+      };
 
       for (const cand of candidates) {
         const testSect = catalogEntryToSection(cand, curSect.materialId, curSect.id);
@@ -161,27 +174,31 @@ export function optimizeSteelStructure(params: {
             safetyFactors,
             Boolean(latestResults.is3D),
             {
-              hasSupportingSlab: hasSlab,
-              slsMaxDeflectionMm: slsMaxDeflMm,
+              ...evalOptsBase,
               governingComboId: cr.caseOrComboId,
               governingComboName: cr.label,
             }
           );
           if (d.ratio > maxRatio) maxRatio = d.ratio;
         }
+        if (cand === fallbackHeaviest) fallbackHeaviestRatio = maxRatio;
         if (maxRatio <= targetMaxRatio) {
           chosenEntry = cand;
           break;
         }
       }
 
-      const finalEntry = chosenEntry || (currentDesign.ratio > 1.0 ? fallbackHeaviest : null);
+      const finalEntry =
+        chosenEntry ||
+        (currentDesign.ratio > 1.0 && fallbackHeaviest && fallbackHeaviestRatio < currentDesign.ratio
+          ? fallbackHeaviest
+          : null);
       if (!finalEntry) return f;
 
       const newSectObj = catalogEntryToSection(finalEntry, curSect.materialId);
-      // Reuse existing matching section if same name & material
+      // Reuse existing matching section if same name (with or without catalog suffix) & material
       let existing = curSections.find(
-        (s) => s.name === newSectObj.name && s.materialId === newSectObj.materialId
+        (s) => (s.name === newSectObj.name || s.name === finalEntry.designation) && s.materialId === newSectObj.materialId
       );
       if (!existing) {
         let uniqueId = newSectObj.id;

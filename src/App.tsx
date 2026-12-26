@@ -1,5 +1,5 @@
 import { StructuralDetailing } from './components/StructuralDetailing';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Joint,
   Frame,
@@ -166,7 +166,7 @@ const INITIAL_SECTIONS: Section[] = [
     width: 0.150,
     depth: 0.150,
     wallThickness: 0.006,
-    isColdFormed: false,
+    isColdFormed: true,
     catalogSource: 'Tata Steel',
   },
   {
@@ -309,8 +309,38 @@ const INITIAL_COMBINATIONS: LoadCombination[] = [
     id: 'COMBO_IS_SERVICE1',
     name: 'IS Serviceability: 1.0D + 1.0L',
     factors: { LC1: 1.0, LC2: 1.0, LC3: 0.0, LC4: 0.0 },
+    isServiceability: true,
   },
 ];
+
+function computePolygonAreaXZ(pts: { x: number; z?: number }[]): number {
+  if (pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * (b.z || 0) - b.x * (a.z || 0);
+  }
+  return Math.abs(sum) * 0.5;
+}
+
+function computeIS1893SaOverG(T: number, soil: 'I' | 'II' | 'III'): number {
+  let saG = 2.5;
+  if (soil === 'I') {
+    if (T < 0.1) saG = 1.0 + 15 * T;
+    else if (T <= 0.40) saG = 2.5;
+    else saG = 1.0 / T;
+  } else if (soil === 'II') {
+    if (T < 0.1) saG = 1.0 + 15 * T;
+    else if (T <= 0.55) saG = 2.5;
+    else saG = 1.36 / T;
+  } else {
+    if (T < 0.1) saG = 1.0 + 15 * T;
+    else if (T <= 0.67) saG = 2.5;
+    else saG = 1.67 / T;
+  }
+  return Math.max(0.35, saG);
+}
 
 // --- PRE-LOADED PORTAL FRAME (DEFAULT) ---
 const INITIAL_JOINTS: Joint[] = [
@@ -523,6 +553,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     frameForces: {},
   });
   const [isDesigned, setIsDesigned] = useState(false);
+  const skipNextResetRef = useRef(false);
 
   // Modal displays
   const [showDesignReport, setShowDesignReport] = useState(false);
@@ -532,6 +563,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   // Reset stale analysis & design outputs whenever structural geometry, loads, codes, or solver settings change
   // NOTE: Switching activeComboId or displayedCaseId does NOT invalidate multi-case solved results!
   useEffect(() => {
+    if (skipNextResetRef.current) {
+      skipNextResetRef.current = false;
+      return;
+    }
     setResults((prev) => ({
       ...prev,
       isAnalyzed: false,
@@ -731,16 +766,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       allowDownsize: true,
     });
 
+    skipNextResetRef.current = true;
     setSections(opt.sections);
     setFrames(opt.frames);
-    // Defer result restore slightly so the reset effect on [frames, sections] runs first, then show converged ETABS results:
-    setTimeout(() => {
-      setResults(opt.results);
-      setDisplayedCaseId(opt.results.selectedCombinationId || activeComboId);
-      setIsDesigned(true);
-      setViewMode('Design');
-      setPropertyTab('results');
-    }, 30);
+    setResults(opt.results);
+    setDisplayedCaseId(opt.results.selectedCombinationId || activeComboId);
+    setIsDesigned(true);
+    setViewMode('Design');
+    setPropertyTab('results');
 
     const anyFail = opt.frames.some((f) => {
       const ratio = opt.results.frameForces[f.id]?.design?.ratio ?? 0;
@@ -843,22 +876,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           // Horizontal beams
           if (bay > 0) {
             const idNodePrev = `J_S${story}_B${bay - 1}`;
+            const bId = beamCount++;
             newFrames.push({
-              id: `Beam_B${beamCount++}`,
+              id: `Beam_B${bId}`,
               nodeI: idNodePrev,
               nodeJ: idNodeCurrent,
               type: 'Beam',
               sectionId: 'S10', // concrete beam 230x450 (IS 456 Office)
               loads: [
                 {
-                  id: `L_B${beamCount}_D`,
+                  id: `L_B${bId}_D`,
                   type: 'UDL',
                   direction: 'GlobalY',
                   value: 12.0, // office dead + partition loads
                   loadCaseId: 'LC1',
                 },
                 {
-                  id: `L_B${beamCount}_L`,
+                  id: `L_B${bId}_L`,
                   type: 'UDL',
                   direction: 'GlobalY',
                   value: 10.0, // office live load
@@ -1099,15 +1133,15 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         const jI = jointMap.get(f.nodeI);
         const jJ = jointMap.get(f.nodeJ);
         if (!jI || !jJ) return;
-        const length = Math.hypot(jJ.x - jI.x, jJ.y - jI.y, jJ.z - jI.z);
+        const length = Math.hypot(jJ.x - jI.x, jJ.y - jI.y, (jJ.z || 0) - (jI.z || 0));
         const sec = sections.find(s => s.id === f.sectionId);
         const mat = materials.find(m => m.id === sec?.materialId);
         const area = sec ? getSectionProperties3D(sec).A : 0.069;
         const swPerM = area * (mat?.unitWeight ?? 25.0);
         if (f.type === 'Beam') {
-          const loadDL = f.loads.find(l => l.loadCaseId === 'LC1')?.value || 0;
-          const loadLL = f.loads.find(l => l.loadCaseId === 'LC2')?.value || 0;
-          const effLoad = swPerM + loadDL + 0.25 * loadLL;
+          const loadDL = f.loads.filter(l => l.loadCaseId === 'LC1').reduce((s, l) => s + l.value, 0);
+          const loadLL = f.loads.filter(l => l.loadCaseId === 'LC2').reduce((s, l) => s + l.value, 0);
+          const effLoad = swPerM + loadDL + (loadLL > 3.0 ? 0.50 : 0.25) * loadLL;
           const storyIndex = parseInt(f.nodeI.split('_')[1].replace('S', ''), 10);
           if (storyIndex >= 1 && storyIndex <= wizardStories) {
             storyWeights[storyIndex] += effLoad * length;
@@ -1123,23 +1157,27 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       newSlabs.forEach(slab => {
         const pts = slab.nodeIds.map(nid => jointMap.get(nid)).filter((j): j is Joint => Boolean(j));
         if (pts.length < 3) return;
-        const xs = pts.map(p => p.x);
-        const zs = pts.map(p => p.z);
-        const slabArea = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+        const slabArea = computePolygonAreaXZ(pts);
         const sec = sections.find(s => s.id === slab.sectionId);
         const mat = materials.find(m => m.id === sec?.materialId);
         const slabSw = (sec?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0);
         const slabDL = slab.loads.filter(l => l.loadCaseId === 'LC1').reduce((s, l) => s + l.value, 0);
         const slabLL = slab.loads.filter(l => l.loadCaseId === 'LC2').reduce((s, l) => s + l.value, 0);
+        const llFactor = slabLL > 3.0 ? 0.50 : 0.25;
         const storyIndex = parseInt(slab.nodeIds[0].split('_')[1].replace('S', ''), 10);
         if (storyIndex >= 1 && storyIndex <= wizardStories) {
-          storyWeights[storyIndex] += (slabSw + slabDL + 0.25 * slabLL) * slabArea;
+          storyWeights[storyIndex] += (slabSw + slabDL + llFactor * slabLL) * slabArea;
         }
       });
 
       const totalSeismicWeight = storyWeights.reduce((s, w) => s + w, 0);
       const zZoneMap: Record<'II' | 'III' | 'IV' | 'V', number> = { II: 0.10, III: 0.16, IV: 0.24, V: 0.36 };
-      const ah = ((zZoneMap[seismicZone] || 0.16) / 2) * (seismicI / Math.max(1, seismicR)) * 2.5;
+      const hMaxWiz = yCoords[wizardStories] || 3.0;
+      const xsAllWiz = newJoints.map(j => j.x);
+      const dWidthWiz = Math.max(1.0, Math.max(...xsAllWiz) - Math.min(...xsAllWiz));
+      const tWiz = 0.09 * hMaxWiz / Math.sqrt(dWidthWiz);
+      const saOverGWiz = computeIS1893SaOverG(tWiz, seismicSoil);
+      const ah = ((zZoneMap[seismicZone] || 0.16) / 2) * (seismicI / Math.max(1, seismicR)) * saOverGWiz;
       const baseShear = ah * totalSeismicWeight; // IS 1893:2016 Design Horizontal Seismic Coefficient Ah
       let sumWh2 = 0;
       for (let i = 1; i <= wizardStories; i++) {
@@ -1515,93 +1553,99 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
   // CAD Action: Add a vertical column safely (handles joint creations and updates atomically)
   const handleAddVerticalColumn = (x: number, z: number, yBottom: number, yTop: number) => {
-    setJoints((prevJoints) => {
-      let jointBottom = prevJoints.find(j => Math.abs(j.x - x) < 0.01 && Math.abs(j.y - yBottom) < 0.01 && Math.abs((j.z || 0) - z) < 0.01);
-      let jointTop = prevJoints.find(j => Math.abs(j.x - x) < 0.01 && Math.abs(j.y - yTop) < 0.01 && Math.abs((j.z || 0) - z) < 0.01);
+    const jointBottom = joints.find(j => Math.abs(j.x - x) < 0.01 && Math.abs(j.y - yBottom) < 0.01 && Math.abs((j.z || 0) - z) < 0.01);
+    const jointTop = joints.find(j => Math.abs(j.x - x) < 0.01 && Math.abs(j.y - yTop) < 0.01 && Math.abs((j.z || 0) - z) < 0.01);
 
-      const nextJoints = [...prevJoints];
-      let jBottomId = '';
-      let jTopId = '';
+    const nextJoints = [...joints];
+    let jBottomId = '';
+    let jTopId = '';
 
-      if (jointBottom) {
-        jBottomId = jointBottom.id;
-      } else {
-        let maxNum = 0;
-        nextJoints.forEach(j => {
-          const m = j.id.match(/^J(\d+)$/);
-          if (m) {
-            const num = parseInt(m[1]);
-            if (num > maxNum) maxNum = num;
-          }
-        });
-        jBottomId = `J${maxNum + 1}`;
-        nextJoints.push({
-          id: jBottomId,
-          x,
-          y: yBottom,
-          z,
-          support: yBottom === 0 ? 'Fixed' : 'Free', // auto-fix column base
-          loads: [],
-        });
-      }
-
-      if (jointTop) {
-        jTopId = jointTop.id;
-      } else {
-        let maxNum = 0;
-        nextJoints.forEach(j => {
-          const m = j.id.match(/^J(\d+)$/);
-          if (m) {
-            const num = parseInt(m[1]);
-            if (num > maxNum) maxNum = num;
-          }
-        });
-        jTopId = `J${maxNum + 1}`;
-        nextJoints.push({
-          id: jTopId,
-          x,
-          y: yTop,
-          z,
-          support: 'Free',
-          loads: [],
-        });
-      }
-
-      // Add the Frame
-      setFrames((prevFrames) => {
-        const exists = prevFrames.find(
-          (f) =>
-            (f.nodeI === jBottomId && f.nodeJ === jTopId) || (f.nodeI === jTopId && f.nodeJ === jBottomId)
-        );
-        if (exists) return prevFrames;
-
-        let colNum = 1;
-        let id = `Column_C${colNum}`;
-        while (prevFrames.some((f) => f.id === id || f.id === `Column_${colNum}`)) {
-          colNum++;
-          id = `Column_C${colNum}`;
+    if (jointBottom) {
+      jBottomId = jointBottom.id;
+    } else {
+      let maxNum = 0;
+      nextJoints.forEach(j => {
+        const m = j.id.match(/^J(\d+)$/);
+        if (m) {
+          const num = parseInt(m[1], 10);
+          if (num > maxNum) maxNum = num;
         }
-        return [
-          ...prevFrames,
-          {
-            id,
-            nodeI: jBottomId,
-            nodeJ: jTopId,
-            type: 'Column',
-            sectionId: sections.some(s => s.id === activeDrawColSectionId) ? activeDrawColSectionId : 'S3',
-            loads: [],
-          }
-        ];
       });
+      jBottomId = `J${maxNum + 1}`;
+      nextJoints.push({
+        id: jBottomId,
+        x,
+        y: yBottom,
+        z,
+        support: yBottom === 0 ? 'Fixed' : 'Free', // auto-fix column base
+        loads: [],
+      });
+    }
 
-      return nextJoints;
+    if (jointTop) {
+      jTopId = jointTop.id;
+    } else {
+      let maxNum = 0;
+      nextJoints.forEach(j => {
+        const m = j.id.match(/^J(\d+)$/);
+        if (m) {
+          const num = parseInt(m[1], 10);
+          if (num > maxNum) maxNum = num;
+        }
+      });
+      jTopId = `J${maxNum + 1}`;
+      nextJoints.push({
+        id: jTopId,
+        x,
+        y: yTop,
+        z,
+        support: 'Free',
+        loads: [],
+      });
+    }
+
+    if (nextJoints.length !== joints.length) {
+      setJoints(nextJoints);
+    }
+
+    setFrames((prevFrames) => {
+      const exists = prevFrames.find(
+        (f) =>
+          (f.nodeI === jBottomId && f.nodeJ === jTopId) || (f.nodeI === jTopId && f.nodeJ === jBottomId)
+      );
+      if (exists) return prevFrames;
+
+      let colNum = 1;
+      let id = `Column_C${colNum}`;
+      while (prevFrames.some((f) => f.id === id || f.id === `Column_${colNum}`)) {
+        colNum++;
+        id = `Column_C${colNum}`;
+      }
+      return [
+        ...prevFrames,
+        {
+          id,
+          nodeI: jBottomId,
+          nodeJ: jTopId,
+          type: 'Column',
+          sectionId: sections.some(s => s.id === activeDrawColSectionId) ? activeDrawColSectionId : 'S3',
+          loads: [],
+        }
+      ];
     });
   };
 
-  // CAD Action: Delete Joint (removes associated frames too)
+  // CAD Action: Delete Joint (removes associated frames and slabs too)
   const handleDeleteJoint = (jointId: string) => {
+    const removedFrameIds = new Set(frames.filter((f) => f.nodeI === jointId || f.nodeJ === jointId).map((f) => f.id));
+    const removedSlabIds = new Set(slabs.filter((s) => s.nodeIds.includes(jointId)).map((s) => s.id));
     setJoints((prev) => prev.filter((j) => j.id !== jointId));
     setFrames((prev) => prev.filter((f) => f.nodeI !== jointId && f.nodeJ !== jointId));
+    setSlabs((prev) => prev.filter((s) => !s.nodeIds.includes(jointId)));
+    if (selectedJointId === jointId) setSelectedJointId(null);
+    if (selectedFrameId && removedFrameIds.has(selectedFrameId)) setSelectedFrameId(null);
+    if (removedFrameIds.size > 0) setSelectedFrameIds((prev) => prev.filter((id) => !removedFrameIds.has(id)));
+    if (selectedSlabId && removedSlabIds.has(selectedSlabId)) setSelectedSlabId(null);
   };
 
   // CAD Action: Delete Frame
@@ -1613,6 +1657,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleDeleteFrame = (frameId: string) => {
     setFrames((prev) => prev.filter((f) => f.id !== frameId));
     setSelectedFrameIds((prev) => prev.filter((id) => id !== frameId));
+    if (selectedFrameId === frameId) setSelectedFrameId(null);
   };
 
   // Multi-select frame toggle (ETABS Shift/Ctrl click)
@@ -1729,6 +1774,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
     setCombinations(nextCombos);
     setActiveComboId(nextCombos[0].id);
+    setDisplayedCaseId(nextCombos[0].id);
     alert(`Generated ${nextCombos.length} IS 800 / IS 456 ULS & SLS load combinations covering all active Load Cases.`);
   };
 
@@ -1750,11 +1796,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setJoints((prev) =>
       prev.map((j) => {
         if (j.id === jointId) {
-          // Remove previous load of same case if existing
+          // Remove previous load of same case if existing, preserving out-of-plane components
+          const existing = j.loads.find((l) => l.loadCaseId === loadCaseId);
           const filtered = j.loads.filter((l) => l.loadCaseId !== loadCaseId);
           return {
             ...j,
-            loads: [...filtered, { fx, fy, mz, loadCaseId }],
+            loads: [
+              ...filtered,
+              {
+                fx,
+                fy,
+                fz: existing?.fz ?? 0,
+                mx: existing?.mx ?? 0,
+                my: existing?.my ?? 0,
+                mz,
+                loadCaseId,
+              },
+            ],
           };
         }
         return j;
@@ -1774,7 +1832,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setFrames((prev) =>
       prev.map((f) => {
         if (f.id === frameId) {
-          const loadId = `L_${f.loads.length + 1}`;
+          const loadId = `L_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           // Filter to remove duplicates of the same type/case
           const filtered = f.loads.filter(
             (l) => !(l.loadCaseId === loadCaseId && l.type === type)
@@ -1816,12 +1874,88 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleDeleteSection = (sectId: string) => {
     // Ensure section isn't the last one
     if (sections.length <= 1) return;
-    setSections((prev) => prev.filter((s) => s.id !== sectId));
-    // Re-route any frames with deleted section to first section
-    const fallbackSect = sections.find((s) => s.id !== sectId)?.id || '';
+    const remaining = sections.filter((s) => s.id !== sectId);
+    setSections(remaining);
+    // Re-route any frames, slabs, and active drawing presets with deleted section
+    const fallbackSect = remaining[0]?.id || '';
+    const fallbackSlabSect = remaining.find((s) => s.shape === 'Slab')?.id || fallbackSect;
     setFrames((prev) =>
       prev.map((f) => (f.sectionId === sectId ? { ...f, sectionId: fallbackSect } : f))
     );
+    setSlabs((prev) =>
+      prev.map((sl) => (sl.sectionId === sectId ? { ...sl, sectionId: fallbackSlabSect } : sl))
+    );
+    if (activeDrawBeamSectionId === sectId) setActiveDrawBeamSectionId(fallbackSect);
+    if (activeDrawColSectionId === sectId) setActiveDrawColSectionId(fallbackSect);
+    if (activeDrawBraceSectionId === sectId) setActiveDrawBraceSectionId(fallbackSect);
+  };
+
+  const ensureLateralCombos = (newLcId: string, labelTag: string, lcType: 'Wind' | 'Quake') => {
+    setCombinations((prev) => {
+      const alreadyPresent = prev.some((c) => Math.abs((c.factors as Record<string, number>)[newLcId] || 0) > 1e-6);
+      if (alreadyPresent) return prev;
+      const dlIds = loadCases.filter((c) => c.type === 'Dead').map((c) => c.id);
+      const llIds = loadCases.filter((c) => c.type === 'Live').map((c) => c.id);
+      const makeFactors = (mut: (f: Record<string, number>) => void) => {
+        const f: Record<string, number> = {};
+        loadCases.forEach((c) => { f[c.id] = 0; });
+        f[newLcId] = 0;
+        mut(f);
+        return f;
+      };
+      const additions: LoadCombination[] = [
+        {
+          id: `COMBO_ULS_${newLcId}_A`,
+          name: `IS ULS: 1.2 DL + 1.2 LL + 1.2 ${labelTag}`,
+          factors: makeFactors((f) => {
+            dlIds.forEach((id) => { f[id] = 1.2; });
+            llIds.forEach((id) => { f[id] = 1.2; });
+            f[newLcId] = 1.2;
+          }),
+          isServiceability: false,
+        },
+        {
+          id: `COMBO_ULS_${newLcId}_B`,
+          name: `IS ULS: 1.5 DL + 1.5 ${labelTag}`,
+          factors: makeFactors((f) => {
+            dlIds.forEach((id) => { f[id] = 1.5; });
+            f[newLcId] = 1.5;
+          }),
+          isServiceability: false,
+        },
+        {
+          id: `COMBO_ULS_${newLcId}_REV`,
+          name: `IS ULS: 1.5 DL - 1.5 ${labelTag}`,
+          factors: makeFactors((f) => {
+            dlIds.forEach((id) => { f[id] = 1.5; });
+            f[newLcId] = -1.5;
+          }),
+          isServiceability: false,
+        },
+        {
+          id: `COMBO_ULS_UPLIFT_${newLcId}`,
+          name: `IS Stability: 0.9 DL + 1.5 ${labelTag}`,
+          factors: makeFactors((f) => {
+            dlIds.forEach((id) => { f[id] = 0.9; });
+            f[newLcId] = 1.5;
+          }),
+          isServiceability: false,
+        },
+      ];
+      if (lcType === 'Wind') {
+        additions.push({
+          id: `COMBO_SLS_${newLcId}`,
+          name: `IS SLS: 1.0 DL + 0.8 LL + 0.8 ${labelTag}`,
+          factors: makeFactors((f) => {
+            dlIds.forEach((id) => { f[id] = 1.0; });
+            llIds.forEach((id) => { f[id] = 0.8; });
+            f[newLcId] = 0.8;
+          }),
+          isServiceability: true,
+        });
+      }
+      return [...prev, ...additions];
+    });
   };
 
   // Auto-Generate Wind Loads (IS 875 Part 3:2015) for +X or +Z direction
@@ -1854,6 +1988,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     const targetLcId = dir === 'X' ? 'LC3' : 'LC_WLZ';
     if (dir === 'Z' && !loadCases.some(c => c.id === 'LC_WLZ')) {
       handleAddLoadCase({ id: 'LC_WLZ', name: 'Wind Load Z (Wz)', type: 'Wind', selfWeightMultiplier: 0 });
+      ensureLateralCombos('LC_WLZ', 'Wz', 'Wind');
     }
 
     // IS 875 Part 3:2015 Table 2 Terrain Category 2 piecewise linear k2 lookup
@@ -1863,7 +1998,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       if (h <= 20) return 1.05 + (1.07 - 1.05) * (h - 15) / 5;
       if (h <= 30) return 1.07 + (1.12 - 1.07) * (h - 20) / 10;
       if (h <= 50) return 1.12 + (1.17 - 1.12) * (h - 30) / 20;
-      return 1.20;
+      if (h <= 100) return 1.17 + (1.24 - 1.17) * (h - 50) / 50;
+      return 1.24;
     };
 
     const targetJointLoads: Record<string, number> = {};
@@ -1954,7 +2090,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
     const jointMap = new Map<string, Joint>(joints.map(j => [j.id, j]));
 
-    // 1. Frame self-weight + frame gravity loads (DL + 0.25 LL)
+    const deadCaseIds = new Set(loadCases.filter(c => c.type === 'Dead').map(c => c.id));
+    const liveCaseIds = new Set(loadCases.filter(c => c.type === 'Live').map(c => c.id));
+    const deadSwMult = loadCases.reduce((sum, c) => sum + (c.type === 'Dead' ? (c.selfWeightMultiplier ?? 0) : 0), 0);
+
+    // 1. Frame self-weight + frame gravity loads (DL + 0.25/0.50 LL)
     frames.forEach(f => {
       const nodeI = jointMap.get(f.nodeI);
       const nodeJ = jointMap.get(f.nodeJ);
@@ -1970,12 +2110,12 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       const unitWeight = mat?.unitWeight ?? 25.0;
       const A = sect ? getSectionProperties3D(sect).A : 0.05;
 
-      let memberGravityW = A * L * unitWeight;
+      let memberGravityW = A * L * unitWeight * deadSwMult;
       f.loads.forEach(l => {
-        if (l.direction === 'GlobalX' || l.direction === 'GlobalZ') return;
+        if (l.direction === 'GlobalX' || l.direction === 'GlobalZ' || l.direction === 'LocalZ') return;
         const mag = l.type === 'UDL' ? Math.abs(l.value) * L : Math.abs(l.value);
-        if (l.loadCaseId === 'LC1') memberGravityW += mag;
-        else if (l.loadCaseId === 'LC2') memberGravityW += 0.25 * mag;
+        if (deadCaseIds.has(l.loadCaseId)) memberGravityW += mag;
+        else if (liveCaseIds.has(l.loadCaseId)) memberGravityW += 0.25 * mag;
       });
 
       jointWeights[f.nodeI] = (jointWeights[f.nodeI] || 0) + memberGravityW / 2;
@@ -1986,8 +2126,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     joints.forEach(j => {
       j.loads.forEach(l => {
         if (l.fy < 0) {
-          if (l.loadCaseId === 'LC1') jointWeights[j.id] += Math.abs(l.fy);
-          else if (l.loadCaseId === 'LC2') jointWeights[j.id] += 0.25 * Math.abs(l.fy);
+          if (deadCaseIds.has(l.loadCaseId)) jointWeights[j.id] += Math.abs(l.fy);
+          else if (liveCaseIds.has(l.loadCaseId)) jointWeights[j.id] += 0.25 * Math.abs(l.fy);
         }
       });
     });
@@ -1996,16 +2136,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     slabs.forEach(slab => {
       const pts = slab.nodeIds.map(id => jointMap.get(id)).filter((j): j is Joint => Boolean(j));
       if (pts.length < 3) return;
-      const xs = pts.map(p => p.x);
-      const zs = pts.map(p => p.z || 0);
-      const area = Math.max(0, (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs)));
+      const area = computePolygonAreaXZ(pts);
       if (area <= 0) return;
 
       const sect = sections.find(s => s.id === slab.sectionId);
       const mat = sect ? materials.find(m => m.id === sect.materialId) : undefined;
-      const slabSw = (sect?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0);
-      const slabDL = slab.loads.filter(l => l.loadCaseId === 'LC1').reduce((s, l) => s + Math.max(0, l.value), 0);
-      const slabLL = slab.loads.filter(l => l.loadCaseId === 'LC2').reduce((s, l) => s + Math.max(0, l.value), 0);
+      const slabSw = (sect?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0) * deadSwMult;
+      const slabDL = slab.loads.filter(l => deadCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
+      const slabLL = slab.loads.filter(l => liveCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
       const llFactor = slabLL > 3.0 ? 0.50 : 0.25;
       const slabW = (slabSw + slabDL + llFactor * slabLL) * area;
       const share = slabW / pts.length;
@@ -2014,29 +2152,33 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       });
     });
 
-    const heights = Array.from(new Set<number>(joints.map(j => Math.round(j.y * 100) / 100)))
-      .filter(y => y > 0)
-      .sort((a, b) => a - b);
+    const sortedElevatedY = joints.filter(j => j.y > 0.05).map(j => j.y).sort((a, b) => a - b);
+    const heights: number[] = [];
+    sortedElevatedY.forEach(y => {
+      if (heights.length === 0 || Math.abs(y - heights[heights.length - 1]) >= 0.05) {
+        heights.push(Number((Math.round(y * 100) / 100).toFixed(2)));
+      }
+    });
 
     if (heights.length === 0) {
       alert('No floor stories found (heights > 0m) to apply seismic loads.');
       return;
     }
 
-    const storyWeights: Record<number, number> = {};
-    heights.forEach(y => {
-      storyWeights[y] = 0;
-    });
+    const storyWeights = new Map<number, number>();
+    heights.forEach(y => storyWeights.set(y, 0));
+    const jointStoryMap = new Map<string, number>();
 
     joints.forEach(j => {
-      if (j.y <= 0) return;
-      const yStory = heights.find(h => Math.abs(h - j.y) < 0.1);
+      if (j.y <= 0.05) return;
+      const yStory = heights.find(h => Math.abs(h - j.y) < 0.05);
       if (yStory !== undefined) {
-        storyWeights[yStory] += jointWeights[j.id] || 0;
+        jointStoryMap.set(j.id, yStory);
+        storyWeights.set(yStory, (storyWeights.get(yStory) || 0) + (jointWeights[j.id] || 0));
       }
     });
 
-    const totalW = Object.values(storyWeights).reduce((sum, val) => sum + val, 0);
+    const totalW = Array.from(storyWeights.values()).reduce((sum, val) => sum + val, 0);
     if (totalW <= 0) {
       alert('Total seismic weight above base is zero. Assign section properties and loads first.');
       return;
@@ -2050,23 +2192,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     const targetLcId = dir === 'X' ? 'LC4' : 'LC_EQZ';
     if (dir === 'Z' && !loadCases.some(c => c.id === 'LC_EQZ')) {
       handleAddLoadCase({ id: 'LC_EQZ', name: 'Seismic Load Z (EqZ)', type: 'Quake', selfWeightMultiplier: 0 });
+      ensureLateralCombos('LC_EQZ', 'EqZ', 'Quake');
     }
 
-    let Sa_g = 2.5;
-    if (seismicSoil === 'I') {
-      if (T < 0.1) Sa_g = 1.0 + 15 * T;
-      else if (T <= 0.40) Sa_g = 2.5;
-      else Sa_g = 1.0 / T;
-    } else if (seismicSoil === 'II') {
-      if (T < 0.1) Sa_g = 1.0 + 15 * T;
-      else if (T <= 0.55) Sa_g = 2.5;
-      else Sa_g = 1.36 / T;
-    } else {
-      if (T < 0.1) Sa_g = 1.0 + 15 * T;
-      else if (T <= 0.67) Sa_g = 2.5;
-      else Sa_g = 1.67 / T;
-    }
-    if (Sa_g < 0.35) Sa_g = 0.35;
+    const Sa_g = computeIS1893SaOverG(T, seismicSoil);
 
     let Z = 0.16;
     if (seismicZone === 'II') Z = 0.10;
@@ -2077,15 +2206,15 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     const Ah = (Z / 2) * (seismicI / seismicR) * Sa_g;
     const V_b = Ah * totalW;
 
-    const sumW_h2 = heights.reduce((sum, h) => sum + storyWeights[h] * h * h, 0);
+    const sumW_h2 = heights.reduce((sum, h) => sum + (storyWeights.get(h) || 0) * h * h, 0);
 
     // Distribute story lateral force Qi across all joints on that floor diaphragm
     const targetJointIdsSeismic: Record<string, number> = {};
     heights.forEach(y => {
-      const jointsAtHeight = joints.filter(j => Math.abs(j.y - y) < 0.05);
+      const jointsAtHeight = joints.filter(j => jointStoryMap.get(j.id) === y);
       if (jointsAtHeight.length === 0) return;
 
-      const storyW = storyWeights[y] || 0;
+      const storyW = storyWeights.get(y) || 0;
       const Qi = sumW_h2 > 0 ? V_b * (storyW * y * y) / sumW_h2 : 0;
       const perJointQi = Qi / jointsAtHeight.length;
 
@@ -2126,6 +2255,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     const num = parseInt(repNum as any) || 1;
 
     if (num < 1) return;
+    if (dx === 0 && dy === 0 && dz === 0) {
+      alert('Please specify a non-zero offset (dX, dY, or dZ) before replicating.');
+      return;
+    }
 
     const addedJoints: Joint[] = [];
 
@@ -2191,12 +2324,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
       let frameMaxNum = 0;
       frames.forEach(f => {
-        const m = f.id.match(/^(Beam|Column|Brace)_B?C?(\d+)$/);
+        const m = f.id.match(/^(Beam|Column|Brace)_(?:BR|B|C)?(\d+)$/);
         if (m) {
-          frameMaxNum = Math.max(frameMaxNum, parseInt(m[2]));
-        } else {
-          const m2 = f.id.match(/^(Beam|Column|Brace)_(\d+)$/);
-          if (m2) frameMaxNum = Math.max(frameMaxNum, parseInt(m2[2]));
+          frameMaxNum = Math.max(frameMaxNum, parseInt(m[2], 10));
         }
       });
 
@@ -2272,6 +2402,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           type: sourceFrame.type,
           sectionId: sourceFrame.sectionId,
           loads: [],
+          releases: sourceFrame.releases ? { ...sourceFrame.releases } : undefined,
+          rollAngleDeg: sourceFrame.rollAngleDeg,
+          steelOverrides: sourceFrame.steelOverrides ? { ...sourceFrame.steelOverrides } : undefined,
         };
         nextFrames.push(newF);
       }
@@ -3602,7 +3735,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               fdnReport.selectedType === 'Raft' ? 'Monolithic Raft/Mat Foundation' : `Bored RC Pile & Caps (x${numFootings})`,
               fdnReport.selectedType === 'Isolated' ? `${footingSideRounded.toFixed(2)}m x ${footingSideRounded.toFixed(2)}m (d=${footingDepth}mm)` : 
               fdnReport.selectedType === 'Strip' ? `Width ${footingSideRounded.toFixed(2)}m (Thickness ${footingDepth}mm)` :
-              fdnReport.selectedType === 'Raft' ? `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${footingDepth}mm)` : `Cap Depth ${footingDepth}mm`,
+              fdnReport.selectedType === 'Raft' ? `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${fdnReport.raft.D_mm}mm)` : `Cap Depth ${footingDepth}mm`,
               `SBC: ${footingSbc} kN/m²`,
               parseFloat(totalFootingConcreteVol.toFixed(2)),
               parseFloat(totalFootingSteelWeight.toFixed(1)),
@@ -3677,7 +3810,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             // Foundation Schedule details
             if (fdnReport.selectedType === 'Isolated') {
               slabFootingData.push(["2.1 Detailed Isolated Footing Schedule"]);
-              slabFootingData.push(["Footing ID", "Location (X, Z)", "Service Axial Load P (kN)", "Ultimate Load Pu (kN)", "Design Sizing (L x B)", "Depth D (mm)", "Max Soil Contact Pressure (kN/m²)", "Mesh Reinforcement", "Punching Stress (MPa)", "SBC Status"]);
+              slabFootingData.push(["Footing ID", "Location (X, Z)", "Service Axial Load P (kN)", "Ultimate Load Pu (kN)", "Design Sizing (L x B)", "Depth D (mm)", "Max Soil Contact Pressure (kN/m²)", "Mesh Reinforcement", "Punching Stress (MPa)", "One-Way Shear (MPa)", "Status"]);
               fdnReport.isolated.designs.forEach(fd => {
                 slabFootingData.push([
                   fd.jointId,
@@ -3689,7 +3822,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   parseFloat(fd.actualPressure.toFixed(1)),
                   `T${footingRebarDia} @ ${fd.spacingRounded}mm C/C`,
                   parseFloat(fd.punchingStress.toFixed(2)),
-                  fd.sbcStatus
+                  parseFloat(fd.oneWayShearStress.toFixed(2)),
+                  fd.overallStatus ?? fd.sbcStatus
                 ]);
               });
             } else if (fdnReport.selectedType === 'Strip') {
@@ -3715,7 +3849,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               slabFootingData.push(["Total Combined Axial Load", parseFloat(fdnReport.raft.P_total.toFixed(1)), "kN"]);
               slabFootingData.push(["Raft Length L", parseFloat(fdnReport.raft.length.toFixed(2)), "m"]);
               slabFootingData.push(["Raft Width B", parseFloat(fdnReport.raft.width.toFixed(2)), "m"]);
-              slabFootingData.push(["Concrete Depth D", footingDepth, "mm"]);
+              slabFootingData.push(["Concrete Depth D", fdnReport.raft.D_mm, "mm"]);
               slabFootingData.push(["Average Soil Contact Pressure", parseFloat(fdnReport.raft.actualPressure.toFixed(1)), `kN/m² (SBC limit: ${footingSbc} kN/m²)`]);
               slabFootingData.push(["Soil Bearing Check Status", fdnReport.raft.sbcStatus, fdnReport.raft.sbcStatus === 'PASS' ? "SAFE" : "EXCEEDED"]);
               slabFootingData.push(["Required Mesh Steel Layout", `T${Math.max(12, footingRebarDia)} @ ${fdnReport.raft.spacingDir1}mm C/C`, "Both directions top & bottom face"]);
@@ -3741,7 +3875,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 "Earthwork in excavation by mechanical/manual means in foundation trenches of width up to 1.5 m, including getting out, ramming, and disposal of surplus excavated earth up to 1.5 m depth.",
                 parseFloat(totalExcavationVolume.toFixed(2)),
                 "m³",
-                350,
+                rates.excavation,
                 parseFloat(costExcavation.toFixed(0))
               ],
               ["SUB-HEAD V: REINFORCED CEMENT CONCRETE (As per IS-1200 Part II & V)"],
@@ -3780,7 +3914,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["SUB-HEAD V: CENTERING & SHUTTERING (FORMWORK as per IS-1200 Part V)"],
               [
                 "DSR 5.9.1",
-                "Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: Isolated footings and foundations bases.",
+                `Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: ${fdnReport.selectedType} footings and foundation bases.`,
                 parseFloat(footingFormworkArea.toFixed(1)),
                 "m²",
                 rateFormworkFooting,
@@ -3966,8 +4100,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             const a = document.createElement("a");
             a.href = url;
             a.download = "Tensora_Structure_Project_Dossier.xlsx";
+            document.body.appendChild(a);
             a.click();
-            window.URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+            setTimeout(() => window.URL.revokeObjectURL(url), 1000);
           };
 
           return (
@@ -4050,7 +4186,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           <div className="text-xl font-bold mt-1 text-slate-900">{beams.length}</div>
                         </div>
                         <div className="bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
-                          <span className="text-[10px] uppercase font-bold text-slate-500">Slab Panels (Est)</span>
+                          <span className="text-[10px] uppercase font-bold text-slate-500">{hasModeledSlabs ? 'Slab Panels (Modeled)' : 'Slab Panels (Est)'}</span>
                           <div className="text-xl font-bold mt-1 text-slate-900">{numSlabPanels}</div>
                         </div>
                         <div className="bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
@@ -4096,7 +4232,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                 <td className="p-2 font-bold">
                                   {fdnReport.selectedType === 'Isolated' && `${footingSideRounded.toFixed(2)}m x ${footingSideRounded.toFixed(2)}m (d=${footingDepth}mm)`}
                                   {fdnReport.selectedType === 'Strip' && `Width ${footingSideRounded.toFixed(2)}m (Thickness ${footingDepth}mm)`}
-                                  {fdnReport.selectedType === 'Raft' && `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${footingDepth}mm)`}
+                                  {fdnReport.selectedType === 'Raft' && `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${fdnReport.raft.D_mm}mm)`}
                                   {fdnReport.selectedType === 'Pile' && `Ø16 spiral, Cap Depth ${footingDepth}mm`}
                                 </td>
                                 <td className="p-2 text-right">
@@ -4130,7 +4266,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       <div className="bg-[#F9F9F9] p-3 rounded border border-[#D1D1D1] space-y-1">
                         <div className="font-bold text-slate-800">Analysis Safety Code Checks Overview:</div>
                         <div>Applied Codes: <strong>{concreteCode}</strong> for Concrete, <strong>{steelCode}</strong> for Steel.</div>
-                        <div className="text-[10px] text-slate-500">Capacity demand ratios ($P_u/P_n + M_u/M_n$) must be less than 1.000 for limit state safety compliance.</div>
+                        <div className="text-[10px] text-slate-500">Capacity demand ratios (Pu/Pn + Mu/Mn) must be less than 1.000 for limit state safety compliance.</div>
                       </div>
 
                       <div className="border border-[#D1D1D1] rounded-sm overflow-hidden">
@@ -4289,7 +4425,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                     <td className="p-2 border-r border-slate-200 text-right font-mono text-slate-500">{fd.Pu.toFixed(1)} kN</td>
                                     <td className="p-2 border-r border-slate-200 text-center font-mono text-amber-950 font-semibold bg-amber-50/55">
                                       {fd.sideRounded.toFixed(2)}m x {fd.sideRounded.toFixed(2)}m
-                                      <span className="text-[9px] text-slate-400 block mt-0.5">D={footingDepth}mm (d={footingDepth - 56}mm)</span>
+                                      <span className="text-[9px] text-slate-400 block mt-0.5">D={footingDepth}mm (d={Math.max(80, footingDepth - 50 - footingRebarDia / 2).toFixed(0)}mm)</span>
                                     </td>
                                     <td className="p-2 border-r border-slate-200 text-right font-mono">
                                       <span className={fd.sbcStatus === 'PASS' ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-bold'}>
@@ -4362,13 +4498,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                       T{footingRebarDia} @ {sd.spacingTransverse}mm C/C
                                     </td>
                                     <td className="p-2 border-r border-slate-200 text-center font-mono">
-                                      <span className={sd.punchingStress <= (0.25 * Math.sqrt(footingConcreteGrade)) ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-bold'}>
+                                      <span className={sd.punchingStress <= sd.oneWayShearLimit ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-bold'}>
                                         {sd.punchingStress.toFixed(2)} MPa
                                       </span>
+                                      <span className="text-[9px] text-slate-400 block font-sans">Limit: {sd.oneWayShearLimit.toFixed(2)} MPa</span>
                                     </td>
                                     <td className="p-2 text-center font-bold font-sans">
-                                      <span className={`px-2 py-0.5 rounded text-[9px] block font-semibold ${sd.sbcStatus === 'PASS' && sd.punchingStress <= (0.25 * Math.sqrt(footingConcreteGrade)) ? 'text-emerald-700 bg-emerald-50 border border-emerald-300' : 'text-rose-700 bg-rose-50 border border-rose-300'}`}>
-                                        {sd.sbcStatus === 'PASS' && sd.punchingStress <= (0.25 * Math.sqrt(footingConcreteGrade)) ? 'PASS' : 'FAIL'}
+                                      <span className={`px-2 py-0.5 rounded text-[9px] block font-semibold ${sd.overallStatus === 'PASS' ? 'text-emerald-700 bg-emerald-50 border border-emerald-300' : 'text-rose-700 bg-rose-50 border border-rose-300'}`}>
+                                        {sd.overallStatus}
                                       </span>
                                     </td>
                                   </tr>
@@ -4420,7 +4557,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                   </div>
                                   <div className="flex justify-between text-xs">
                                     <span className="text-slate-600">Raft Concrete Depth (Thickness):</span>
-                                    <span className="font-mono text-slate-800">{footingDepth} mm</span>
+                                    <span className="font-mono text-slate-800">{fdnReport.raft.D_mm} mm</span>
                                   </div>
                                 </div>
                               </div>
@@ -4515,7 +4652,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                               </td>
                               <td className="p-2 text-right">{totalExcavationVolume.toFixed(2)}</td>
                               <td className="p-2 text-center">m³</td>
-                              <td className="p-2 text-right">350</td>
+                              <td className="p-2 text-right">{rates.excavation}</td>
                               <td className="p-2 text-right font-bold">{costExcavation.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
                             </tr>
 
@@ -4568,7 +4705,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.9.1</td>
                               <td className="p-2 font-sans text-slate-700">
-                                Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: Isolated footings and foundations bases.
+                                Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: {fdnReport.selectedType} footings and foundation bases.
                               </td>
                               <td className="p-2 text-right">{footingFormworkArea.toFixed(1)}</td>
                               <td className="p-2 text-center">m²</td>
@@ -4657,7 +4794,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     <div className="space-y-4">
                       {/* BBS Quick Summary Category */}
                       <div className="bg-[#F9F9F9] p-3 rounded border border-[#D1D1D1] flex flex-wrap items-center justify-between gap-3 text-center">
-                        {[6, 8, 10, 12, 16, 20, 25]
+                        {Object.keys(weightByDia).map(Number).sort((a, b) => a - b)
                           .filter(d => (weightByDia[d] || 0) > 0)
                           .map(d => (
                             <div key={d} className="flex-1 min-w-[85px] border-r border-slate-200 pr-2 last:border-r-0">
@@ -4863,7 +5000,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   </div>
                   <div className="space-y-1">
                     <label className="block text-[10px] font-bold text-slate-500 uppercase">
-                      Y-grid spacing (North-South)
+                      Z-grid spacing (North-South)
                     </label>
                     <input
                       type="text"
@@ -5100,7 +5237,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   <div className="font-bold text-[10px] text-[#004A99] uppercase">Quick Import Standard Steel Catalog Section:</div>
                   <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
                     {STEEL_CATALOG.slice(0, 14).map((entry) => {
-                      const already = sections.some((s) => s.name === entry.designation);
+                      const already = sections.some(
+                        (s) => s.name === entry.designation || s.name === `${entry.designation} (${entry.catalogSource})`
+                      );
                       return (
                         <button
                           key={entry.designation}
@@ -5108,7 +5247,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           disabled={already}
                           onClick={() => {
                             const mat = materials.find((m) => m.type === 'Steel') || materials[0];
-                            if (mat && !already) handleAddSection(catalogEntryToSection(entry, mat.id, `S_IMP_${Date.now().toString(36).slice(-4)}`));
+                            if (mat && !already) handleAddSection(catalogEntryToSection(entry, mat.id, `S_IMP_${Date.now().toString(36).slice(-4)}_${sections.length + 1}`));
                           }}
                           className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${already ? 'bg-slate-100 text-slate-400 border-slate-200' : 'bg-white text-sky-900 border-sky-300 hover:bg-sky-100 cursor-pointer'}`}
                         >
@@ -5278,7 +5417,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     <tbody>
                       {combinations.map(c => {
                         const factorsMap = c.factors as Record<string, number>;
-                        const isSLS = c.name.toLowerCase().includes('service') || Object.values(factorsMap).every(f => f <= 1.0);
+                        const isSLS = Boolean(c.isServiceability) || c.name.toLowerCase().includes('service') || Object.values(factorsMap).every(f => Math.abs(f) <= 1.0);
                         const factorTerms = Object.entries(factorsMap)
                           .filter(([, factor]) => Math.abs(factor) > 1e-6)
                           .map(([lcId, factor]) => {

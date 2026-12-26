@@ -8,6 +8,7 @@ import {
   AnalysisResults,
   SupportType,
   Section,
+  Slab,
 } from '../types';
 import {
   ZoomIn,
@@ -99,6 +100,9 @@ export default function Canvas({
 }: CanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawRef = useRef<() => void>(() => {});
+  const didDragRef = useRef<boolean>(false);
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
 
   // Pan and Zoom States
   const [scale, setScale] = useState<number>(40); // pixels per meter
@@ -383,7 +387,7 @@ export default function Canvas({
     setSlabDrawNodes([]);
   }, [drawingMode]);
 
-  // Handle resizing of the canvas
+  // Handle resizing of the canvas (window resize + container ResizeObserver for sidebar toggles)
   useEffect(() => {
     const handleResize = () => {
       const canvas = canvasRef.current;
@@ -391,16 +395,33 @@ export default function Canvas({
       if (canvas && container) {
         canvas.width = container.clientWidth;
         canvas.height = container.clientHeight;
-        draw();
+        drawRef.current();
       }
     };
 
     handleResize();
     window.addEventListener('resize', handleResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      ro = new ResizeObserver(handleResize);
+      ro.observe(containerRef.current);
+    }
     return () => {
       window.removeEventListener('resize', handleResize);
+      if (ro) ro.disconnect();
     };
   }, []);
+
+  // Ensure pan/orbit always terminates if mouseup occurs outside the canvas
+  useEffect(() => {
+    if (!isPanning && !isOrbiting) return;
+    const stopDrag = () => {
+      setIsPanning(false);
+      setIsOrbiting(false);
+    };
+    window.addEventListener('mouseup', stopDrag);
+    return () => window.removeEventListener('mouseup', stopDrag);
+  }, [isPanning, isOrbiting]);
 
   // Redraw whenever canvas state updates
   useEffect(() => {
@@ -637,7 +658,7 @@ export default function Canvas({
     // Draw Slabs
     if (slabs) {
       slabs.forEach(slab => {
-        const points = slab.nodeIds.map(id => joints.find(j => j.id === id)).filter(Boolean);
+        const points = slab.nodeIds.map(id => joints.find(j => j.id === id)).filter((j): j is Joint => Boolean(j));
         if (points.length >= 3) {
           // Check if slab is on the active plane
           const p0 = points[0];
@@ -917,7 +938,13 @@ export default function Canvas({
     ctx.globalAlpha = opacity;
     ctx.translate(p.x, p.y);
 
-    const isSteel = sect?.name.includes('Steel') || sect?.name.includes('ISMB') || sect?.name.includes('W-');
+    const isSteel =
+      shape === 'I-Shape' ||
+      shape === 'Channel' ||
+      shape === 'Angle' ||
+      shape === 'HollowRect' ||
+      shape === 'HollowCirc' ||
+      /Steel|ISMB|ISHB|ISLB|ISWB|NPB|WPB|SHS|RHS|CHS|TATA|JSPL|ISA|ISMC|W-/.test(sect?.name || '');
     const fillColor = isSteel ? '#1e293b' : '#334155'; // darker background fill
     const strokeColor = isSelected ? '#38bdf8' : (isSteel ? '#60a5fa' : '#94a3b8');
 
@@ -938,8 +965,15 @@ export default function Canvas({
       ctx.strokeStyle = isSelected ? 'rgba(56, 189, 248, 0.6)' : 'rgba(148, 163, 184, 0.4)';
       ctx.lineWidth = 1;
       ctx.stroke();
+    } else if (shape === 'HollowRect') {
+      const t = Math.max(2, Math.min(sizeX, sizeY) * 0.16);
+      ctx.fillRect(-sizeX / 2, -sizeY / 2, sizeX, sizeY);
+      ctx.strokeRect(-sizeX / 2, -sizeY / 2, sizeX, sizeY);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-sizeX / 2 + t, -sizeY / 2 + t, Math.max(2, sizeX - 2 * t), Math.max(2, sizeY - 2 * t));
+      ctx.strokeRect(-sizeX / 2 + t, -sizeY / 2 + t, Math.max(2, sizeX - 2 * t), Math.max(2, sizeY - 2 * t));
     } else if (shape === 'Circular') {
-      const radius = sizeX / 2;
+      const radius = sizeY / 2;
       ctx.beginPath();
       ctx.arc(0, 0, radius, 0, Math.PI * 2);
       ctx.fill();
@@ -952,6 +986,49 @@ export default function Canvas({
       ctx.lineTo(0, radius);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
       ctx.lineWidth = 1;
+      ctx.stroke();
+    } else if (shape === 'HollowCirc') {
+      const radius = sizeY / 2;
+      const innerR = Math.max(1.5, radius * 0.72);
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.fillStyle = '#0f172a';
+      ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'Channel') {
+      const bf = sizeX;
+      const h = sizeY;
+      const tf = Math.max(2, sizeY * 0.15);
+      const tw = Math.max(2, sizeX * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(-bf / 2, -h / 2);
+      ctx.lineTo(bf / 2, -h / 2);
+      ctx.lineTo(bf / 2, -h / 2 + tf);
+      ctx.lineTo(-bf / 2 + tw, -h / 2 + tf);
+      ctx.lineTo(-bf / 2 + tw, h / 2 - tf);
+      ctx.lineTo(bf / 2, h / 2 - tf);
+      ctx.lineTo(bf / 2, h / 2);
+      ctx.lineTo(-bf / 2, h / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'Angle') {
+      const bf = sizeX;
+      const h = sizeY;
+      const t = Math.max(2, Math.min(sizeX, sizeY) * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(-bf / 2, -h / 2);
+      ctx.lineTo(-bf / 2 + t, -h / 2);
+      ctx.lineTo(-bf / 2 + t, h / 2 - t);
+      ctx.lineTo(bf / 2, h / 2 - t);
+      ctx.lineTo(bf / 2, h / 2);
+      ctx.lineTo(-bf / 2, h / 2);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
     } else if (shape === 'I-Shape') {
       const bf = sizeX;
@@ -1110,6 +1187,50 @@ export default function Canvas({
         ctx.fillText(`${l.fx.toFixed(1)} kN`, startX + 2, p.y - 6);
       }
 
+      // Lateral load Fz (projected in 3D space via toScreen3D)
+      if (Math.abs(l.fz || 0) > 1e-3) {
+        const fzVal = l.fz || 0;
+        const pBase = toScreen3D(joint.x, joint.y, joint.z || 0);
+        const pDir = toScreen3D(joint.x, joint.y, (joint.z || 0) + (fzVal > 0 ? 1 : -1));
+        const vx = pDir.x - pBase.x;
+        const vy = pDir.y - pBase.y;
+        const vLen = Math.hypot(vx, vy);
+        if (vLen > 1e-3) {
+          const ux = vx / vLen;
+          const uy = vy / vLen;
+          const arrowL = 35;
+          const startX = p.x - ux * arrowL;
+          const startY = p.y - uy * arrowL;
+
+          ctx.beginPath();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = `rgba(236, 72, 153, ${opacity})`;
+          ctx.moveTo(startX, startY);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.fillStyle = `rgba(236, 72, 153, ${opacity})`;
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(p.x - ux * 6 - uy * 4, p.y - uy * 6 + ux * 4);
+          ctx.lineTo(p.x - ux * 6 + uy * 4, p.y - uy * 6 - ux * 4);
+          ctx.fill();
+
+          ctx.fillStyle = `rgba(244, 114, 182, ${opacity})`;
+          ctx.font = '9px monospace';
+          ctx.fillText(`Fz ${fzVal.toFixed(1)} kN`, startX + 2, startY - 6);
+        } else {
+          ctx.beginPath();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = `rgba(236, 72, 153, ${opacity})`;
+          ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(244, 114, 182, ${opacity})`;
+          ctx.font = '9px monospace';
+          ctx.fillText(`Fz ${fzVal.toFixed(1)} kN`, p.x + 10, p.y + 12);
+        }
+      }
+
       // Moment Mz
       if (Math.abs(l.mz) > 1e-3) {
         ctx.beginPath();
@@ -1143,23 +1264,60 @@ export default function Canvas({
     const nodeI = joints.find((j) => j.id === frame.nodeI);
     const nodeJ = joints.find((j) => j.id === frame.nodeJ);
 
-    // Determine screen arrow direction unit vector (pointing in direction force pushes member)
+    // Determine screen arrow direction unit vector (pointing in exact 3D solver force direction)
     const getScreenLoadVector = (dir: string, val: number) => {
-      if (dir === 'LocalY' && nodeI && nodeJ) {
-        const dx = pJ.x - pI.x;
-        const dy = pJ.y - pI.y;
-        const len = Math.hypot(dx, dy) || 1;
-        // Local -Y points perpendicular clockwise/downward on screen
-        const s = val >= 0 ? 1 : -1;
-        return { ux: (-dy / len) * s, uy: (dx / len) * s };
-      }
       if (nodeI && nodeJ) {
         let gx = 0, gy = 0, gz = 0;
-        const s = val;
-        if (dir === 'GlobalY') gy = -s;
-        else if (dir === 'GlobalX') gx = s;
-        else if (dir === 'GlobalZ') gz = s;
-        else gy = -s;
+        const s = val >= 0 ? 1 : -1;
+        if (dir === 'LocalY' || dir === 'LocalZ') {
+          const dx = nodeJ.x - nodeI.x;
+          const dy = nodeJ.y - nodeI.y;
+          const dz = (nodeJ.z || 0) - (nodeI.z || 0);
+          const L = Math.hypot(dx, dy, dz) || 1;
+          const ex = [dx / L, dy / L, dz / L];
+          let ey: number[];
+          let ez: number[];
+          const horizLen = Math.hypot(dx, dz);
+          if (horizLen < 1e-6 * L) {
+            const cy = dy >= 0 ? 1 : -1;
+            ey = [-cy, 0, 0];
+            ez = [0, 0, 1];
+          } else {
+            const crossZ = [-ex[2], 0, ex[0]];
+            const normZ = Math.hypot(crossZ[0], crossZ[2]);
+            ez = [crossZ[0] / normZ, 0, crossZ[2] / normZ];
+            ey = [
+              ez[1] * ex[2] - ez[2] * ex[1],
+              ez[2] * ex[0] - ez[0] * ex[2],
+              ez[0] * ex[1] - ez[1] * ex[0],
+            ];
+          }
+          const rollDeg = frame.rollAngleDeg || 0;
+          if (Math.abs(rollDeg) > 1e-6) {
+            const rad = (rollDeg * Math.PI) / 180;
+            const c = Math.cos(rad);
+            const sn = Math.sin(rad);
+            const eyRot = [ey[0] * c + ez[0] * sn, ey[1] * c + ez[1] * sn, ey[2] * c + ez[2] * sn];
+            const ezRot = [-ey[0] * sn + ez[0] * c, -ey[1] * sn + ez[1] * c, -ey[2] * sn + ez[2] * c];
+            ey = eyRot;
+            ez = ezRot;
+          }
+          if (dir === 'LocalY') {
+            // solver3D.ts: LocalY applies wy = -value
+            gx = -ey[0] * s; gy = -ey[1] * s; gz = -ey[2] * s;
+          } else {
+            // solver3D.ts: LocalZ applies wz = +value
+            gx = ez[0] * s; gy = ez[1] * s; gz = ez[2] * s;
+          }
+        } else if (dir === 'GlobalY') {
+          gy = -s;
+        } else if (dir === 'GlobalX') {
+          gx = s;
+        } else if (dir === 'GlobalZ') {
+          gz = s;
+        } else {
+          gy = -s;
+        }
 
         const pBase = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
         const pTip = toScreen3D(nodeI.x + gx, nodeI.y + gy, (nodeI.z || 0) + gz);
@@ -1322,7 +1480,7 @@ export default function Canvas({
         ctx.moveTo(0, 0);
 
         for (let s = 0; s < stations.length; s++) {
-          const normX = (s / (stations.length - 1)) * L_px;
+          const normX = (s / Math.max(1, stations.length - 1)) * L_px;
           const dy_px = -stations[s].deflection * defMult;
           ctx.lineTo(normX, dy_px);
         }
@@ -1349,7 +1507,7 @@ export default function Canvas({
         ctx.beginPath();
         ctx.moveTo(0, 0);
         stations.forEach((st, s) => {
-          const normX = (s / (stations.length - 1)) * L_px;
+          const normX = (s / Math.max(1, stations.length - 1)) * L_px;
           ctx.lineTo(normX, -st.moment * mScale);
         });
         ctx.lineTo(L_px, 0);
@@ -1369,7 +1527,7 @@ export default function Canvas({
         ctx.beginPath();
         ctx.moveTo(0, 0);
         stations.forEach((st, s) => {
-          const normX = (s / (stations.length - 1)) * L_px;
+          const normX = (s / Math.max(1, stations.length - 1)) * L_px;
           ctx.lineTo(normX, -st.shear * sScale);
         });
         ctx.lineTo(L_px, 0);
@@ -1389,7 +1547,7 @@ export default function Canvas({
         ctx.beginPath();
         ctx.moveTo(0, 0);
         stations.forEach((st, s) => {
-          const normX = (s / (stations.length - 1)) * L_px;
+          const normX = (s / Math.max(1, stations.length - 1)) * L_px;
           ctx.lineTo(normX, -st.axial * aScale);
         });
         ctx.lineTo(L_px, 0);
@@ -1451,9 +1609,14 @@ export default function Canvas({
       ctx.restore();
     });
   };
+  drawRef.current = draw;
 
   // Click handler on CAD visual grid stage
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -1462,6 +1625,69 @@ export default function Canvas({
     const clickY = e.clientY - rect.top;
 
     const engPt = toEngineering3D(clickX, clickY);
+
+    const isJointOnPlane = (j: Joint) => {
+      if (viewpoint === 'Top') return Math.abs(j.y - activeYLevel) <= 0.05;
+      if (viewpoint === 'Front') return Math.abs((j.z || 0) - activeZLevel) <= 0.05;
+      if (viewpoint === 'Side') return Math.abs(j.x - activeXLevel) <= 0.05;
+      return true;
+    };
+    const isFrameOnPlane = (nI: Joint, nJ: Joint) => {
+      if (viewpoint === 'Top') {
+        const isVert = Math.abs(nI.x - nJ.x) < 0.05 && Math.abs((nI.z || 0) - (nJ.z || 0)) < 0.05;
+        if (isVert) {
+          return (nI.y <= activeYLevel + 0.05 && nJ.y >= activeYLevel - 0.05) ||
+            (nJ.y <= activeYLevel + 0.05 && nI.y >= activeYLevel - 0.05);
+        }
+        return Math.abs(nI.y - activeYLevel) <= 0.05 && Math.abs(nJ.y - activeYLevel) <= 0.05;
+      }
+      if (viewpoint === 'Front') return Math.abs((nI.z || 0) - activeZLevel) <= 0.05 && Math.abs((nJ.z || 0) - activeZLevel) <= 0.05;
+      if (viewpoint === 'Side') return Math.abs(nI.x - activeXLevel) <= 0.05 && Math.abs(nJ.x - activeXLevel) <= 0.05;
+      return true;
+    };
+    const pickJoint = (threshold: number): Joint | null => {
+      let bestOn: Joint | null = null;
+      let bestOnDist = threshold;
+      let bestOff: Joint | null = null;
+      let bestOffDist = threshold;
+      for (const j of joints) {
+        const p = toScreen3D(j.x, j.y, j.z || 0);
+        const d = Math.hypot(p.x - clickX, p.y - clickY);
+        if (d < threshold) {
+          if (isJointOnPlane(j)) {
+            if (d < bestOnDist) { bestOnDist = d; bestOn = j; }
+          } else if (d < bestOffDist) {
+            bestOffDist = d; bestOff = j;
+          }
+        }
+      }
+      return bestOn || bestOff;
+    };
+    const pickFrame = (threshold: number): Frame | null => {
+      let bestOn: Frame | null = null;
+      let bestOnDist = threshold;
+      let bestOff: Frame | null = null;
+      let bestOffDist = threshold;
+      for (const f of frames) {
+        const nodeI = joints.find((j) => j.id === f.nodeI);
+        const nodeJ = joints.find((j) => j.id === f.nodeJ);
+        if (!nodeI || !nodeJ) continue;
+        const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
+        const pJ = toScreen3D(nodeJ.x, nodeJ.y, nodeJ.z || 0);
+        const isVerticalColumn = Math.abs(nodeI.x - nodeJ.x) < 0.05 && Math.abs((nodeI.z || 0) - (nodeJ.z || 0)) < 0.05;
+        const d = (viewpoint === 'Top' && isVerticalColumn)
+          ? Math.hypot(pI.x - clickX, pI.y - clickY)
+          : distToSegment({ x: clickX, y: clickY }, pI, pJ);
+        if (d < threshold) {
+          if (isFrameOnPlane(nodeI, nodeJ)) {
+            if (d < bestOnDist) { bestOnDist = d; bestOn = f; }
+          } else if (d < bestOffDist) {
+            bestOffDist = d; bestOff = f;
+          }
+        }
+      }
+      return bestOn || bestOff;
+    };
 
     if (drawingMode === 'AddJoint') {
       const snap = calculateSnap3D(clickX, clickY);
@@ -1568,15 +1794,7 @@ export default function Canvas({
         }
       }
     } else if (drawingMode === 'Select') {
-      let clickedJoint = null;
-      for (const j of joints) {
-        const p = toScreen3D(j.x, j.y, j.z || 0);
-        const d = Math.hypot(p.x - clickX, p.y - clickY);
-        if (d < 12) {
-          clickedJoint = j;
-          break;
-        }
-      }
+      const clickedJoint = pickJoint(12);
 
       if (clickedJoint) {
         setSelectedJointId(clickedJoint.id);
@@ -1585,31 +1803,7 @@ export default function Canvas({
         return;
       }
 
-      
-      let clickedFrame = null;
-      let minDist = 12;
-
-      for (const f of frames) {
-        const nodeI = joints.find((j) => j.id === f.nodeI);
-        const nodeJ = joints.find((j) => j.id === f.nodeJ);
-        if (!nodeI || !nodeJ) continue;
-
-        const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
-        const pJ = toScreen3D(nodeJ.x, nodeJ.y, nodeJ.z || 0);
-
-        const isVerticalColumn = Math.abs(nodeI.x - nodeJ.x) < 0.05 && Math.abs((nodeI.z || 0) - (nodeJ.z || 0)) < 0.05;
-        let d = 999999;
-        if (viewpoint === 'Top' && isVerticalColumn) {
-          d = Math.hypot(pI.x - clickX, pI.y - clickY);
-        } else {
-          d = distToSegment({ x: clickX, y: clickY }, pI, pJ);
-        }
-
-        if (d < minDist) {
-          minDist = d;
-          clickedFrame = f;
-        }
-      }
+      const clickedFrame = pickFrame(12);
 
       if (clickedFrame) {
         if (onToggleFrameSelection) {
@@ -1623,9 +1817,9 @@ export default function Canvas({
       }
 
       if (slabs) {
-        let clickedSlab = null;
+        let clickedSlab: Slab | null = null;
         for (const s of slabs) {
-          const points = s.nodeIds.map((id: string) => joints.find((j) => j.id === id)).filter(Boolean) as Joint[];
+          const points = s.nodeIds.map((id: string) => joints.find((j) => j.id === id)).filter((j): j is Joint => Boolean(j));
           if (points.length >= 3) {
             if (viewpoint === 'Top' && Math.abs(points[0].y - activeYLevel) > 0.05) continue;
             if (viewpoint === 'Front' && Math.abs((points[0].z || 0) - activeZLevel) > 0.05) continue;
@@ -1651,52 +1845,30 @@ export default function Canvas({
       setSelectedFrameId(null);
       if (setSelectedSlabId) setSelectedSlabId(null);
     } else if (drawingMode === 'Delete') {
-      let clickedJointId = null;
-      for (const j of joints) {
-        const p = toScreen3D(j.x, j.y, j.z || 0);
-        const d = Math.hypot(p.x - clickX, p.y - clickY);
-        if (d < 12) {
-          clickedJointId = j.id;
-          break;
-        }
-      }
+      const clickedJoint = pickJoint(12);
 
-      if (clickedJointId) {
-        onDeleteJoint(clickedJointId);
+      if (clickedJoint) {
+        onDeleteJoint(clickedJoint.id);
         setSelectedJointId(null);
         setSelectedFrameId(null);
         return;
       }
 
-      for (const f of frames) {
-        const nodeI = joints.find((j) => j.id === f.nodeI);
-        const nodeJ = joints.find((j) => j.id === f.nodeJ);
-        if (!nodeI || !nodeJ) continue;
-
-        const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
-        const pJ = toScreen3D(nodeJ.x, nodeJ.y, nodeJ.z || 0);
-
-        const isVerticalColumn = Math.abs(nodeI.x - nodeJ.x) < 0.05 && Math.abs((nodeI.z || 0) - (nodeJ.z || 0)) < 0.05;
-        let d = 999999;
-        if (viewpoint === 'Top' && isVerticalColumn) {
-          d = Math.hypot(pI.x - clickX, pI.y - clickY);
-        } else {
-          d = distToSegment({ x: clickX, y: clickY }, pI, pJ);
-        }
-
-        if (d < 10) {
-          onDeleteFrame(f.id);
-          setSelectedJointId(null);
-          setSelectedFrameId(null);
-          return;
-        }
+      const clickedFrame = pickFrame(10);
+      if (clickedFrame) {
+        onDeleteFrame(clickedFrame.id);
+        setSelectedJointId(null);
+        setSelectedFrameId(null);
+        return;
       }
 
       if (slabs && onDeleteSlab) {
         for (const s of slabs) {
-          const points = s.nodeIds.map((id: string) => joints.find((j) => j.id === id)).filter(Boolean) as Joint[];
+          const points = s.nodeIds.map((id: string) => joints.find((j) => j.id === id)).filter((j): j is Joint => Boolean(j));
           if (points.length >= 3) {
             if (viewpoint === 'Top' && Math.abs(points[0].y - activeYLevel) > 0.05) continue;
+            if (viewpoint === 'Front' && Math.abs((points[0].z || 0) - activeZLevel) > 0.05) continue;
+            if (viewpoint === 'Side' && Math.abs(points[0].x - activeXLevel) > 0.05) continue;
             const screenPts = points.map((pt) => toScreen3D(pt.x, pt.y, pt.z || 0));
             if (isPointInPolygon({ x: clickX, y: clickY }, screenPts)) {
               onDeleteSlab(s.id);
@@ -1707,15 +1879,7 @@ export default function Canvas({
         }
       }
     } else if (drawingMode === 'AssignSupport' || drawingMode === 'AssignJointLoad') {
-      let clickedJoint = null;
-      for (const j of joints) {
-        const p = toScreen3D(j.x, j.y, j.z || 0);
-        const d = Math.hypot(p.x - clickX, p.y - clickY);
-        if (d < 12) {
-          clickedJoint = j;
-          break;
-        }
-      }
+      const clickedJoint = pickJoint(12);
 
       if (clickedJoint) {
         setSelectedJointId(clickedJoint.id);
@@ -1733,21 +1897,7 @@ export default function Canvas({
         setActiveJointModal(clickedJoint.id);
       }
     } else if (drawingMode === 'AssignMemberLoad') {
-      let clickedFrame = null;
-      for (const f of frames) {
-        const nodeI = joints.find((j) => j.id === f.nodeI);
-        const nodeJ = joints.find((j) => j.id === f.nodeJ);
-        if (!nodeI || !nodeJ) continue;
-
-        const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
-        const pJ = toScreen3D(nodeJ.x, nodeJ.y, nodeJ.z || 0);
-
-        const d = distToSegment({ x: clickX, y: clickY }, pI, pJ);
-        if (d < 10) {
-          clickedFrame = f;
-          break;
-        }
-      }
+      const clickedFrame = pickFrame(10);
 
       if (clickedFrame) {
         setSelectedFrameId(clickedFrame.id);
@@ -1805,6 +1955,9 @@ export default function Canvas({
     setSnappedPos(snap);
 
     if (isOrbiting && viewpoint === '3D') {
+      if (dragOriginRef.current && Math.hypot(e.clientX - dragOriginRef.current.x, e.clientY - dragOriginRef.current.y) > 4) {
+        didDragRef.current = true;
+      }
       const dxRot = x - orbitStart.x;
       const dyTilt = y - orbitStart.y;
       setViewRotDeg((orbitStart.rot + dxRot * 0.45) % 360);
@@ -1813,13 +1966,20 @@ export default function Canvas({
     }
 
     if (isPanning) {
+      if (dragOriginRef.current && Math.hypot(e.clientX - dragOriginRef.current.x, e.clientY - dragOriginRef.current.y) > 4) {
+        didDragRef.current = true;
+      }
       setPanX(x - panStart.x);
       setPanY(y - panStart.y);
     }
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current!.getBoundingClientRect();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    didDragRef.current = false;
+    dragOriginRef.current = { x: e.clientX, y: e.clientY };
+    const rect = canvas.getBoundingClientRect();
     if (viewpoint === '3D' && (e.button === 2 || e.altKey)) {
       e.preventDefault();
       setIsOrbiting(true);
@@ -1948,7 +2108,7 @@ export default function Canvas({
                 className="bg-white border border-[#C1C1C1] rounded px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 focus:outline-none"
               >
                 {!existingYLevels.includes(Number(activeYLevel.toFixed(3))) && (
-                  <option value={activeYLevel}>Custom ({activeYLevel.toFixed(2)}m)</option>
+                  <option value={Number(activeYLevel.toFixed(3))}>Custom ({activeYLevel.toFixed(2)}m)</option>
                 )}
                 {(existingYLevels.length > 0 ? existingYLevels : [0]).map((y, idx) => (
                   <option key={idx} value={y}>
@@ -2002,7 +2162,7 @@ export default function Canvas({
                 className="bg-white border border-[#C1C1C1] rounded px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 focus:outline-none"
               >
                 {!existingZLevels.includes(Number(activeZLevel.toFixed(3))) && (
-                  <option value={activeZLevel}>Custom ({activeZLevel.toFixed(2)}m)</option>
+                  <option value={Number(activeZLevel.toFixed(3))}>Custom ({activeZLevel.toFixed(2)}m)</option>
                 )}
                 {(existingZLevels.length > 0 ? existingZLevels : [0]).map((z, idx) => (
                   <option key={idx} value={z}>
@@ -2056,7 +2216,7 @@ export default function Canvas({
                 className="bg-white border border-[#C1C1C1] rounded px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 focus:outline-none"
               >
                 {!existingXLevels.includes(Number(activeXLevel.toFixed(3))) && (
-                  <option value={activeXLevel}>Custom ({activeXLevel.toFixed(2)}m)</option>
+                  <option value={Number(activeXLevel.toFixed(3))}>Custom ({activeXLevel.toFixed(2)}m)</option>
                 )}
                 {(existingXLevels.length > 0 ? existingXLevels : [0]).map((x, idx) => (
                   <option key={idx} value={x}>
@@ -2171,6 +2331,7 @@ export default function Canvas({
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
           onContextMenu={(e) => e.preventDefault()}
           onWheel={handleWheel}
           onClick={handleCanvasClick}

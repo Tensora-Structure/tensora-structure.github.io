@@ -17,6 +17,7 @@ export interface MemberTakeoffRecord {
   sizeLabel: string;
   widthM: number;
   depthM: number;
+  perimeterM: number;
   length: number;
   concreteVol: number;
   rebarWeight: number;
@@ -454,6 +455,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       sizeLabel,
       widthM: props.b,
       depthM: props.h,
+      perimeterM: props.perimeter,
       length: L,
       concreteVol: isConcrete ? vol : 0,
       rebarWeight: memberRebar,
@@ -696,7 +698,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     .reduce((acc, m) => acc + (m.widthM + 2 * m.depthM) * m.length, 0);
   const columnFormworkArea = memberDetails
     .filter((m) => m.type === 'Column' && m.isConcrete)
-    .reduce((acc, m) => acc + 2 * (m.widthM + m.depthM) * m.length, 0);
+    .reduce((acc, m) => acc + m.perimeterM * m.length, 0);
   const totalFormworkArea = slabFormworkArea + footingFormworkArea + beamFormworkArea + columnFormworkArea;
 
   const rccSlabVol = slabConcreteVol;

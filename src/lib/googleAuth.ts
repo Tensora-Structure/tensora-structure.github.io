@@ -60,7 +60,7 @@ function loadSession(): AuthUser | null {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const user = JSON.parse(raw) as AuthUser;
-    if (!user.email || user.exp * 1000 < Date.now()) {
+    if (!user || typeof user.email !== 'string' || !user.email || typeof user.exp !== 'number' || !Number.isFinite(user.exp) || user.exp * 1000 < Date.now()) {
       localStorage.removeItem(SESSION_KEY);
       return null;
     }
@@ -100,9 +100,12 @@ export function useAuth() {
     if (typeof payload.exp !== 'number' || payload.exp * 1000 < Date.now()) {
       throw new Error('Credential has expired');
     }
+    if (typeof payload.email !== 'string' || payload.email.length === 0) {
+      throw new Error('Invalid email in credential token');
+    }
     const nextUser: AuthUser = {
       name: typeof payload.name === 'string' ? payload.name : '',
-      email: typeof payload.email === 'string' ? payload.email : '',
+      email: payload.email,
       picture: typeof payload.picture === 'string' ? payload.picture : undefined,
       exp: payload.exp,
     };

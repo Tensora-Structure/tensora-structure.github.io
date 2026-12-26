@@ -10,8 +10,9 @@ export default function LoginScreen({ renderButton }: LoginScreenProps) {
   const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
+    if (!buttonRef.current) return;
     let cancelled = false;
-    Promise.resolve(renderButton(buttonRef.current as HTMLDivElement))
+    Promise.resolve(renderButton(buttonRef.current))
       .then(() => {
         if (!cancelled) setStatus('ready');
       })

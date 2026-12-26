@@ -293,10 +293,22 @@ export default function PropertyPanel({
       const mz = parseFloat(sidebarJointMz) || 0;
       const caseId = sidebarJointCaseId;
 
+      const existing = selectedJoint.loads.find((l) => l.loadCaseId === caseId);
       const filtered = selectedJoint.loads.filter((l) => l.loadCaseId !== caseId);
       onUpdateJoint({
         ...selectedJoint,
-        loads: [...filtered, { fx, fy, mz, loadCaseId: caseId }],
+        loads: [
+          ...filtered,
+          {
+            fx,
+            fy,
+            fz: existing?.fz ?? 0,
+            mx: existing?.mx ?? 0,
+            my: existing?.my ?? 0,
+            mz,
+            loadCaseId: caseId,
+          },
+        ],
       });
     }
   };
@@ -318,7 +330,7 @@ export default function PropertyPanel({
       const type = sidebarFrameLoadType;
       const direction = sidebarFrameLoadDir;
       const caseId = sidebarFrameCaseId;
-      const loadId = `L_${selectedFrame.loads.length + 1}`;
+      const loadId = `L_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
       const filtered = selectedFrame.loads.filter((l) => !(l.loadCaseId === caseId && l.type === type));
       onUpdateFrame({
@@ -333,9 +345,10 @@ export default function PropertyPanel({
 
   // Handlers
   const handleGridChange = (field: keyof GridSettings, val: number) => {
+    const minVal = (field === 'xLines' || field === 'yLines' || field === 'zLines') ? 2 : 0.5;
     setGridSettings({
       ...gridSettings,
-      [field]: Math.max(1, val),
+      [field]: Math.max(minVal, val),
     });
   };
 
@@ -806,6 +819,7 @@ export default function PropertyPanel({
                               <div className="grid grid-cols-3 gap-1 mt-1 text-[10px] text-slate-700">
                                 <span>Fx: {l.fx}kN</span>
                                 <span>Fy: {l.fy}kN</span>
+                                {Math.abs(l.fz || 0) > 1e-3 && <span>Fz: {l.fz}kN</span>}
                                 <span>Mz: {l.mz}kNm</span>
                               </div>
                             </div>
@@ -1439,9 +1453,13 @@ export default function PropertyPanel({
                       || materials.find((m) => m.type === 'Steel')
                       || materials[0];
                     if (entry && steelMat) {
-                      const existing = sections.find((s) => s.name === entry.designation && s.materialId === steelMat.id);
+                      const existing = sections.find(
+                        (s) =>
+                          (s.name === entry.designation || s.name === `${entry.designation} (${entry.catalogSource})`) &&
+                          s.materialId === steelMat.id
+                      );
                       if (!existing) {
-                        onAddSection(catalogEntryToSection(entry, steelMat.id, `S_CAT_${Date.now().toString(36).slice(-4)}`));
+                        onAddSection(catalogEntryToSection(entry, steelMat.id, `S_CAT_${Date.now().toString(36).slice(-4)}_${sections.length + 1}`));
                       }
                     }
                   }}
@@ -1711,7 +1729,10 @@ export default function PropertyPanel({
               <select
                 id="active-combo-select"
                 value={activeComboId}
-                onChange={(e) => setActiveComboId(e.target.value)}
+                onChange={(e) => {
+                  if (onSelectCaseOrCombo) onSelectCaseOrCombo(e.target.value);
+                  else setActiveComboId(e.target.value);
+                }}
                 className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1.5 text-xs text-slate-800 font-bold"
               >
                 {combinations.map((c) => (
@@ -1773,7 +1794,7 @@ export default function PropertyPanel({
                   type="number"
                   step="1"
                   value={gridSettings.xSpacing}
-                  onChange={(e) => handleGridChange('xSpacing', parseFloat(e.target.value) || 1)}
+                  onChange={(e) => handleGridChange('xSpacing', parseFloat(e.target.value) || 0.5)}
                   className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                 />
                 <span className="flex items-center text-xs text-slate-500">meters</span>
@@ -1786,7 +1807,7 @@ export default function PropertyPanel({
                 id="grid-x-lines"
                 type="number"
                 value={gridSettings.xLines}
-                onChange={(e) => handleGridChange('xLines', parseInt(e.target.value) || 1)}
+                onChange={(e) => handleGridChange('xLines', parseInt(e.target.value) || 2)}
                 className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
               />
             </div>
@@ -1799,7 +1820,7 @@ export default function PropertyPanel({
                   type="number"
                   step="1"
                   value={gridSettings.ySpacing}
-                  onChange={(e) => handleGridChange('ySpacing', parseFloat(e.target.value) || 1)}
+                  onChange={(e) => handleGridChange('ySpacing', parseFloat(e.target.value) || 0.5)}
                   className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                 />
                 <span className="flex items-center text-xs text-slate-500">meters</span>
@@ -1812,7 +1833,7 @@ export default function PropertyPanel({
                 id="grid-y-lines"
                 type="number"
                 value={gridSettings.yLines}
-                onChange={(e) => handleGridChange('yLines', parseInt(e.target.value) || 1)}
+                onChange={(e) => handleGridChange('yLines', parseInt(e.target.value) || 2)}
                 className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
               />
             </div>
@@ -1824,13 +1845,13 @@ export default function PropertyPanel({
                   type="number"
                   step="1"
                   value={gridSettings.zSpacing ?? gridSettings.xSpacing}
-                  onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(1, parseFloat(e.target.value) || 1) })}
+                  onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(0.5, parseFloat(e.target.value) || 0.5) })}
                   className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                 />
                 <input
                   type="number"
                   value={gridSettings.zLines ?? gridSettings.xLines}
-                  onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(1, parseInt(e.target.value) || 1) })}
+                  onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(2, parseInt(e.target.value) || 2) })}
                   className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                 />
               </div>
@@ -2155,7 +2176,7 @@ export default function PropertyPanel({
                   <input
                     type="number"
                     value={slabThickness}
-                    onChange={(e) => setSlabThickness(Math.max(50, parseInt(e.target.value) || 125))}
+                    onChange={(e) => setSlabThickness(Math.max(75, parseInt(e.target.value) || 125))}
                     className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[11px] text-slate-800 font-mono"
                   />
                 </div>
@@ -2524,12 +2545,14 @@ export default function PropertyPanel({
                         P_total: footingP * 2,
                         widthProvided: 1.2,
                         actualPressure: footingP * 2 / (4.5 * 1.2),
-                        sbcStatus: 'PASS',
+                        sbcStatus: 'PASS' as const,
+                        overallStatus: 'PASS' as const,
                         D_mm: footingDepth,
                         spacingTransverse: 175,
-                        punchingStress: 0.2
+                        punchingStress: 0.2,
+                        oneWayShearLimit: 0.36,
+                        momentFail: false,
                       };
-                      const limitShear = 0.25 * Math.sqrt(footingConcreteGrade);
 
                       return (
                         <div className="p-2.5 bg-emerald-50 rounded border border-emerald-200 text-[10px] space-y-1.5 text-slate-800">
@@ -2537,9 +2560,21 @@ export default function PropertyPanel({
                             Strip Footing Calculation
                           </div>
                           <div className="flex justify-between font-medium">
+                            <span>Overall Status:</span>
+                            <span className={cd.overallStatus === 'PASS' ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                              {cd.overallStatus}
+                            </span>
+                          </div>
+                          <div className="flex justify-between font-medium">
                             <span>SBC Status:</span>
                             <span className={cd.sbcStatus === 'PASS' ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
                               {cd.sbcStatus}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>One-Way Shear:</span>
+                            <span className={`font-mono ${cd.punchingStress <= cd.oneWayShearLimit ? 'text-emerald-700' : 'text-red-700 font-bold'}`}>
+                              {cd.punchingStress.toFixed(2)} / {cd.oneWayShearLimit.toFixed(2)} MPa
                             </span>
                           </div>
                           <div className="flex justify-between">
@@ -2638,7 +2673,7 @@ export default function PropertyPanel({
 
               <div className="space-y-2">
                 <div className="flex justify-between items-center gap-2">
-                  <span className="text-[10px] text-slate-600 font-semibold w-2/3">M25 Concrete (₹/m³)</span>
+                  <span className="text-[10px] text-slate-600 font-semibold w-2/3">M{rcConcreteGrade} Concrete (₹/m³)</span>
                   <input
                     type="number"
                     value={concreteRate}

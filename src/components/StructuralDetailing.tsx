@@ -150,7 +150,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const aCant = Math.max(50, (bpLengthMm - 0.95 * hMm) / 2);
     const bCant = Math.max(50, (bpWidthMm - 0.80 * bMm) / 2);
     const tBpRaw = Math.sqrt(Math.max(100, (2.5 * wBear * (aCant * aCant - 0.3 * bCant * bCant) * 1.1) / fy));
-    const bpThickMm = Math.max(16, tfMm + 4, Math.ceil(tBpRaw / 2) * 2);
+    const bpThickMm = Math.max(16, Math.ceil((tfMm + 4) / 2) * 2, Math.ceil(tBpRaw / 2) * 2);
 
     // End plate bolt sizing (M20 / M24 Grade 8.8)
     const maxV = ff?.maxShear ?? 50;
@@ -160,6 +160,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const boltRows = hMm >= 350 ? 4 : hMm >= 220 ? 3 : 2;
     const weldSizeMm = Math.max(5, Math.min(10, Math.ceil(twMm * 0.8)));
 
+    const steelDensityKgM3 = mat && mat.unitWeight > 10 ? (mat.unitWeight / 78.5) * 7850 : 7850;
     return {
       id: member.id,
       type: member.type,
@@ -172,9 +173,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       bMm,
       twMm,
       tfMm,
-      unitWeightKgM: Number((props.A * 7850).toFixed(1)),
+      unitWeightKgM: Number((props.A * steelDensityKgM3).toFixed(1)),
       paintAreaM2: Number((props.perimeter * L).toFixed(2)),
-      steelWeightKg: Number((props.A * L * 7850).toFixed(1)),
+      steelWeightKg: Number((props.A * L * steelDensityKgM3).toFixed(1)),
       bpLengthMm,
       bpWidthMm,
       bpThickMm,
@@ -188,11 +189,17 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   };
 
   const fdnCritical = fdnReport.isolated.criticalDesign;
-  const footingSideM = fdnReport.selectedType === 'Strip'
+  const footingLenM = fdnReport.selectedType === 'Strip'
+    ? (fdnReport.strip.designs[0]?.length || 3.0)
+    : fdnReport.selectedType === 'Raft'
+      ? fdnReport.raft.length
+      : fdnCritical.sideRounded;
+  const footingWidM = fdnReport.selectedType === 'Strip'
     ? (fdnReport.strip.designs[0]?.widthProvided || 1.5)
     : fdnReport.selectedType === 'Raft'
-      ? Math.min(fdnReport.raft.length, fdnReport.raft.width)
+      ? fdnReport.raft.width
       : fdnCritical.sideRounded;
+  const footingSideM = footingWidM;
   const footingDepthM = (fdnReport.selectedType === 'Raft' ? fdnReport.raft.D_mm : footingDepth) / 1000;
   const footingSpacingMm = fdnReport.selectedType === 'Strip'
     ? (fdnReport.strip.designs[0]?.spacingTransverse || 150)
@@ -484,7 +491,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     drawLabel(0, yOffset, `TYPICAL ${fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (SP34)`, 0.3);
     yOffset -= 1.0;
 
-    const fW = Math.max(1.0, footingSideM);
+    const fW = Math.max(1.0, footingWidM);
+    const fL = Math.max(1.0, footingLenM);
     const fD = Math.max(0.25, footingDepthM);
     const fCov = 0.05;
     const fSp = Math.max(0.075, footingSpacingMm / 1000);
@@ -545,28 +553,34 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     drawDim(0, yOffset, 0, yOffset - fD, `${(fD * 1000).toFixed(0)} mm`, -0.5);
 
     const pX = fW + 4.0;
+    const planW = fL;
+    const planH = fW;
     dxf.setActiveLayer('CONCRETE');
-    dxf.drawRect(pX, yOffset - fW, pX + fW, yOffset);
-    dxf.drawRect(pX + fW / 2 - colHalf, yOffset - fW / 2 - colHalf, pX + fW / 2 + colHalf, yOffset - fW / 2 + colHalf);
+    dxf.drawRect(pX, yOffset - planH, pX + planW, yOffset);
+    dxf.drawRect(pX + planW / 2 - colHalf, yOffset - planH / 2 - colHalf, pX + planW / 2 + colHalf, yOffset - planH / 2 + colHalf);
 
     dxf.setActiveLayer('REBAR_MAIN');
-    let planMesh = fCov + 0.05;
-    while (planMesh < fW - fCov - 0.05) {
-      dxf.drawLine(pX + fCov, yOffset - planMesh, pX + fW - fCov, yOffset - planMesh);
-      dxf.drawLine(pX + planMesh, yOffset - fCov, pX + planMesh, yOffset - fW + fCov);
-      planMesh += fSp;
+    let planMeshY = fCov + 0.05;
+    while (planMeshY < planH - fCov - 0.05) {
+      dxf.drawLine(pX + fCov, yOffset - planMeshY, pX + planW - fCov, yOffset - planMeshY);
+      planMeshY += fSp;
+    }
+    let planMeshX = fCov + 0.05;
+    while (planMeshX < planW - fCov - 0.05) {
+      dxf.drawLine(pX + planMeshX, yOffset - fCov, pX + planMeshX, yOffset - planH + fCov);
+      planMeshX += fSp;
     }
 
     dxf.setActiveLayer('REBAR_SHEAR');
-    dxf.drawCircle(pX + fW / 2 - stOff, yOffset - fW / 2 - stOff, 0.015);
-    dxf.drawCircle(pX + fW / 2 + stOff, yOffset - fW / 2 - stOff, 0.015);
-    dxf.drawCircle(pX + fW / 2 - stOff, yOffset - fW / 2 + stOff, 0.015);
-    dxf.drawCircle(pX + fW / 2 + stOff, yOffset - fW / 2 + stOff, 0.015);
+    dxf.drawCircle(pX + planW / 2 - stOff, yOffset - planH / 2 - stOff, 0.015);
+    dxf.drawCircle(pX + planW / 2 + stOff, yOffset - planH / 2 - stOff, 0.015);
+    dxf.drawCircle(pX + planW / 2 - stOff, yOffset - planH / 2 + stOff, 0.015);
+    dxf.drawCircle(pX + planW / 2 + stOff, yOffset - planH / 2 + stOff, 0.015);
 
     dxf.setActiveLayer('TEXT');
-    drawLabel(pX + fW / 2, yOffset - fW - 0.4, 'PLAN VIEW OF FOOTING', 0.15, 'center');
-    drawDim(pX, yOffset, pX + fW, yOffset, `L = ${(fW * 1000).toFixed(0)} mm`, 0.5);
-    drawDim(pX, yOffset - fW, pX, yOffset, `B = ${(fW * 1000).toFixed(0)} mm`, -0.5);
+    drawLabel(pX + planW / 2, yOffset - planH - 0.4, 'PLAN VIEW OF FOOTING', 0.15, 'center');
+    drawDim(pX, yOffset, pX + planW, yOffset, `L = ${(planW * 1000).toFixed(0)} mm`, 0.5);
+    drawDim(pX, yOffset - planH, pX, yOffset, `B = ${(planH * 1000).toFixed(0)} mm`, -0.5);
 
     // STRUCTURAL STEEL SECTIONS & BASE PLATES (IS 800:2007)
     if (steelMembers.length > 0) {
@@ -595,8 +609,19 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
         } else if (sdata.section.shape === 'HollowRect') {
           dxf.drawRect(0, yOffset - hh, bb, yOffset);
           dxf.drawRect(ttw, yOffset - hh + ttw, bb - ttw, yOffset - ttw);
+        } else if (sdata.section.shape === 'Channel') {
+          // Web on left + top and bottom flanges
+          dxf.drawRect(0, yOffset - hh, ttw, yOffset);
+          dxf.drawRect(0, yOffset - ttf, bb, yOffset);
+          dxf.drawRect(0, yOffset - hh, bb, yOffset - hh + ttf);
+        } else if (sdata.section.shape === 'Angle') {
+          // Vertical leg + horizontal leg
+          dxf.drawRect(0, yOffset - hh, ttw, yOffset);
+          dxf.drawRect(0, yOffset - hh, bb, yOffset - hh + ttf);
+        } else if (sdata.section.shape === 'Rectangular') {
+          dxf.drawRect(0, yOffset - hh, bb, yOffset);
         } else {
-          // I-Shape / Channel / Angle / Rect outline
+          // I-Shape outline
           dxf.drawRect(0, yOffset - ttf, bb, yOffset);
           dxf.drawRect(0, yOffset - hh, bb, yOffset - hh + ttf);
           dxf.drawRect(bb / 2 - ttw / 2, yOffset - hh + ttf, bb / 2 + ttw / 2, yOffset - ttf);
@@ -936,7 +961,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       </g>
                     ))}
                     <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
-                      BP {currentSteel.bpLengthMm}×{currentSteel.bpWidthMm}×{currentSteel.bpThickMm}mm · 4-M24 Gr 8.8
+                      BP {currentSteel.bpLengthMm}×{currentSteel.bpWidthMm}×{currentSteel.bpThickMm}mm · 4-M{currentSteel.boltDia} Gr 8.8
                     </text>
                   </svg>
                   <div className="mt-1.5 text-[8.5px] text-slate-600 text-center space-y-0.5">
@@ -1003,7 +1028,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
           {selectedMemberType === 'Foundation' && (
             <div className="h-full flex flex-col items-center justify-center w-full gap-8 overflow-auto py-4">
               <h4 className="font-bold text-[11px] text-[#004A99]">
-                {fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (SP 34) — {(footingSideM * 1000).toFixed(0)}mm × {(footingDepthM * 1000).toFixed(0)}mm
+                {fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (SP 34) — {(footingLenM * 1000).toFixed(0)}mm × {(footingWidM * 1000).toFixed(0)}mm × {(footingDepthM * 1000).toFixed(0)}mm
               </h4>
 
               <div className="flex gap-8 items-center justify-center flex-wrap">
@@ -1028,29 +1053,39 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
                 <div className="flex flex-col items-center">
                   <h5 className="font-bold text-[10px] mb-2 text-slate-700">PLAN VIEW</h5>
-                  <svg width="250" height="250" viewBox="0 0 250 250" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
-                    <rect x="25" y="25" width="200" height="200" fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                    {Array.from({ length: 11 }).map((_, i) => (
-                      <line key={`x-${i}`} x1="35" y1={35 + i * 18} x2="215" y2={35 + i * 18} stroke="#1e3a8a" strokeWidth="1.5" opacity="0.6" />
-                    ))}
-                    {Array.from({ length: 11 }).map((_, i) => (
-                      <line key={`y-${i}`} x1={35 + i * 18} y1="35" x2={35 + i * 18} y2="215" stroke="#1e3a8a" strokeWidth="1.5" opacity="0.6" />
-                    ))}
-                    <rect x="100" y="100" width="50" height="50" fill="#e2e8f0" stroke="#333" strokeWidth="2" />
-                    <circle cx="106" cy="106" r="3" fill="#e11d48" />
-                    <circle cx="144" cy="106" r="3" fill="#e11d48" />
-                    <circle cx="106" cy="144" r="3" fill="#e11d48" />
-                    <circle cx="144" cy="144" r="3" fill="#e11d48" />
-                    <text x="125" y="128" fontSize="10" fill="#333" fontWeight="bold" textAnchor="middle">COL</text>
-                    <line x1="25" y1="15" x2="225" y2="15" stroke="#555" strokeWidth="1" />
-                    <line x1="25" y1="10" x2="25" y2="20" stroke="#555" strokeWidth="1" />
-                    <line x1="225" y1="10" x2="225" y2="20" stroke="#555" strokeWidth="1" />
-                    <text x="125" y="10" fontSize="8" fill="#555" textAnchor="middle">{footingSideM.toFixed(2)} m</text>
-                    <line x1="15" y1="25" x2="15" y2="225" stroke="#555" strokeWidth="1" />
-                    <line x1="10" y1="25" x2="20" y2="25" stroke="#555" strokeWidth="1" />
-                    <line x1="10" y1="225" x2="20" y2="225" stroke="#555" strokeWidth="1" />
-                    <text x="5" y="125" fontSize="8" fill="#555" transform="rotate(-90 5 125)" textAnchor="middle">{footingSideM.toFixed(2)} m</text>
-                  </svg>
+                  {(() => {
+                    const maxDim = Math.max(footingLenM, footingWidM, 0.1);
+                    const rectW = Math.max(60, Math.round((footingLenM / maxDim) * 200));
+                    const rectH = Math.max(60, Math.round((footingWidM / maxDim) * 200));
+                    const x0 = Math.round((250 - rectW) / 2);
+                    const y0 = Math.round((250 - rectH) / 2);
+                    const meshCount = 10;
+                    return (
+                      <svg width="250" height="250" viewBox="0 0 250 250" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
+                        <rect x={x0} y={y0} width={rectW} height={rectH} fill="#f8fafc" stroke="#333" strokeWidth="2" />
+                        {Array.from({ length: meshCount + 1 }).map((_, i) => (
+                          <line key={`x-${i}`} x1={x0 + 8} y1={y0 + 8 + (i * (rectH - 16)) / meshCount} x2={x0 + rectW - 8} y2={y0 + 8 + (i * (rectH - 16)) / meshCount} stroke="#1e3a8a" strokeWidth="1.5" opacity="0.6" />
+                        ))}
+                        {Array.from({ length: meshCount + 1 }).map((_, i) => (
+                          <line key={`y-${i}`} x1={x0 + 8 + (i * (rectW - 16)) / meshCount} y1={y0 + 8} x2={x0 + 8 + (i * (rectW - 16)) / meshCount} y2={y0 + rectH - 8} stroke="#1e3a8a" strokeWidth="1.5" opacity="0.6" />
+                        ))}
+                        <rect x="105" y="105" width="40" height="40" fill="#e2e8f0" stroke="#333" strokeWidth="2" />
+                        <circle cx="111" cy="111" r="2.8" fill="#e11d48" />
+                        <circle cx="139" cy="111" r="2.8" fill="#e11d48" />
+                        <circle cx="111" cy="139" r="2.8" fill="#e11d48" />
+                        <circle cx="139" cy="139" r="2.8" fill="#e11d48" />
+                        <text x="125" y="128" fontSize="9" fill="#333" fontWeight="bold" textAnchor="middle">COL</text>
+                        <line x1={x0} y1={y0 - 10} x2={x0 + rectW} y2={y0 - 10} stroke="#555" strokeWidth="1" />
+                        <line x1={x0} y1={y0 - 15} x2={x0} y2={y0 - 5} stroke="#555" strokeWidth="1" />
+                        <line x1={x0 + rectW} y1={y0 - 15} x2={x0 + rectW} y2={y0 - 5} stroke="#555" strokeWidth="1" />
+                        <text x="125" y={y0 - 15} fontSize="8" fill="#555" textAnchor="middle">{footingLenM.toFixed(2)} m</text>
+                        <line x1={x0 - 10} y1={y0} x2={x0 - 10} y2={y0 + rectH} stroke="#555" strokeWidth="1" />
+                        <line x1={x0 - 15} y1={y0} x2={x0 - 5} y2={y0} stroke="#555" strokeWidth="1" />
+                        <line x1={x0 - 15} y1={y0 + rectH} x2={x0 - 5} y2={y0 + rectH} stroke="#555" strokeWidth="1" />
+                        <text x={Math.max(8, x0 - 18)} y="125" fontSize="8" fill="#555" transform={`rotate(-90 ${Math.max(8, x0 - 18)} 125)`} textAnchor="middle">{footingWidM.toFixed(2)} m</text>
+                      </svg>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

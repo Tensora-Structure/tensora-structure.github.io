@@ -43,11 +43,16 @@ function doPost(e) {
       sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
     }
 
+    const sanitizeCell = (v) => {
+      const s = String(v || '');
+      return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    };
+
     sheet.appendRow([
       new Date(),
-      String(data.name || ''),
-      String(data.email || ''),
-      String(data.source || ''),
+      sanitizeCell(data.name),
+      sanitizeCell(data.email),
+      sanitizeCell(data.source),
     ]);
 
     return ContentService.createTextOutput(JSON.stringify({ ok: true }))

@@ -42,6 +42,9 @@ export interface StripFootingDesign {
   astTransverse: number; // mm²/m
   spacingTransverse: number; // mm
   punchingStress: number; // MPa (one-way critical shear)
+  oneWayShearLimit: number; // MPa (IS 456 Table 19 tau_c)
+  momentFail: boolean;
+  overallStatus: 'PASS' | 'FAIL';
   concreteVol: number; // m³
   steelWeight: number; // kg
 }
@@ -127,12 +130,12 @@ export function calculateFoundationDesign(
   // 1. Determine unfactored SERVICE vertical load & base moments at each support
   const serviceCaseEntries = results.caseResults
     ? Object.values(results.caseResults).filter(
-        (cr) => cr.isServiceability && !cr.caseOrComboId.startsWith('CASE_') && cr.caseOrComboId !== 'ENVELOPE'
+        (cr) => cr.isServiceability && !(cr.caseOrComboId || '').startsWith('CASE_') && cr.caseOrComboId !== 'ENVELOPE'
       )
     : [];
   const activeIsService = Boolean(
     results.caseResults?.[results.selectedCombinationId]?.isServiceability ||
-    results.selectedCombinationId.toLowerCase().includes('service')
+    (results.selectedCombinationId || '').toLowerCase().includes('service')
   );
   const reactionServiceScale = activeIsService ? 1.0 : 1.0 / 1.5;
 
@@ -143,17 +146,25 @@ export function calculateFoundationDesign(
     let mBase = 0;
     if (results.isAnalyzed) {
       if (serviceCaseEntries.length > 0) {
-        let maxServiceP = 0;
-        let maxServiceM = 0;
+        let maxDemandScore = -1;
+        let govServiceP = 0;
+        let govServiceM = 0;
         for (const sc of serviceCaseEntries) {
           const r = sc.reactions[j.id];
-          if (r && Math.abs(r.fy) >= maxServiceP) {
-            maxServiceP = Math.abs(r.fy);
-            maxServiceM = Math.abs(r.mx || 0) + Math.abs(r.mz || 0);
+          if (!r) continue;
+          const pAbs = Math.abs(r.fy);
+          const mAbs = Math.abs(r.mx || 0) + Math.abs(r.mz || 0);
+          // Rank service combos by approximate max bearing pressure using an estimated footing width
+          const wEst = Math.max(1.0, Math.sqrt((1.10 * Math.max(25, pAbs)) / sbc));
+          const score = (1.10 * pAbs) / (wEst * wEst) + (6 * mAbs) / Math.pow(wEst, 3);
+          if (score >= maxDemandScore) {
+            maxDemandScore = score;
+            govServiceP = pAbs;
+            govServiceM = mAbs;
           }
         }
-        P = Math.max(25.0, maxServiceP);
-        mBase = maxServiceM;
+        P = Math.max(25.0, govServiceP);
+        mBase = govServiceM;
       } else if (results.reactions[j.id]) {
         const r = results.reactions[j.id];
         P = Math.max(25.0, Math.abs(r.fy) * reactionServiceScale);
@@ -192,6 +203,8 @@ export function calculateFoundationDesign(
   const minAst = minRatio * 1000 * depthMm;
   const barArea = (Math.PI * rebarDia * rebarDia) / 4;
   const barWeightPerM = (rebarDia * rebarDia) / 162.2;
+  const xuMaxOverD = fy <= 250 ? 0.53 : fy <= 415 ? 0.48 : fy <= 500 ? 0.46 : 0.44;
+  const ruLim = 0.3616 * xuMaxOverD * (1 - 0.416 * xuMaxOverD);
 
   const isolatedDesigns: FootingDesign[] = supportJoints.map((j) => {
     const P = individualLoads[j.id] || footingP;
@@ -228,10 +241,11 @@ export function calculateFoundationDesign(
 
     const b = 1000;
     const d_eff = Math.max(80, depthMm - 50 - rebarDia / 2);
+    const muLim = ruLim * fck * b * d_eff * d_eff * 1e-6;
     let astRequired = minAst;
     let momentFail = false;
     const term = 1 - (4.6 * Mu * 1e6) / (fck * b * d_eff * d_eff);
-    if (term > 0) {
+    if (Mu <= muLim && term > 0) {
       astRequired = Math.max(minAst, ((0.5 * fck * b * d_eff) / fy) * (1 - Math.sqrt(term)));
     } else {
       momentFail = true;
@@ -291,8 +305,22 @@ export function calculateFoundationDesign(
     };
   });
 
+  const fallbackSide = Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10);
+  const isolatedUtil = (d: FootingDesign) =>
+    Math.max(
+      d.actualPressure / sbc,
+      d.punchingStress / Math.max(1e-6, d.punchingLimit),
+      d.oneWayShearLimit ? d.oneWayShearStress / Math.max(1e-6, d.oneWayShearLimit) : 0,
+      d.momentFail ? 1.01 : 0
+    );
   const criticalDesign: FootingDesign = isolatedDesigns.length > 0
-    ? [...isolatedDesigns].sort((a, b) => b.P - a.P)[0]
+    ? [...isolatedDesigns].sort((a, b) => {
+        const failDiff = Number(b.overallStatus === 'FAIL') - Number(a.overallStatus === 'FAIL');
+        if (failDiff !== 0) return failDiff;
+        const utilDiff = isolatedUtil(b) - isolatedUtil(a);
+        if (Math.abs(utilDiff) > 1e-4) return utilDiff;
+        return b.P - a.P;
+      })[0]
     : {
         jointId: 'J1',
         x: 0,
@@ -300,17 +328,21 @@ export function calculateFoundationDesign(
         P: footingP,
         Pu: 1.5 * footingP,
         A_req: (1.10 * footingP) / sbc,
-        sideRounded: Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10),
-        area: Math.pow(Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10), 2),
-        actualPressure: (1.10 * footingP) / Math.pow(Math.max(1.0, Math.ceil(Math.sqrt((1.10 * footingP) / sbc) * 10) / 10), 2),
+        sideRounded: fallbackSide,
+        area: fallbackSide * fallbackSide,
+        actualPressure: (1.10 * footingP) / (fallbackSide * fallbackSide),
         sbcStatus: 'PASS',
         astRequired: minAst,
         spacingRounded: 150,
         punchingStress: 0.1,
         punchingLimit: 0.25 * Math.sqrt(fck),
         oneWayShearStress: 0.05,
-        concreteVol: 1.5 * 1.5 * (depthMm / 1000),
-        steelWeight: 15,
+        oneWayShearLimit: getIS456TauC(fck, 0.2),
+        oneWayShearFail: false,
+        momentFail: false,
+        overallStatus: 'PASS',
+        concreteVol: fallbackSide * fallbackSide * (depthMm / 1000),
+        steelWeight: 2 * (Math.ceil((fallbackSide * 1000) / 150) + 1) * Math.max(0.5, fallbackSide - 0.1 + 0.3) * barWeightPerM,
         colSizeM: 0.30,
       };
 
@@ -349,18 +381,24 @@ export function calculateFoundationDesign(
     const actualPressure = (1.10 * P_total) / area;
     const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
 
-    const avgColSize = group.reduce((s, j) => s + getSupportColumnDims(j.id, frames, sections).b, 0) / Math.max(1, group.length);
+    const avgColSize = group.reduce((s, j) => {
+      const dims = getSupportColumnDims(j.id, frames, sections);
+      return s + (useZAligned ? dims.b : dims.h);
+    }, 0) / Math.max(1, group.length);
     const qu = Pu_total / area;
     const projection = Math.max(0, (widthProvided - avgColSize) / 2);
     const Mu_trans = (qu * projection * projection) / 2;
 
     const b = 1000;
     const d_eff = Math.max(80, depthMm - 50 - rebarDia / 2);
+    const muLimStrip = ruLim * fck * b * d_eff * d_eff * 1e-6;
     let astTransverse = minAst;
+    let momentFail = false;
     const term = 1 - (4.6 * Mu_trans * 1e6) / (fck * b * d_eff * d_eff);
-    if (term > 0) {
+    if (Mu_trans <= muLimStrip && term > 0) {
       astTransverse = Math.max(minAst, ((0.5 * fck * b * d_eff) / fy) * (1 - Math.sqrt(term)));
     } else {
+      momentFail = true;
       astTransverse = Math.max(minAst, (Mu_trans * 1e6) / (0.87 * fy * 0.8 * d_eff));
     }
 
@@ -368,10 +406,14 @@ export function calculateFoundationDesign(
       300,
       Math.max(75, Math.floor(((barArea * 1000) / astTransverse) / 25) * 25)
     );
+    const astTransProv = (1000 / spacingTransverse) * barArea;
+    const oneWayShearLimit = getIS456TauC(fck, (astTransProv / (b * d_eff)) * 100);
 
     // One-way critical shear at distance d from column face (IS 456 Cl. 34.2.4.1a)
     const oneWayShearForce = qu * Math.max(0, projection - d_eff / 1000);
     const punchingStress = (oneWayShearForce * 1000) / (b * d_eff);
+    const overallStatus: 'PASS' | 'FAIL' =
+      sbcStatus === 'PASS' && punchingStress <= oneWayShearLimit && !momentFail ? 'PASS' : 'FAIL';
 
     const concreteVol = area * (depthMm / 1000);
     const numTransverseBars = Math.ceil((length * 1000) / spacingTransverse) + 1;
@@ -399,6 +441,9 @@ export function calculateFoundationDesign(
       astTransverse,
       spacingTransverse,
       punchingStress,
+      oneWayShearLimit,
+      momentFail,
+      overallStatus,
       concreteVol,
       steelWeight,
     };
@@ -439,9 +484,10 @@ export function calculateFoundationDesign(
 
   const b_raft = 1000;
   const minAstRaft = minRatio * b_raft * raftD_mm;
+  const muLimRaft = ruLim * fck * b_raft * raft_d_eff * raft_d_eff * 1e-6;
   let astRequiredRaft = minAstRaft;
   const raftTerm = 1 - (4.6 * Mu_raft * 1e6) / (fck * b_raft * raft_d_eff * raft_d_eff);
-  if (raftTerm > 0) {
+  if (Mu_raft <= muLimRaft && raftTerm > 0) {
     astRequiredRaft = Math.max(minAstRaft, ((0.5 * fck * b_raft * raft_d_eff) / fy) * (1 - Math.sqrt(raftTerm)));
   } else {
     astRequiredRaft = Math.max(minAstRaft, (Mu_raft * 1e6) / (0.87 * fy * 0.8 * raft_d_eff));

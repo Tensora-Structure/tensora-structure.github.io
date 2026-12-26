@@ -451,7 +451,18 @@ function distributeSlabLoadsToFrames(
       }
     }
 
-    const isFourEdgeRect = perimeterFrames.length === 4;
+    const isFourEdgeRect = (() => {
+      if (perimeterFrames.length !== 4) return false;
+      const sorted = [...frameLengths].sort((a, b) => a - b);
+      const sMin = sorted[0];
+      const lMax = sorted[3];
+      if (sMin <= 1e-4) return false;
+      const oppPairsMatch =
+        Math.abs(sorted[1] - sMin) <= 0.05 * lMax &&
+        Math.abs(sorted[3] - sorted[2]) <= 0.05 * lMax;
+      const areaMatches = Math.abs(sMin * lMax - area) / area < 0.05;
+      return oppPairsMatch && areaMatches;
+    })();
     let shortLen = 0;
     let longLen = 0;
     if (isFourEdgeRect) {
@@ -716,7 +727,7 @@ function buildDiaphragmMap(
     };
   }
 
-  const fullToReduced: { idx: number; coeff: number }[][] = Array(numDof).fill([]);
+  const fullToReduced: { idx: number; coeff: number }[][] = Array.from({ length: numDof }, () => []);
   const diaphragms: { y: number; xm: number; zm: number; nodeIndices: number[] }[] = [];
   const constrainedFullDofs = new Set<number>();
 
@@ -1326,7 +1337,7 @@ function computeFrameEffectiveLengths(
       }
     }
 
-    if (kbSum <= 1e-6) return 20.0;
+    if (kbSum <= 1e-6) return 100.0;
     return Math.max(0.05, Math.min(20.0, kcSum / kbSum));
   };
 
@@ -1340,8 +1351,10 @@ function computeFrameEffectiveLengths(
         for (const { mem: other } of attached) {
           if (other.frame.type !== 'Column') continue;
           const eyC = other.axes.R[1], ezC = other.axes.R[2];
-          const w = other.section.width || 0.23;
           const d = other.section.depth || 0.30;
+          const w = (other.section.shape === 'Circular' || other.section.shape === 'HollowCirc')
+            ? d
+            : (other.section.width || 0.23);
           const projY = Math.abs(eyC[0] * exBeam[0] + eyC[2] * exBeam[2]);
           const projZ = Math.abs(ezC[0] * exBeam[0] + ezC[2] * exBeam[2]);
           const colAlongBeam = Math.max(projY * d + projZ * w, Math.min(w, d));
@@ -1460,16 +1473,21 @@ function runModalAnalysis(
   slabs: Slab[],
   materials: Material[],
   sections: Section[],
+  loadCases: LoadCase[],
   K_elastic: number[][],
   solverLockedDofs: boolean[],
   isPlanarXY: boolean,
   isPlanarZY: boolean,
-  solveReducedMultiFn: (K_full: number[][], F_fullList: number[][]) => number[][] | null
+  solveReducedMultiFn: (K_full: number[][], F_fullList: number[][], allowZeroPivotLock?: boolean) => number[][] | null
 ): { modalResults: ModalResult[]; massSummary: { totalDeadWeightKN: number; totalSeismicWeightKN: number; centerOfMass: { x: number; z: number } } } {
   const g = 9.80665; // m/s²
   const jointById = new Map(joints.map((j) => [j.id, j]));
   const jointIdToIndex: Record<string, number> = {};
   joints.forEach((j, idx) => { jointIdToIndex[j.id] = idx; });
+
+  const deadCaseIds = new Set(loadCases.filter((lc) => lc.type === 'Dead').map((lc) => lc.id));
+  const liveCaseIds = new Set(loadCases.filter((lc) => lc.type === 'Live').map((lc) => lc.id));
+  const swMultSum = loadCases.reduce((s, lc) => s + Math.max(0, lc.selfWeightMultiplier || 0), 0);
 
   const nodalDeadKN = Array(joints.length).fill(0);
   const nodalSeismicKN = Array(joints.length).fill(0);
@@ -1482,15 +1500,15 @@ function runModalAnalysis(
     const sec = sections.find((s) => s.id === f.sectionId);
     const mat = sec ? materials.find((m) => m.id === sec.materialId) : undefined;
     const props = sec ? getSectionProperties3D(sec) : undefined;
-    const swKN = props && mat ? props.A * L * mat.unitWeight : 0;
+    const swKN = props && mat ? props.A * L * mat.unitWeight * swMultSum : 0;
 
     let dl = swKN;
     let ll = 0;
     for (const fl of f.loads) {
-      if (fl.direction === 'GlobalX' || fl.direction === 'GlobalZ') continue;
+      if (fl.direction === 'GlobalX' || fl.direction === 'GlobalZ' || fl.direction === 'LocalZ') continue;
       const mag = fl.type === 'UDL' ? Math.abs(fl.value) * L : Math.abs(fl.value);
-      if (fl.loadCaseId === 'LC1') dl += mag;
-      else if (fl.loadCaseId === 'LC2') ll += mag;
+      if (deadCaseIds.has(fl.loadCaseId)) dl += mag;
+      else if (liveCaseIds.has(fl.loadCaseId)) ll += mag;
     }
 
     const iIdx = jointIdToIndex[f.nodeI];
@@ -1513,9 +1531,9 @@ function runModalAnalysis(
     area = Math.abs(area / 2);
     const sec = sections.find((s) => s.id === slab.sectionId);
     const mat = sec ? materials.find((m) => m.id === sec.materialId) : undefined;
-    const slabSw = (sec?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0);
-    const sDL = slab.loads.filter((l) => l.loadCaseId === 'LC1').reduce((s, l) => s + Math.max(0, l.value), 0);
-    const sLL = slab.loads.filter((l) => l.loadCaseId === 'LC2').reduce((s, l) => s + Math.max(0, l.value), 0);
+    const slabSw = (sec?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0) * swMultSum;
+    const sDL = slab.loads.filter((l) => deadCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
+    const sLL = slab.loads.filter((l) => liveCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
     const llFactor = sLL > 3.0 ? 0.50 : 0.25;
     const dlShare = ((slabSw + sDL) * area) / pts.length;
     const seisShare = ((slabSw + sDL + llFactor * sLL) * area) / pts.length;
@@ -1529,10 +1547,10 @@ function runModalAnalysis(
   joints.forEach((j, idx) => {
     j.loads.forEach((jl) => {
       if (jl.fy < 0) {
-        if (jl.loadCaseId === 'LC1') {
+        if (deadCaseIds.has(jl.loadCaseId)) {
           nodalDeadKN[idx] += Math.abs(jl.fy);
           nodalSeismicKN[idx] += Math.abs(jl.fy);
-        } else if (jl.loadCaseId === 'LC2') {
+        } else if (liveCaseIds.has(jl.loadCaseId)) {
           nodalSeismicKN[idx] += 0.25 * Math.abs(jl.fy);
         }
       }
@@ -1557,22 +1575,68 @@ function runModalAnalysis(
   };
 
   // Master mass DOFs: active translational X and Z (only when elevated & positive mass)
+  // Collect per-joint entries so any downsampling keeps X and Z paired and conserves total story mass!
+  const candidateNodes: { jIdx: number; massT: number; hasX: boolean; hasZ: boolean; storyKey: number }[] = [];
+  joints.forEach((j, idx) => {
+    if (j.y <= 0.05 || j.support !== 'Free') return;
+    const hasX = !isPlanarZY && !solverLockedDofs[6 * idx];
+    const hasZ = !isPlanarXY && !solverLockedDofs[6 * idx + 2];
+    if (!hasX && !hasZ) return;
+    const massT = Math.max(0.05, nodalSeismicKN[idx] / g);
+    candidateNodes.push({ jIdx: idx, massT, hasX, hasZ, storyKey: Math.round(j.y * 20) / 20 });
+  });
+
+  if (candidateNodes.length === 0) {
+    return { modalResults: [], massSummary: { totalDeadWeightKN, totalSeismicWeightKN, centerOfMass } };
+  }
+
+  const totalCandidateDofs = candidateNodes.reduce((s, n) => s + (n.hasX ? 1 : 0) + (n.hasZ ? 1 : 0), 0);
+  let selectedNodes = candidateNodes;
+  let massScaleByNode = candidateNodes.map(() => 1.0);
+
+  if (totalCandidateDofs > 48) {
+    const dofsPerNode = (!isPlanarXY && !isPlanarZY) ? 2 : 1;
+    const maxNodes = Math.max(2, Math.floor(48 / dofsPerNode));
+    const byStory = new Map<number, typeof candidateNodes>();
+    candidateNodes.forEach((cn) => {
+      if (!byStory.has(cn.storyKey)) byStory.set(cn.storyKey, []);
+      byStory.get(cn.storyKey)!.push(cn);
+    });
+    const stories = Array.from(byStory.entries());
+    const perStory = Math.max(1, Math.floor(maxNodes / Math.max(1, stories.length)));
+    selectedNodes = [];
+    massScaleByNode = [];
+    stories.forEach(([, list]) => {
+      const totalStoryMass = list.reduce((s, n) => s + n.massT, 0);
+      const step = Math.max(1, Math.ceil(list.length / perStory));
+      const picked = list.filter((_, i) => i % step === 0);
+      const pickedMass = picked.reduce((s, n) => s + n.massT, 0);
+      const scale = pickedMass > 1e-9 ? totalStoryMass / pickedMass : 1.0;
+      picked.forEach((n) => {
+        selectedNodes.push(n);
+        massScaleByNode.push(scale);
+      });
+    });
+  }
+
   const masterDofs: number[] = [];
   const masterMasses: number[] = []; // metric tonnes (kN / (m/s^2) = kN*s^2/m)
   const masterDir: ('x' | 'z')[] = [];
+  const masterJointIdx: number[] = [];
 
-  joints.forEach((j, idx) => {
-    if (j.y <= 0.05 || j.support !== 'Free') return;
-    const massT = Math.max(0.05, nodalSeismicKN[idx] / g);
-    if (!isPlanarZY && !solverLockedDofs[6 * idx]) {
-      masterDofs.push(6 * idx);
-      masterMasses.push(massT);
+  selectedNodes.forEach((cn, k) => {
+    const scaledMass = cn.massT * massScaleByNode[k];
+    if (cn.hasX) {
+      masterDofs.push(6 * cn.jIdx);
+      masterMasses.push(scaledMass);
       masterDir.push('x');
+      masterJointIdx.push(cn.jIdx);
     }
-    if (!isPlanarXY && !solverLockedDofs[6 * idx + 2]) {
-      masterDofs.push(6 * idx + 2);
-      masterMasses.push(massT);
+    if (cn.hasZ) {
+      masterDofs.push(6 * cn.jIdx + 2);
+      masterMasses.push(scaledMass);
       masterDir.push('z');
+      masterJointIdx.push(cn.jIdx);
     }
   });
 
@@ -1581,35 +1645,26 @@ function runModalAnalysis(
   }
 
   const numDof = K_elastic.length;
-  // Group/downsample if > 48 master DOFs so eigensolver stays interactive
-  let activeMasterIndices = masterDofs.map((_, i) => i);
-  if (activeMasterIndices.length > 48) {
-    const step = Math.ceil(activeMasterIndices.length / 48);
-    activeMasterIndices = activeMasterIndices.filter((_, i) => i % step === 0);
-  }
-
-  const mCount = activeMasterIndices.length;
-  const unitLoads = activeMasterIndices.map((mIdx) => {
+  const mCount = masterDofs.length;
+  const unitLoads = masterDofs.map((dof) => {
     const vec = Array(numDof).fill(0);
-    vec[masterDofs[mIdx]] = 1.0;
+    vec[dof] = 1.0;
     return vec;
   });
 
-  const solCols = solveReducedMultiFn(K_elastic, unitLoads);
+  const solCols = solveReducedMultiFn(K_elastic, unitLoads, true);
   if (!solCols) {
     return { modalResults: [], massSummary: { totalDeadWeightKN, totalSeismicWeightKN, centerOfMass } };
   }
 
   // Symmetric flexibility matrix F_mm (mCount x mCount)
   const F_mm = Array.from({ length: mCount }, (_, r) =>
-    Array.from({ length: mCount }, (_, c) => 0.5 * (solCols[c][masterDofs[activeMasterIndices[r]]] + solCols[r][masterDofs[activeMasterIndices[c]]]))
+    Array.from({ length: mCount }, (_, c) => 0.5 * (solCols[c][masterDofs[r]] + solCols[r][masterDofs[c]]))
   );
 
-  const effMasses = activeMasterIndices.map((mIdx) => masterMasses[mIdx]);
+  const effMasses = masterMasses;
 
-  // Compute K_cond = F_mm^-1 -> Mass-normalized symmetric matrix A = M^-1/2 * K_cond * M^-1/2
-  // Wait: even simpler! Eigenproblem F_mm * M * phi = (1/omega^2) * phi -> symmetric D_mat = M^{1/2} * F_mm * M^{1/2} has eigenvalues mu = 1 / omega^2!
-  // NO inversion of F_mm needed at all!!
+  // Eigenproblem F_mm * M * phi = (1/omega^2) * phi -> symmetric D_mat = M^{1/2} * F_mm * M^{1/2} has eigenvalues mu = 1 / omega^2
   const sqrtM = effMasses.map((m) => Math.sqrt(Math.max(1e-6, m)));
   const D_sym = Array.from({ length: mCount }, (_, r) =>
     Array.from({ length: mCount }, (_, c) => sqrtM[r] * F_mm[r][c] * sqrtM[c])
@@ -1623,31 +1678,51 @@ function runModalAnalysis(
     .filter((item) => item.mu > 1e-10)
     .sort((a, b) => b.mu - a.mu);
 
-  const totalMassX = Math.max(1e-6, activeMasterIndices.reduce((s, mIdx, k) => s + (masterDir[mIdx] === 'x' ? effMasses[k] : 0), 0));
-  const totalMassZ = Math.max(1e-6, activeMasterIndices.reduce((s, mIdx, k) => s + (masterDir[mIdx] === 'z' ? effMasses[k] : 0), 0));
+  const totalMassX = Math.max(1e-6, effMasses.reduce((s, m, k) => s + (masterDir[k] === 'x' ? m : 0), 0));
+  const totalMassZ = Math.max(1e-6, effMasses.reduce((s, m, k) => s + (masterDir[k] === 'z' ? m : 0), 0));
+
+  // Total mass polar moment of inertia about Center of Mass (for 3D torsional participation)
+  let totalIp = 0;
+  if (!isPlanarXY && !isPlanarZY) {
+    selectedNodes.forEach((cn, k) => {
+      const j = joints[cn.jIdx];
+      const dx = j.x - centerOfMass.x;
+      const dz = (j.z || 0) - centerOfMass.z;
+      totalIp += cn.massT * massScaleByNode[k] * (dx * dx + dz * dz);
+    });
+  }
 
   const modalResults: ModalResult[] = modesRaw.slice(0, Math.min(8, modesRaw.length)).map((item, modeIdx) => {
     const omega = 1.0 / Math.sqrt(item.mu);
     const freqHz = omega / (2 * Math.PI);
     const periodSec = 1.0 / Math.max(1e-6, freqHz);
 
-    // Recover physical eigenvector phi = M^{-1/2} * v (and scale full mode vector via static solution combination if desired)
     const vCol = eigenvectors.map((row) => row[item.colIdx]);
     const phi = vCol.map((val, k) => val / sqrtM[k]);
 
     let LmX = 0;
     let LmZ = 0;
+    let LmRz = 0;
     let genM = 0;
     for (let k = 0; k < mCount; k++) {
       const m = effMasses[k];
       genM += m * phi[k] * phi[k];
-      const dir = masterDir[activeMasterIndices[k]];
-      if (dir === 'x') LmX += m * phi[k];
-      else LmZ += m * phi[k];
+      const dir = masterDir[k];
+      const j = joints[masterJointIdx[k]];
+      if (dir === 'x') {
+        LmX += m * phi[k];
+        if (!isPlanarXY && !isPlanarZY) LmRz += m * ((j.z || 0) - centerOfMass.z) * phi[k];
+      } else {
+        LmZ += m * phi[k];
+        if (!isPlanarXY && !isPlanarZY) LmRz -= m * (j.x - centerOfMass.x) * phi[k];
+      }
     }
 
     const uxMassPct = !isPlanarZY ? Math.min(100, ((LmX * LmX) / (Math.max(1e-12, genM) * totalMassX)) * 100) : 0;
     const uzMassPct = !isPlanarXY ? Math.min(100, ((LmZ * LmZ) / (Math.max(1e-12, genM) * totalMassZ)) * 100) : 0;
+    const rzMassPct = (!isPlanarXY && !isPlanarZY && totalIp > 1e-6)
+      ? Math.min(100, ((LmRz * LmRz) / (Math.max(1e-12, genM) * totalIp)) * 100)
+      : 0;
 
     // Normalize modeShape to max displacement = 1.0 across joints
     const modeShape: Record<string, { dx: number; dy: number; dz: number }> = {};
@@ -1658,7 +1733,7 @@ function runModalAnalysis(
       modeShape[j.id] = { dx: 0, dy: 0, dz: 0 };
     });
     for (let k = 0; k < mCount; k++) {
-      const dofIdx = masterDofs[activeMasterIndices[k]];
+      const dofIdx = masterDofs[k];
       const jIdx = Math.floor(dofIdx / 6);
       const localDof = dofIdx % 6;
       const j = joints[jIdx];
@@ -1674,7 +1749,7 @@ function runModalAnalysis(
       omegaRadS: omega,
       uxMassPct,
       uzMassPct,
-      rzMassPct: Math.max(0, 100 - uxMassPct - uzMassPct) * 0.1,
+      rzMassPct,
       modeShape,
     };
   });
@@ -1949,6 +2024,7 @@ export function solveStructure3D(
 
   // Boundary conditions
   const supportRestrainedDofs: boolean[] = Array(numDof).fill(false);
+  const hardLockedDofs: boolean[] = Array(numDof).fill(false); // supports, planar locks, orphan nodes
   const solverLockedDofs: boolean[] = Array(numDof).fill(false);
 
   for (const j of joints) {
@@ -1966,21 +2042,33 @@ export function solveStructure3D(
     }
 
     for (let d = 0; d < 6; d++) {
-      if (supportRestrainedDofs[base + d]) solverLockedDofs[base + d] = true;
+      if (supportRestrainedDofs[base + d]) {
+        solverLockedDofs[base + d] = true;
+        hardLockedDofs[base + d] = true;
+      }
     }
 
     if (isPlanarXY) {
       solverLockedDofs[base + 2] = true;
       solverLockedDofs[base + 3] = true;
       solverLockedDofs[base + 4] = true;
+      hardLockedDofs[base + 2] = true;
+      hardLockedDofs[base + 3] = true;
+      hardLockedDofs[base + 4] = true;
     } else if (isPlanarZY) {
       solverLockedDofs[base] = true;
       solverLockedDofs[base + 4] = true;
       solverLockedDofs[base + 5] = true;
+      hardLockedDofs[base] = true;
+      hardLockedDofs[base + 4] = true;
+      hardLockedDofs[base + 5] = true;
     }
 
     if (!connectedJointIds.has(j.id)) {
-      for (let d = 0; d < 6; d++) solverLockedDofs[base + d] = true;
+      for (let d = 0; d < 6; d++) {
+        solverLockedDofs[base + d] = true;
+        hardLockedDofs[base + d] = true;
+      }
     }
 
     // Lock purely decoupled pinned-truss rotational DOFs when K diagonal is ~0 after end-releases
@@ -2019,7 +2107,7 @@ export function solveStructure3D(
         id: selectedCombo.id,
         label: selectedCombo.name,
         factors: selectedCombo.factors,
-        isServiceability: selectedCombo.isServiceability,
+        isServiceability: selectedCombo.isServiceability || selectedCombo.name.toLowerCase().includes('service'),
       });
     }
     // Also solve each pure load case (unit factor) so ETABS users can inspect DL, LL, WL, EQ individually
@@ -2098,24 +2186,40 @@ export function solveStructure3D(
     return { F_uncon, memberFefs };
   };
 
-  // Locked mask in reduced DOF space
+  // Locked mask in reduced DOF space (prevent single pin-released node from locking a shared rigid diaphragm master DOF)
   const reducedLocked = Array(diagMap.reducedDofCount).fill(false);
+  const directLockedSet = new Set<number>();
   for (let d = 0; d < numDof; d++) {
-    if (solverLockedDofs[d] && diagMap.fullToReduced[d].length === 1 && diagMap.fullToReduced[d][0].coeff === 1) {
-      reducedLocked[diagMap.fullToReduced[d][0].idx] = true;
+    const terms = diagMap.fullToReduced[d];
+    if (terms.length === 1 && terms[0].coeff === 1) {
+      if (hardLockedDofs[d]) {
+        reducedLocked[terms[0].idx] = true;
+      } else if (solverLockedDofs[d]) {
+        directLockedSet.add(terms[0].idx);
+      }
     }
   }
+  const diaphragmMasterIndices = new Set<number>();
+  if (diagMap.active) {
+    for (let d = 0; d < numDof; d++) {
+      const terms = diagMap.fullToReduced[d];
+      if (terms.length > 1) {
+        terms.forEach((t) => diaphragmMasterIndices.add(t.idx));
+      }
+    }
+  }
+  directLockedSet.forEach((rIdx) => {
+    if (!diaphragmMasterIndices.has(rIdx)) {
+      reducedLocked[rIdx] = true;
+    }
+  });
 
-  const solveReducedMulti = (K_full: number[][], F_fullList: number[][]): number[][] | null => {
+  const solveReducedMulti = (K_full: number[][], F_fullList: number[][], allowZeroPivotLock: boolean = true): number[][] | null => {
     const { K_red, F_redList } = projectSystemToReduced(K_full, F_fullList, diagMap);
     const nRed = K_red.length;
     for (let d = 0; d < nRed; d++) {
-      if (reducedLocked[d] || Math.abs(K_red[d][d]) < 1e-11) {
-        if (!reducedLocked[d] && F_redList.every((fr) => Math.abs(fr[d]) < 1e-9)) {
-          // safe decoupled zero-pivot DOF
-        } else if (!reducedLocked[d]) {
-          continue;
-        }
+      const isZeroPivot = allowZeroPivotLock && Math.abs(K_red[d][d]) < 1e-11 && F_redList.every((fr) => Math.abs(fr[d]) < 1e-9);
+      if (reducedLocked[d] || isZeroPivot) {
         for (let c = 0; c < nRed; c++) K_red[d][c] = 0;
         K_red[d][d] = 1.0;
         for (let rIdx = 0; rIdx < F_redList.length; rIdx++) F_redList[rIdx][d] = 0.0;
@@ -2178,8 +2282,15 @@ export function solveStructure3D(
           const N_j = f6 + memberFefs[mIdx].fLocalFefRaw[6];
           const P_avg = 0.5 * (N_i + N_j);
 
-          const kgLocal = buildGeometricStiffness12(P_avg, mem.axes.L);
-          const kgGlobal = transformMatrix12ToGlobal(kgLocal, mem.axes.R);
+          const kgLocalRaw = buildGeometricStiffness12(P_avg, mem.axes.L);
+          const relIndices = getReleasedDofIndices(mem.frame);
+          let kgLocalEff = kgLocalRaw;
+          if (relIndices.length > 0) {
+            const kCombRaw = mem.kLocalRaw.map((row, r) => row.map((v, c) => v + kgLocalRaw[r][c]));
+            const { kEff: kCombEff } = condenseLocalReleases(kCombRaw, relIndices);
+            kgLocalEff = kCombEff.map((row, r) => row.map((v, c) => v - mem.kLocalEff[r][c]));
+          }
+          const kgGlobal = transformMatrix12ToGlobal(kgLocalEff, mem.axes.R);
           for (let r = 0; r < 12; r++) {
             const gr = dofs[r];
             for (let c = 0; c < 12; c++) {
@@ -2188,7 +2299,7 @@ export function solveStructure3D(
           }
         }
 
-        const nextList = solveReducedMulti(K_total, [F_uncon]);
+        const nextList = solveReducedMulti(K_total, [F_uncon], false);
         if (!nextList) {
           return {
             isAnalyzed: false,
@@ -2369,7 +2480,9 @@ export function solveStructure3D(
     for (const j of joints) {
       let dx = 0, dy = 0, dz = 0, rx = 0, ry = 0, rz = 0;
       let rfx = 0, rfy = 0, rfz = 0, rmx = 0, rmy = 0, rmz = 0;
-      for (const cr of Object.values(caseResults)) {
+      for (const uc of strengthCombos) {
+        const cr = caseResults[uc.id];
+        if (!cr) continue;
         const d = cr.displacements[j.id];
         const r = cr.reactions[j.id];
         if (d) {
@@ -2390,7 +2503,7 @@ export function solveStructure3D(
       const firstFf = caseResults[selectedCombo.id]?.frameForces[fId];
       if (!firstFf) continue;
       const stations: FrameStationResult[] = firstFf.stations.map((st, sIdx) => {
-        let ax = 0, sh = 0, shZ = 0, tor = 0, mom = 0, momY = 0, def = 0, defZ = 0;
+        let ax = 0, sh = 0, shZ = 0, tor = 0, mom = 0, momY = 0, def = 0, defZ = 0, relDef = 0, relDefZ = 0;
         for (const uc of strengthCombos) {
           const s = caseResults[uc.id]?.frameForces[fId]?.stations[sIdx];
           if (!s) continue;
@@ -2402,8 +2515,10 @@ export function solveStructure3D(
           momY = pickAbsMax(momY, s.momentY || 0);
           def = pickAbsMax(def, s.deflection);
           defZ = pickAbsMax(defZ, s.deflectionZ || 0);
+          relDef = pickAbsMax(relDef, s.relDeflection ?? s.deflection);
+          relDefZ = pickAbsMax(relDefZ, s.relDeflectionZ ?? s.deflectionZ ?? 0);
         }
-        return { x: st.x, axial: ax, shear: sh, shearZ: shZ, torsion: tor, moment: mom, momentY: momY, deflection: def, deflectionZ: defZ };
+        return { x: st.x, axial: ax, shear: sh, shearZ: shZ, torsion: tor, moment: mom, momentY: momY, deflection: def, deflectionZ: defZ, relDeflection: relDef, relDeflectionZ: relDefZ };
       });
       envFrameForces[fId] = {
         frameId: fId,
@@ -2417,6 +2532,7 @@ export function solveStructure3D(
         maxMomentY: Math.max(...strengthCombos.map((uc) => caseResults[uc.id]?.frameForces[fId]?.maxMomentY || 0)),
         maxTorsion: Math.max(...strengthCombos.map((uc) => caseResults[uc.id]?.frameForces[fId]?.maxTorsion || 0)),
         maxDeflection: Math.max(...strengthCombos.map((uc) => caseResults[uc.id]?.frameForces[fId]?.maxDeflection || 0)),
+        maxRelDeflection: Math.max(...strengthCombos.map((uc) => caseResults[uc.id]?.frameForces[fId]?.maxRelDeflection ?? caseResults[uc.id]?.frameForces[fId]?.maxDeflection ?? 0)),
         design: governingDesignByFrame[fId],
       };
     }
@@ -2434,7 +2550,7 @@ export function solveStructure3D(
   // Modal & Story Drift checks
   const runModal = solverOptions?.runModal !== false;
   const { modalResults, massSummary } = runModal
-    ? runModalAnalysis(joints, frames, slabs, materials, sections, K_elastic, solverLockedDofs, isPlanarXY, isPlanarZY, solveReducedMulti)
+    ? runModalAnalysis(joints, frames, slabs, materials, sections, loadCases, K_elastic, solverLockedDofs, isPlanarXY, isPlanarZY, solveReducedMulti)
     : { modalResults: [], massSummary: { totalDeadWeightKN: 0, totalSeismicWeightKN: 0, centerOfMass: { x: 0, z: 0 } } };
 
   const storyDrifts = computeStoryDrifts(joints, caseResults, selectedCombo.id, loadCases, combosToSolve);
