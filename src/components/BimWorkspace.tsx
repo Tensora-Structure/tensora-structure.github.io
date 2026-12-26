@@ -49,6 +49,7 @@ import type {
 } from '../types';
 import type { FoundationReport } from '../lib/foundationEngine';
 import {
+  BIM_LOD_LEVELS,
   CONSTRUCTION_PHASES,
   type BimArchElement,
   type BimCategory,
@@ -56,6 +57,7 @@ import {
   type BimColorMode,
   type BimElement,
   type BimIssue,
+  type BimLodLevel,
   type BimMeasurePoint,
   type BimRevisionSnapshot,
   type BimSectionCut,
@@ -68,6 +70,7 @@ import {
 import { buildBimModel, generateIfcGlobalId } from '../bim/modelBuilder';
 import {
   exportIdsXml,
+  exportToCobieCsv,
   exportToSamJson,
   importFromIFCX,
   importIssuesFromBcfJson,
@@ -201,11 +204,12 @@ export default function BimWorkspace({
     setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 3200);
   };
 
-  // Editable project metadata
+  // Editable project metadata & target vertical BIM LOD (100 → 500)
   const [projectName, setProjectName] = useState('Tensora Structural Project');
   const [siteName, setSiteName] = useState('Default Project Site');
   const [buildingName, setBuildingName] = useState('Primary Building');
   const [authorName, setAuthorName] = useState('Tensora Structure BIM Studio');
+  const [targetLod, setTargetLod] = useState<BimLodLevel>(350);
 
   // Undo / Redo stack for architectural & MEP authoring
   const [undoStack, setUndoStack] = useState<BimArchElement[][]>([]);
@@ -267,8 +271,9 @@ export default function BimWorkspace({
         siteName,
         buildingName,
         author: authorName,
+        targetLod,
       }),
-    [joints, frames, slabs, materials, sections, results, gridSettings, fdnReport, footingDepthMm, archElements, importedElements, bimMaterials, bimAssemblies, projectName, siteName, buildingName, authorName]
+    [joints, frames, slabs, materials, sections, results, gridSettings, fdnReport, footingDepthMm, archElements, importedElements, bimMaterials, bimAssemblies, projectName, siteName, buildingName, authorName, targetLod]
   );
 
   // Panel / Viewport state
@@ -419,6 +424,21 @@ export default function BimWorkspace({
   const [pStories, setPStories] = useState('3');
   const [pRoofType, setPRoofType] = useState<'flat' | 'gable' | 'shed'>('flat');
   const [pIncludePiles, setPIncludePiles] = useState(false);
+  const [pTargetLod, setPTargetLod] = useState<BimLodLevel>(500);
+
+  const applyTargetLod = (lod: BimLodLevel) => {
+    setTargetLod(lod);
+    if (lod >= 400) setShowConnections(true);
+    setIdsRules((prev) =>
+      prev.map((r) => {
+        if (r.id === 'IDS_LOD400_FAB_MARK') return { ...r, enabled: lod >= 400 };
+        if (r.id === 'IDS_LOD500_ASSET_TAG' || r.id === 'IDS_LOD500_VERIFIED') return { ...r, enabled: lod >= 500 };
+        return r;
+      })
+    );
+    const meta = BIM_LOD_LEVELS.find((l) => l.level === lod);
+    if (meta) notify(`${meta.code}: ${meta.label}`);
+  };
 
   const hiddenElementIds = useMemo(() => {
     const out = new Set<string>(manuallyHiddenIds);
@@ -586,7 +606,7 @@ export default function BimWorkspace({
       format: 'TENSORA-BIM-PROJECT',
       version: '2.0',
       savedAt: new Date().toISOString(),
-      metadata: { projectName, siteName, buildingName, authorName },
+      metadata: { projectName, siteName, buildingName, authorName, targetLod },
       archElements,
       bimMaterials,
       bimAssemblies,
@@ -605,6 +625,9 @@ export default function BimWorkspace({
         if (data.metadata.siteName) setSiteName(String(data.metadata.siteName));
         if (data.metadata.buildingName) setBuildingName(String(data.metadata.buildingName));
         if (data.metadata.authorName) setAuthorName(String(data.metadata.authorName));
+        if ([100, 200, 300, 350, 400, 500].includes(Number(data.metadata.targetLod))) {
+          applyTargetLod(Number(data.metadata.targetLod) as BimLodLevel);
+        }
       }
       if (Array.isArray(data.archElements)) mutateArch(() => data.archElements);
       if (Array.isArray(data.bimMaterials)) setBimMaterials(data.bimMaterials);
@@ -911,8 +934,10 @@ export default function BimWorkspace({
       stories: Math.max(1, parseInt(pStories, 10) || 3),
       roofType: pRoofType,
       includePiles: pIncludePiles,
+      targetLod: pTargetLod,
     });
     mutateArch(() => gen.archElements);
+    applyTargetLod(gen.targetLod);
     if (transferToStructural) {
       onTransferStructuralModel(gen.structural);
       notify(`Generated "${gen.name}" & transferred frame to DSM solver!`);
@@ -1048,7 +1073,20 @@ export default function BimWorkspace({
           ))}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <div className="flex items-center bg-white border border-[#C4D3E3] rounded-sm p-0.5 mr-1" title="Vertical Building BIM Level of Development (LOD 100–500)">
+            {BIM_LOD_LEVELS.map((l) => (
+              <button
+                key={l.level}
+                type="button"
+                onClick={() => applyTargetLod(l.level)}
+                title={`${l.code} — ${l.label}: ${l.description}`}
+                className={`px-1.5 py-0.5 text-[9px] font-mono font-bold rounded-xs cursor-pointer ${targetLod === l.level ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                {l.level}
+              </button>
+            ))}
+          </div>
           <button type="button" disabled={undoStack.length === 0} onClick={handleUndo} className="p-1 bg-white border border-[#C4D3E3] rounded-sm disabled:opacity-40 cursor-pointer" title="Undo (Ctrl+Z)"><Undo2 className="w-3 h-3" /></button>
           <button type="button" disabled={redoStack.length === 0} onClick={handleRedo} className="p-1 bg-white border border-[#C4D3E3] rounded-sm disabled:opacity-40 cursor-pointer" title="Redo (Ctrl+Y)"><Redo2 className="w-3 h-3" /></button>
           <button type="button" onClick={handleSaveProjectJson} className="px-1.5 py-0.5 bg-white border border-[#C4D3E3] rounded-sm text-[9.5px] font-bold flex items-center gap-1 cursor-pointer" title="Save .tensora-bim.json"><Save className="w-3 h-3" /> Save</button>
@@ -1085,6 +1123,7 @@ export default function BimWorkspace({
                 <option value="storey">Color: Storey</option>
                 <option value="designRatio">Color: Design U.C.</option>
                 <option value="clash">Color: Clashes</option>
+                <option value="asBuilt">Color: As-Built (LOD 500)</option>
               </select>
               <div className="flex items-center gap-1 bg-white border border-[#D1D1D1] rounded-sm px-1 py-0.5">
                 <Layers className="w-3 h-3 text-slate-500" />
@@ -1367,6 +1406,7 @@ export default function BimWorkspace({
                   showRebar={showRebar} showConnections={showConnections} showLevels={showLevels}
                   xrayMode={xrayMode} sunEnabled={sunEnabled} sunAzimuth={sunAzimuth} sunElevation={sunElevation}
                   activePhaseMax={activePhaseMax}
+                  targetLod={targetLod}
                 />
               )}
 
@@ -1380,7 +1420,7 @@ export default function BimWorkspace({
                   }}
                   className="px-1.5 py-0.5 bg-[#004A99] text-white font-bold rounded-sm flex items-center gap-1 cursor-pointer"
                 >
-                  {isPlaying4D ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />} 4D
+                  {isPlaying4D ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />} 4D Vertical
                 </button>
                 <input
                   type="range"
@@ -1422,10 +1462,11 @@ export default function BimWorkspace({
                             <button type="button" onClick={() => { navigator.clipboard?.writeText(selectedElement.globalId); setCopiedGuid(true); setTimeout(() => setCopiedGuid(false), 1200); }} className="text-[#004A99] cursor-pointer"><Copy className="w-2.5 h-2.5 inline" /> {copiedGuid ? 'OK' : 'GUID'}</button>
                           </div>
                           <div className="grid grid-cols-2 gap-1 text-[9px] pt-1 border-t border-[#BDD1E5]">
-                            <div>Disc: <strong>{selectedElement.discipline}</strong></div>
+                            <div>LOD: <strong className="text-emerald-700">LOD {selectedElement.lodLevel ?? targetLod}</strong></div>
                             <div>Phase: <strong>{selectedElement.phase?.split('-')[1] || '3'}</strong></div>
-                            <div>Mat: <strong className="truncate">{selectedElement.materialName}</strong></div>
+                            <div>Disc: <strong>{selectedElement.discipline}</strong></div>
                             <div>Fire: <strong>{selectedElement.fireRating || 'N/A'}</strong></div>
+                            <div className="col-span-2 truncate">Mat: <strong>{selectedElement.materialName}</strong></div>
                           </div>
                           <div className="flex gap-1 pt-1">
                             {(selectedElement.linkedFrameId || selectedElement.linkedSlabId || selectedElement.linkedJointId) && onJumpToStructuralMember && (
@@ -1474,6 +1515,14 @@ export default function BimWorkspace({
                                   <div><label className="text-[8.5px] text-slate-500 block">Width (m)</label><input type="number" step="0.1" value={selectedArch.width ?? 1.2} onChange={(e) => handlePatchSelectedArch({ width: parseFloat(e.target.value) || 1 })} className="w-full" /></div>
                                 </>
                               )}
+                              {targetLod >= 500 && (
+                                <>
+                                  <div><label className="text-[8.5px] text-slate-500 block">Asset Tag (500)</label><input type="text" value={selectedArch.assetTag ?? selectedElement.asBuilt?.assetTag ?? ''} onChange={(e) => handlePatchSelectedArch({ assetTag: e.target.value })} className="w-full font-mono" /></div>
+                                  <div><label className="text-[8.5px] text-slate-500 block">Manufacturer</label><input type="text" value={selectedArch.manufacturer ?? selectedElement.asBuilt?.manufacturer ?? ''} onChange={(e) => handlePatchSelectedArch({ manufacturer: e.target.value })} className="w-full" /></div>
+                                  <div><label className="text-[8.5px] text-slate-500 block">QA Status</label><select value={selectedArch.inspectionStatus ?? selectedElement.asBuilt?.inspectionStatus ?? 'Verified'} onChange={(e) => handlePatchSelectedArch({ inspectionStatus: e.target.value as 'Verified' | 'Deviation' | 'Pending' })} className="w-full"><option value="Verified">Verified</option><option value="Deviation">Deviation</option><option value="Pending">Pending</option></select></div>
+                                  <div><label className="text-[8.5px] text-slate-500 block">Dev (mm)</label><input type="number" step="0.5" value={selectedArch.deviationMm ?? selectedElement.asBuilt?.deviationMm ?? 0} onChange={(e) => handlePatchSelectedArch({ deviationMm: parseFloat(e.target.value) || 0 })} className="w-full font-mono" /></div>
+                                </>
+                              )}
                             </div>
                           </div>
                         )}
@@ -1502,11 +1551,13 @@ export default function BimWorkspace({
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 font-mono text-[9.5px]">
                           <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Elements</div><strong>{model.stats.totalElements}</strong></div>
+                          <div className="bg-emerald-50 p-1.5 border border-emerald-200 rounded-sm"><div className="text-[8.5px] text-emerald-700 font-sans">Target LOD</div><strong className="text-emerald-900">LOD {model.stats.targetLod}</strong></div>
                           <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">MEP Items</div><strong>{model.stats.mepCount}</strong></div>
                           <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Concrete</div><strong>{model.stats.totalConcreteM3} m³</strong></div>
-                          <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Steel</div><strong>{model.stats.totalSteelKg} kg</strong></div>
+                          <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Steel / Rebar</div><strong>{model.stats.totalSteelKg} / {model.stats.totalRebarKg} kg</strong></div>
+                          <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">As-Built QA</div><strong>{model.stats.verifiedAsBuiltCount}/{model.stats.assetTaggedCount}</strong></div>
                           <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Carbon</div><strong>{(model.stats.totalEmbodiedCarbonKgCO2e / 1000).toFixed(2)} t</strong></div>
-                          <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Est. Cost</div><strong>₹{(model.stats.totalEstimatedCostINR / 1e5).toFixed(2)} L</strong></div>
+                          <div className="bg-slate-50 p-1.5 border border-[#D1D1D1] rounded-sm"><div className="text-[8.5px] text-slate-500 font-sans">Est. Cost (5D)</div><strong>₹{(model.stats.totalEstimatedCostINR / 1e5).toFixed(2)} L</strong></div>
                         </div>
                       </div>
                     )
@@ -1595,6 +1646,7 @@ export default function BimWorkspace({
                           <button type="button" onClick={() => handleExportGlb(false)} className="py-1 bg-white border border-[#D1D1D1] font-bold rounded-sm cursor-pointer">glTF (JSON)</button>
                           <button type="button" onClick={handleExportObj} className="py-1 bg-white border border-[#D1D1D1] font-bold rounded-sm cursor-pointer">OBJ Mesh</button>
                           <button type="button" onClick={handleExportSamJson} className="py-1 bg-white border border-[#D1D1D1] font-bold rounded-sm cursor-pointer">SAM-JSON</button>
+                          <button type="button" onClick={() => downloadTextFile(exportToCobieCsv(model), `${projectName.replace(/\s+/g, '_')}_COBie_LOD${targetLod}.csv`, 'text/csv')} className="col-span-2 py-1 bg-emerald-800 text-white font-bold rounded-sm cursor-pointer">COBie Handover CSV (LOD 500)</button>
                         </div>
                         <div className="grid grid-cols-2 gap-1 pt-1">
                           <button type="button" onClick={() => fileInputRef.current?.click()} className="py-1 bg-emerald-700 text-white font-bold rounded-sm cursor-pointer"><Upload className="w-2.5 h-2.5 inline" /> Import IFC</button>
@@ -1746,13 +1798,15 @@ export default function BimWorkspace({
       {/* MODE 4: SCHEDULES, COST & CARBON */}
       {studioMode === 'schedules' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5">
-            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2.5"><div className="text-[9px] text-slate-500 uppercase font-bold">Elements</div><div className="text-lg font-bold font-mono text-[#004A99]">{model.stats.totalElements}</div></div>
-            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2.5"><div className="text-[9px] text-slate-500 uppercase font-bold">MEP Items</div><div className="text-lg font-bold font-mono text-cyan-700">{model.stats.mepCount}</div></div>
-            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2.5"><div className="text-[9px] text-slate-500 uppercase font-bold">GFA</div><div className="text-lg font-bold font-mono">{model.stats.totalGrossFloorAreaM2} m²</div></div>
-            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2.5"><div className="text-[9px] text-slate-500 uppercase font-bold">Concrete / Steel</div><div className="text-xs font-bold font-mono mt-1">{model.stats.totalConcreteM3}m³ / {model.stats.totalSteelKg}kg</div></div>
-            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2.5"><div className="text-[9px] text-slate-500 uppercase font-bold">Carbon</div><div className="text-lg font-bold font-mono text-emerald-700">{(model.stats.totalEmbodiedCarbonKgCO2e / 1000).toFixed(2)} t</div></div>
-            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2.5"><div className="text-[9px] text-slate-500 uppercase font-bold">Est. Cost</div><div className="text-lg font-bold font-mono text-amber-800">₹{(model.stats.totalEstimatedCostINR / 1e5).toFixed(2)}L</div></div>
+          <div className="grid grid-cols-2 md:grid-cols-8 gap-2">
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">Elements</div><div className="text-base font-bold font-mono text-[#004A99]">{model.stats.totalElements}</div></div>
+            <div className="bg-emerald-50 border border-emerald-200 rounded-sm p-2"><div className="text-[8.5px] text-emerald-700 uppercase font-bold">Target LOD</div><div className="text-base font-bold font-mono text-emerald-900">{model.stats.targetLod}</div></div>
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">MEP Items</div><div className="text-base font-bold font-mono text-cyan-700">{model.stats.mepCount}</div></div>
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">GFA</div><div className="text-base font-bold font-mono">{model.stats.totalGrossFloorAreaM2} m²</div></div>
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">Rebar (400)</div><div className="text-xs font-bold font-mono mt-1">{model.stats.totalRebarKg} kg</div></div>
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">As-Built (500)</div><div className="text-xs font-bold font-mono mt-1 text-emerald-700">{model.stats.verifiedAsBuiltCount}/{model.stats.assetTaggedCount}</div></div>
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">Carbon</div><div className="text-base font-bold font-mono text-emerald-700">{(model.stats.totalEmbodiedCarbonKgCO2e / 1000).toFixed(2)} t</div></div>
+            <div className="bg-white border border-[#D1D1D1] rounded-sm p-2"><div className="text-[8.5px] text-slate-500 uppercase font-bold">5D Est. Cost</div><div className="text-base font-bold font-mono text-amber-800">₹{(model.stats.totalEstimatedCostINR / 1e5).toFixed(2)}L</div></div>
           </div>
           <div className="bg-white border border-[#D1D1D1] rounded-sm overflow-hidden">
             <div className="bg-[#F0F0F0] border-b border-[#D1D1D1] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
@@ -1764,6 +1818,7 @@ export default function BimWorkspace({
               </div>
               <div className="flex gap-1.5">
                 <button type="button" onClick={() => downloadTextFile([`Group,Count,Area_m2,Volume_m3,Weight_kg,Carbon_kgCO2e,Cost_INR`, ...scheduleRows.map((r) => `"${r.label.replace(/"/g, '""')}",${r.count},${r.area.toFixed(2)},${r.volume.toFixed(3)},${r.weight.toFixed(1)},${r.carbon.toFixed(1)},${Math.round(r.cost)}`)].join('\n'), `Tensora_Schedule_${scheduleGroupBy}.csv`, 'text/csv')} className="px-2 py-0.5 bg-emerald-700 text-white rounded-sm text-[9.5px] font-bold cursor-pointer">CSV</button>
+                <button type="button" onClick={() => downloadTextFile(exportToCobieCsv(model), `${projectName.replace(/\s+/g, '_')}_COBie_LOD${targetLod}.csv`, 'text/csv')} className="px-2 py-0.5 bg-[#004A99] text-white rounded-sm text-[9.5px] font-bold cursor-pointer">COBie CSV</button>
                 <button type="button" onClick={() => downloadTextFile(JSON.stringify(scheduleRows, null, 2), `Tensora_Schedule_${scheduleGroupBy}.json`, 'application/json')} className="px-2 py-0.5 bg-white border border-[#D1D1D1] rounded-sm text-[9.5px] font-bold cursor-pointer">JSON</button>
               </div>
             </div>
@@ -1789,12 +1844,16 @@ export default function BimWorkspace({
       {studioMode === 'parametric' && (
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
           <div className="bg-white border border-[#D1D1D1] rounded-sm p-3 space-y-3">
-            <div className="font-bold text-[#004A99] uppercase text-[11px] border-b border-[#EAEAEA] pb-1.5">Parametric Building Generators</div>
-            <div className="grid grid-cols-5 gap-2 text-[10px]">
+            <div className="border-b border-[#EAEAEA] pb-1.5">
+              <div className="font-bold text-[#004A99] uppercase text-[11px]">Vertical Building Generators (LOD 100 → 500)</div>
+              <div className="text-[9.5px] text-slate-500">Strictly vertical multi-storey BIM: piles → superstructure → envelope → vertical MEP risers → fabrication → as-built handover.</div>
+            </div>
+            <div className="grid grid-cols-6 gap-2 text-[10px]">
               <div><label className="text-[9px] text-slate-500 block">Bays X</label><input type="number" min="1" max="8" value={pBaysX} onChange={(e) => setPBaysX(e.target.value)} className="w-full" /></div>
               <div><label className="text-[9px] text-slate-500 block">Bays Z</label><input type="number" min="1" max="6" value={pBaysZ} onChange={(e) => setPBaysZ(e.target.value)} className="w-full" /></div>
               <div><label className="text-[9px] text-slate-500 block">Stories</label><input type="number" min="1" max="10" value={pStories} onChange={(e) => setPStories(e.target.value)} className="w-full" /></div>
               <div><label className="text-[9px] text-slate-500 block">Roof</label><select value={pRoofType} onChange={(e) => setPRoofType(e.target.value as 'flat' | 'gable' | 'shed')} className="w-full"><option value="flat">Flat</option><option value="gable">Gable</option><option value="shed">Shed</option></select></div>
+              <div><label className="text-[9px] text-emerald-700 font-bold block">Target LOD</label><select value={pTargetLod} onChange={(e) => setPTargetLod(parseInt(e.target.value, 10) as BimLodLevel)} className="w-full font-mono font-bold border-emerald-400">{BIM_LOD_LEVELS.map((l) => <option key={l.level} value={l.level}>{l.code} ({l.shortLabel})</option>)}</select></div>
               <label className="flex items-center gap-1 mt-3 font-semibold cursor-pointer"><input type="checkbox" checked={pIncludePiles} onChange={(e) => setPIncludePiles(e.target.checked)} /> Piles</label>
             </div>
             <div className="space-y-2">

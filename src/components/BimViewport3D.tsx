@@ -6,6 +6,7 @@ import type {
   BimClash,
   BimColorMode,
   BimElement,
+  BimLodLevel,
   BimMeasurePoint,
   BimModel,
   BimSectionCut,
@@ -54,6 +55,7 @@ interface BimViewport3DProps {
   sunAzimuth?: number;
   sunElevation?: number;
   activePhaseMax?: number;
+  targetLod?: BimLodLevel;
 }
 
 function getDesignRatioColor(ratio?: number): string {
@@ -247,10 +249,11 @@ export default function BimViewport3D({
   sunAzimuth = 45,
   sunElevation = 48,
   activePhaseMax = 6,
+  targetLod = 350,
 }: BimViewport3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [hoverInfo, setHoverInfo] = useState<{ name: string; category: string; x: number; y: number } | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ name: string; category: string; badge?: string; x: number; y: number } | null>(null);
 
   // Refs for persistent Three.js objects
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -455,6 +458,7 @@ export default function BimViewport3D({
         setHoverInfo({
           name: nextMesh.userData.bimName || nextMesh.userData.bimId,
           category: nextMesh.userData.bimCategory || '',
+          badge: nextMesh.userData.bimBadge || undefined,
           x: ev.clientX - res.rect.left,
           y: ev.clientY - res.rect.top,
         });
@@ -694,10 +698,63 @@ export default function BimViewport3D({
 
     const planes = clipPlanesRef.current;
 
+    // LOD 100: Conceptual vertical storey massing blocks only
+    if (targetLod === 100) {
+      const bb = model.bbox;
+      const spanX = Math.max(4, bb.max.x - bb.min.x);
+      const spanZ = Math.max(4, bb.max.z - bb.min.z);
+      const cx = (bb.min.x + bb.max.x) * 0.5;
+      const cz = (bb.min.z + bb.max.z) * 0.5;
+      if (bb.min.y < -0.2) {
+        const subH = Math.min(10, Math.abs(bb.min.y));
+        const subGeo = new THREE.BoxGeometry(spanX, subH, spanZ);
+        const subMat = new THREE.MeshStandardMaterial({
+          color: '#92400e',
+          roughness: 0.85,
+          transparent: true,
+          opacity: xrayMode ? 0.25 : 0.72,
+          clippingPlanes: planes,
+        });
+        const subMesh = new THREE.Mesh(subGeo, subMat);
+        subMesh.position.set(cx, -subH * 0.5, cz);
+        subMesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(subGeo), new THREE.LineBasicMaterial({ color: '#451a03', clippingPlanes: planes })));
+        group.add(subMesh);
+      }
+      model.storeys.forEach((st, idx) => {
+        if (st.elementIds.length > 0 && st.elementIds.every((id) => hiddenElementIds.has(id))) return;
+        const h = Math.max(2.4, st.height || 3.2);
+        const geo = new THREE.BoxGeometry(spanX, h - 0.04, spanZ);
+        const mat = new THREE.MeshStandardMaterial({
+          color: colorMode === 'storey' ? getStoreyColor(idx) : '#60a5fa',
+          roughness: 0.65,
+          transparent: true,
+          opacity: xrayMode ? 0.22 : 0.74,
+          clippingPlanes: planes,
+        });
+        const block = new THREE.Mesh(geo, mat);
+        block.position.set(cx, st.elevation + h * 0.5 + explodeFactor * idx * 2.5, cz);
+        block.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: '#004A99', clippingPlanes: planes })));
+        block.userData = {
+          bimId: st.id,
+          bimName: `${st.name} (Conceptual Mass)`,
+          bimCategory: 'IfcBuildingStorey',
+          bimBadge: `LOD 100 · ${(spanX * spanZ).toFixed(0)} m²`,
+          selectedId: selectedElementId,
+          baseEmissive: 0x000000,
+        };
+        group.add(block);
+        pickablesRef.current.push(block);
+      });
+      return;
+    }
+
     for (const el of model.elements) {
       if (hiddenElementIds.has(el.id)) continue;
       if (el.category === 'IfcSpace' && !showSpaces) continue;
       if ((el.phaseOrder ?? 3) > activePhaseMax) continue;
+      // LOD gating: omit openings at LOD 200 and omit MEP below LOD 350
+      if (targetLod <= 200 && (el.category === 'IfcDoor' || el.category === 'IfcWindow')) continue;
+      if (targetLod < 350 && el.discipline === 'MEP') continue;
 
       const storeyIdx = storeyIndexMap.get(el.storeyId) ?? 0;
       const explodeY = explodeFactor * storeyIdx * 2.5;
@@ -731,6 +788,16 @@ export default function BimViewport3D({
         } else {
           hex = '#cbd5e1';
           opacity = 0.25;
+          transparent = true;
+        }
+      } else if (colorMode === 'asBuilt') {
+        if (el.asBuilt?.inspectionStatus === 'Verified') {
+          hex = '#16a34a';
+        } else if (el.asBuilt?.inspectionStatus === 'Deviation') {
+          hex = el.asBuilt.deviationMm > 20 ? '#dc2626' : '#ea580c';
+        } else {
+          hex = '#94a3b8';
+          opacity = el.category === 'IfcSpace' ? 0.12 : 0.45;
           transparent = true;
         }
       }
@@ -785,14 +852,25 @@ export default function BimViewport3D({
 
       let mesh: THREE.Mesh | null = null;
 
+      const connActive = showConnections || targetLod >= 400;
+
       if (el.geomType === 'extrudedMember' && el.start && el.end) {
         const { ex, ey, ez, len } = buildMemberBasis(el.start, el.end, el.rollAngleDeg || 0);
-        const profileShape = buildProfileShape(el.profile);
-        const geom = new THREE.ExtrudeGeometry(profileShape, {
-          depth: len,
-          bevelEnabled: false,
-          curveSegments: 14,
-        });
+        let geom: THREE.BufferGeometry;
+        if (targetLod <= 200) {
+          // Schematic bounding prism at LOD 200
+          const pw = Math.max(0.1, el.profile?.width ?? 0.3);
+          const pd = Math.max(0.1, el.profile?.depth ?? 0.3);
+          geom = new THREE.BoxGeometry(pd, pw, len);
+          geom.translate(0, 0, len * 0.5);
+        } else {
+          const profileShape = buildProfileShape(el.profile);
+          geom = new THREE.ExtrudeGeometry(profileShape, {
+            depth: len,
+            bevelEnabled: false,
+            curveSegments: 14,
+          });
+        }
         mesh = new THREE.Mesh(geom, mat);
         // Basis matrix maps local (x -> ey, y -> ez, z -> ex)
         const basis = new THREE.Matrix4().makeBasis(ey, ez, ex);
@@ -800,8 +878,8 @@ export default function BimViewport3D({
         mesh.position.set(el.start.x, el.start.y + explodeY, el.start.z);
         addEdgeOverlay(geom, mesh);
 
-        // Steel column base plate + 4 anchor bolts detail preview at ground elevation
-        if (showConnections && el.category === 'IfcColumn' && el.materialType === 'Steel' && Math.min(el.start.y, el.end.y) <= 0.05) {
+        // Steel column base plate + 4 anchor bolts detail (LOD 400 or Conn toggle)
+        if (targetLod >= 300 && connActive && el.category === 'IfcColumn' && el.materialType === 'Steel' && Math.min(el.start.y, el.end.y) <= 0.05) {
           const bpW = (el.profile?.width ?? 0.25) + 0.16;
           const bpD = (el.profile?.depth ?? 0.3) + 0.18;
           const bpGeo = new THREE.BoxGeometry(bpW, 0.025, bpD);
@@ -825,14 +903,14 @@ export default function BimViewport3D({
           group.add(bp);
         }
 
-        // Steel beam end-plate + bolts preview
-        if (showConnections && el.category === 'IfcBeam' && el.materialType === 'Steel') {
+        // Steel beam end-plate + brace gusset plates (LOD 400 or Conn toggle)
+        if (targetLod >= 300 && connActive && (el.category === 'IfcBeam' || el.category === 'IfcMember') && el.materialType === 'Steel') {
           const epW = (el.profile?.width ?? 0.15) + 0.06;
           const epH = (el.profile?.depth ?? 0.3) + 0.08;
-          const epGeo = new THREE.BoxGeometry(epH, epW, 0.02);
-          const epMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.75, roughness: 0.3, clippingPlanes: planes });
+          const epGeo = new THREE.BoxGeometry(epH, epW, 0.022);
+          const epMat = new THREE.MeshStandardMaterial({ color: el.category === 'IfcMember' ? '#92400e' : '#334155', metalness: 0.75, roughness: 0.3, clippingPlanes: planes });
           const bMat = new THREE.Matrix4().makeBasis(ey, ez, ex);
-          [0.01, len - 0.01].forEach((offset) => {
+          [0.012, len - 0.012].forEach((offset) => {
             const ep = new THREE.Mesh(epGeo, epMat);
             ep.quaternion.setFromRotationMatrix(bMat);
             ep.position.set(
@@ -897,6 +975,23 @@ export default function BimViewport3D({
         mesh = new THREE.Mesh(geom, mat);
         mesh.position.set(0, el.bbox.min.y + explodeY, 0);
         addEdgeOverlay(geom, mesh);
+
+        // LOD 400 slab rebar mesh preview when Rebar toggle is active
+        if (showRebar && el.materialType === 'Concrete') {
+          const rMat = new THREE.LineBasicMaterial({ color: '#b91c1c', clippingPlanes: planes });
+          const midY = el.bbox.min.y + thickness * 0.5 + explodeY;
+          const x0 = el.bbox.min.x + 0.06;
+          const x1 = el.bbox.max.x - 0.06;
+          const z0 = el.bbox.min.z + 0.06;
+          const z1 = el.bbox.max.z - 0.06;
+          const linePts: THREE.Vector3[] = [];
+          const step = 0.45;
+          for (let rx = x0; rx <= x1; rx += step) linePts.push(new THREE.Vector3(rx, midY, z0), new THREE.Vector3(rx, midY, z1));
+          for (let rz = z0; rz <= z1; rz += step) linePts.push(new THREE.Vector3(x0, midY, rz), new THREE.Vector3(x1, midY, rz));
+          if (linePts.length >= 2) {
+            group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(linePts), rMat));
+          }
+        }
       } else if (el.geomType === 'wall' && el.wallStart && el.wallEnd) {
         const len = Math.hypot(el.wallEnd.x - el.wallStart.x, el.wallEnd.z - el.wallStart.z);
         const h = el.wallHeight ?? 3.2;
@@ -907,7 +1002,7 @@ export default function BimViewport3D({
         shape.lineTo(len, h);
         shape.lineTo(0, h);
         shape.closePath();
-        if (el.openings && el.openings.length > 0) {
+        if (targetLod >= 300 && el.openings && el.openings.length > 0) {
           for (const op of el.openings) {
             const u0 = Math.max(0.05, op.uCenter - op.width * 0.5);
             const u1 = Math.min(len - 0.05, op.uCenter + op.width * 0.5);
@@ -932,8 +1027,8 @@ export default function BimViewport3D({
         mesh.position.set(el.wallStart.x, el.wallStart.y + explodeY, el.wallStart.z);
         addEdgeOverlay(geom, mesh);
 
-        // Curtain wall mullions for authentic architectural detail
-        if (el.category === 'IfcCurtainWall') {
+        // Curtain wall mullions (LOD 300+)
+        if (targetLod >= 300 && el.category === 'IfcCurtainWall') {
           const mulMat = new THREE.MeshStandardMaterial({
             color: '#1e293b',
             metalness: 0.65,
@@ -969,6 +1064,22 @@ export default function BimViewport3D({
         mesh.rotation.y = -Math.atan2(el.wallEnd.z - el.wallStart.z, el.wallEnd.x - el.wallStart.x);
         mesh.position.set(el.wallStart.x + ux * u, el.wallStart.y + v0 + hOp * 0.5 + explodeY, el.wallStart.z + uz * u);
         addEdgeOverlay(geom, mesh, '#0f172a', 0.6);
+
+        // LOD 400 perimeter frame bars around doors/windows
+        if (targetLod >= 400) {
+          const fMat = new THREE.MeshStandardMaterial({ color: el.category === 'IfcDoor' ? '#451a03' : '#1e293b', metalness: 0.45, roughness: 0.4, clippingPlanes: planes });
+          const fw = 0.05;
+          const fd = thick + 0.08;
+          const topB = new THREE.Mesh(new THREE.BoxGeometry(wOp + fw, fw, fd), fMat);
+          topB.position.set(0, hOp * 0.5, 0);
+          const botB = new THREE.Mesh(new THREE.BoxGeometry(wOp + fw, fw, fd), fMat);
+          botB.position.set(0, -hOp * 0.5, 0);
+          const lB = new THREE.Mesh(new THREE.BoxGeometry(fw, hOp, fd), fMat);
+          lB.position.set(-wOp * 0.5, 0, 0);
+          const rB = new THREE.Mesh(new THREE.BoxGeometry(fw, hOp, fd), fMat);
+          rB.position.set(wOp * 0.5, 0, 0);
+          mesh.add(topB, botB, lB, rB);
+        }
       } else if (el.geomType === 'roof') {
         const spanX = Math.max(0.5, el.bbox.max.x - el.bbox.min.x);
         const spanZ = Math.max(0.5, el.bbox.max.z - el.bbox.min.z);
@@ -999,6 +1110,19 @@ export default function BimViewport3D({
           mesh = new THREE.Mesh(geom, mat);
           mesh.position.set(el.bbox.max.x, baseY, el.bbox.min.z);
           addEdgeOverlay(geom, mesh, '#0f172a', 0.55);
+
+          // LOD 400 ridge cap & roof steel purlins
+          if (targetLod >= 400 && style === 'gable') {
+            const ridgeMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.6, roughness: 0.35, clippingPlanes: planes });
+            const ridge = new THREE.Mesh(new THREE.BoxGeometry(spanX + 0.08, 0.08, 0.16), ridgeMat);
+            ridge.position.set(-spanX * 0.5, pitchH + thick + 0.03, spanZ * 0.5);
+            mesh.add(ridge);
+            for (const frac of [0.22, 0.78]) {
+              const pMesh = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.09, 0.08), ridgeMat);
+              pMesh.position.set(-spanX * 0.5, pitchH * 0.5 + thick * 0.5, spanZ * frac);
+              mesh.add(pMesh);
+            }
+          }
         } else {
           const geom = new THREE.BoxGeometry(spanX, thick, spanZ);
           mesh = new THREE.Mesh(geom, mat);
@@ -1031,7 +1155,16 @@ export default function BimViewport3D({
         mesh.position.set(el.stairOrigin.x, baseY, el.stairOrigin.z);
         mesh.rotation.y = THREE.MathUtils.degToRad(el.stairAngleDeg ?? 0);
 
-        if (shape === 'u-shape') {
+        if (targetLod <= 200) {
+          // Schematic sloped stair ramp at LOD 200
+          const rampLen = Math.hypot(run, rise);
+          const rampGeo = new THREE.BoxGeometry(rampLen, 0.22, w);
+          const ramp = new THREE.Mesh(rampGeo, mat);
+          ramp.position.set(run * 0.5, rise * 0.5, w * 0.5);
+          ramp.rotation.z = Math.atan2(rise, run);
+          addEdgeOverlay(rampGeo, ramp, '#334155', 0.4);
+          mesh.add(ramp);
+        } else if (shape === 'u-shape') {
           const halfSteps = Math.ceil(steps / 2);
           const riserH = rise / steps;
           const fRun = Math.max(1.2, run * 0.72);
@@ -1117,6 +1250,34 @@ export default function BimViewport3D({
         mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ey, ez, ex));
         mesh.position.set(el.start.x, el.start.y + explodeY, el.start.z);
         addEdgeOverlay(geom, mesh, '#0f172a', 0.4);
+
+        // LOD 400 MEP flanges/joint collars & threaded hanger rods
+        if (targetLod >= 400) {
+          const hwMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.75, roughness: 0.3, clippingPlanes: planes });
+          const isVertRun = Math.abs(el.end.y - el.start.y) > Math.max(Math.abs(el.end.x - el.start.x), Math.abs(el.end.z - el.start.z));
+          const flangeCount = Math.min(8, Math.max(2, Math.floor(len / 3.0) + 1));
+          const flGeo = isPipe
+            ? new THREE.CylinderGeometry(Math.max(0.05, (el.mepDiameter ?? 0.12) * 0.78), Math.max(0.05, (el.mepDiameter ?? 0.12) * 0.78), 0.04, 12).rotateX(Math.PI / 2)
+            : new THREE.BoxGeometry(Math.max(0.08, (el.mepHeight ?? 0.25) + 0.05), Math.max(0.12, (el.mepWidth ?? 0.45) + 0.05), 0.04);
+          for (let f = 0; f <= flangeCount; f++) {
+            const fl = new THREE.Mesh(flGeo, hwMat);
+            fl.position.z = (f / Math.max(1, flangeCount)) * len;
+            mesh.add(fl);
+          }
+          if (!isVertRun) {
+            const hangerCount = Math.min(6, Math.max(2, Math.floor(len / 2.6)));
+            const rodGeo = new THREE.CylinderGeometry(0.01, 0.01, 0.48, 6);
+            for (let hi = 1; hi <= hangerCount; hi++) {
+              const frac = hi / (hangerCount + 1);
+              const hx = el.start.x + (el.end.x - el.start.x) * frac;
+              const hy = el.start.y + (el.end.y - el.start.y) * frac + explodeY;
+              const hz = el.start.z + (el.end.z - el.start.z) * frac;
+              const rod = new THREE.Mesh(rodGeo, hwMat);
+              rod.position.set(hx, hy + 0.28, hz);
+              group.add(rod);
+            }
+          }
+        }
       } else {
         const sz = el.boxSize ?? {
           x: Math.max(0.1, el.bbox.max.x - el.bbox.min.x),
@@ -1133,20 +1294,40 @@ export default function BimViewport3D({
       if (mesh) {
         mesh.castShadow = sunEnabled && el.category !== 'IfcSpace';
         mesh.receiveShadow = sunEnabled && el.category !== 'IfcSpace';
+        const badge =
+          targetLod >= 500 && el.asBuilt
+            ? `LOD 500 · ${el.asBuilt.assetTag} (${el.asBuilt.inspectionStatus})`
+            : targetLod >= 400 && el.fabrication
+              ? `LOD 400 · ${el.fabrication.mark}`
+              : `LOD ${targetLod}`;
         mesh.userData = {
           bimId: el.id,
           bimName: el.name,
           bimCategory: el.category,
+          bimBadge: badge,
           selectedId: selectedElementId,
           baseEmissive,
         };
         group.add(mesh);
+
+        // LOD 500 verification beacon in As-Built color mode
+        if (targetLod >= 500 && colorMode === 'asBuilt' && el.asBuilt && el.category !== 'IfcSpace') {
+          const bGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+          const bMat = new THREE.MeshBasicMaterial({
+            color: el.asBuilt.inspectionStatus === 'Verified' ? '#22c55e' : '#f97316',
+            depthTest: false,
+          });
+          const beacon = new THREE.Mesh(bGeo, bMat);
+          beacon.position.set(el.centroid.x, el.bbox.max.y + 0.08 + explodeY, el.centroid.z);
+          group.add(beacon);
+        }
+
         if (el.category !== 'IfcSpace' || showSpaces) {
           pickablesRef.current.push(mesh);
         }
       }
     }
-  }, [model, hiddenElementIds, selectedElementId, colorMode, showEdges, showSpaces, clashes, explodeFactor, showRebar, showConnections, xrayMode, sunEnabled, activePhaseMax]);
+  }, [model, hiddenElementIds, selectedElementId, colorMode, showEdges, showSpaces, clashes, explodeFactor, showRebar, showConnections, xrayMode, sunEnabled, activePhaseMax, targetLod]);
 
   // Render clash intersection markers
   useEffect(() => {
@@ -1288,10 +1469,11 @@ export default function BimViewport3D({
       {hoverInfo && (
         <div
           className="absolute pointer-events-none z-20 bg-white/95 border border-[#004A99] rounded px-2 py-1 shadow text-[10px]"
-          style={{ left: Math.min(hoverInfo.x + 12, (containerRef.current?.clientWidth || 600) - 180), top: Math.max(8, hoverInfo.y - 34) }}
+          style={{ left: Math.min(hoverInfo.x + 12, (containerRef.current?.clientWidth || 600) - 210), top: Math.max(8, hoverInfo.y - 42) }}
         >
           <div className="font-bold text-[#004A99]">{hoverInfo.name}</div>
           <div className="text-[9px] text-slate-500 font-mono">{hoverInfo.category}</div>
+          {hoverInfo.badge && <div className="text-[8.5px] text-emerald-700 font-mono font-bold">{hoverInfo.badge}</div>}
         </div>
       )}
 
@@ -1339,6 +1521,15 @@ export default function BimViewport3D({
             <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#cbd5e1]" />Clear</span>
           </>
         )}
+        {colorMode === 'asBuilt' && (
+          <>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#16a34a]" />Verified</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#ea580c]" />Deviation (≤20mm)</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#dc2626]" />Out of Tol (&gt;20mm)</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#94a3b8]" />Pending/LOD&lt;500</span>
+          </>
+        )}
+        <span className="ml-1 pl-2 border-l border-slate-300 font-mono font-bold text-[#004A99]">LOD {targetLod}</span>
       </div>
 
       {/* Bottom Right Navigation Hint */}

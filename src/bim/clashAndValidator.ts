@@ -237,11 +237,38 @@ export const DEFAULT_IDS_RULES: BimValidationRule[] = [
   {
     id: 'IDS_PHASE_ASSIGNED',
     name: '4D Construction Phase Assigned',
-    specification: '4D Scheduling / BIM Execution Plan',
+    specification: '4D Sequencing / Vertical BIM Plan',
     enabled: true,
     severity: 'Info',
     appliesTo: 'ALL',
     checkType: 'hasPhase',
+  },
+  {
+    id: 'IDS_LOD400_FAB_MARK',
+    name: 'Fabrication Shop Mark Assigned (LOD 400+)',
+    specification: 'LOD 400 Fabrication & Detailing',
+    enabled: false,
+    severity: 'Warning',
+    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcWall', 'IfcCurtainWall', 'IfcRoof', 'IfcStair', 'IfcDuctSegment', 'IfcPipeSegment', 'IfcCableCarrierSegment', 'IfcAirTerminal'],
+    checkType: 'hasFabricationMark',
+  },
+  {
+    id: 'IDS_LOD500_ASSET_TAG',
+    name: 'As-Built Asset Tag & RFID Present (LOD 500)',
+    specification: 'LOD 500 / COBie Facility Handover',
+    enabled: false,
+    severity: 'Error',
+    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcWall', 'IfcCurtainWall', 'IfcDoor', 'IfcWindow', 'IfcRoof', 'IfcStair', 'IfcDuctSegment', 'IfcPipeSegment', 'IfcCableCarrierSegment', 'IfcAirTerminal'],
+    checkType: 'hasAssetTag',
+  },
+  {
+    id: 'IDS_LOD500_VERIFIED',
+    name: 'As-Built Tolerance Verified ≤ 15mm (LOD 500)',
+    specification: 'LOD 500 Field Verification QA',
+    enabled: false,
+    severity: 'Warning',
+    appliesTo: ['IfcColumn', 'IfcBeam', 'IfcMember', 'IfcSlab', 'IfcFooting', 'IfcPile', 'IfcWall', 'IfcCurtainWall', 'IfcRoof', 'IfcStair', 'IfcDuctSegment', 'IfcPipeSegment', 'IfcCableCarrierSegment', 'IfcAirTerminal'],
+    checkType: 'asBuiltVerified',
   },
 ];
 
@@ -350,6 +377,15 @@ export function runIdsValidation(
         }
         case 'hasPhase':
           ok = Boolean(el.phase && el.phaseOrder);
+          break;
+        case 'hasFabricationMark':
+          ok = Boolean(el.fabrication?.mark);
+          break;
+        case 'hasAssetTag':
+          ok = Boolean(el.asBuilt?.assetTag && el.asBuilt?.rfidCode);
+          break;
+        case 'asBuiltVerified':
+          ok = Boolean(el.asBuilt && el.asBuilt.inspectionStatus === 'Verified' && el.asBuilt.deviationMm <= 15);
           break;
       }
       if (!ok) failed.push(el.id);

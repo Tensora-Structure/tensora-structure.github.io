@@ -1,12 +1,13 @@
 import type { Frame, GridSettings, Joint, Material, Section, Slab } from '../types';
 import { STEEL_CATALOG, catalogEntryToSection } from '../lib/steelSections';
-import type { BimArchElement } from './types';
+import type { BimArchElement, BimLodLevel } from './types';
 
 export type ParametricPresetId = 'office_g3' | 'portal_warehouse' | 'villa_g1' | 'tower_pile_g5';
 
 export interface ParametricGenerationResult {
   name: string;
   description: string;
+  targetLod: BimLodLevel;
   archElements: BimArchElement[];
   structural: {
     joints: Joint[];
@@ -26,6 +27,7 @@ export interface ParametricOptions {
   storyHeight?: number;
   includePiles?: boolean;
   roofType?: 'flat' | 'gable' | 'shed';
+  targetLod?: BimLodLevel;
 }
 
 function findSectionId(sections: Section[], matcher: (s: Section) => boolean, fallback: string): string {
@@ -117,6 +119,7 @@ export function generateParametricBuilding(
   const storyH = opts.storyHeight ?? (preset === 'portal_warehouse' ? 6.0 : 3.2);
   const roofType = opts.roofType ?? (preset === 'portal_warehouse' ? 'gable' : preset === 'villa_g1' ? 'shed' : 'flat');
   const includePiles = opts.includePiles ?? preset === 'tower_pile_g5';
+  const targetLod: BimLodLevel = opts.targetLod ?? 350;
 
   const joints: Joint[] = [];
   const frames: Frame[] = [];
@@ -295,7 +298,7 @@ export function generateParametricBuilding(
       }
     );
 
-    if (iy === 0) {
+    if (iy === 0 && targetLod >= 300) {
       archElements.push({
         id: `P_${stamp}_DOOR_MAIN`,
         kind: 'door',
@@ -309,21 +312,23 @@ export function generateParametricBuilding(
       });
     }
 
-    // Ribbon windows along north wall
-    const winCount = Math.max(1, baysX);
-    for (let w = 0; w < winCount; w++) {
-      archElements.push({
-        id: `P_${stamp}_WIN_${iy}_${w}`,
-        kind: 'window',
-        name: `Window L${iy}-${w + 1}`,
-        storeyElevation: elev,
-        hostWallId: northId,
-        offsetAlongWall: (w + 0.5) * bayW,
-        sillHeight: 0.9,
-        width: Math.min(2.2, bayW * 0.45),
-        openingHeight: Math.min(1.4, wallH - 1.2),
-        fireRating: 'EW 30',
-      });
+    // Ribbon windows along north wall (LOD 300+)
+    if (targetLod >= 300) {
+      const winCount = Math.max(1, baysX);
+      for (let w = 0; w < winCount; w++) {
+        archElements.push({
+          id: `P_${stamp}_WIN_${iy}_${w}`,
+          kind: 'window',
+          name: `Window L${iy}-${w + 1}`,
+          storeyElevation: elev,
+          hostWallId: northId,
+          offsetAlongWall: (w + 0.5) * bayW,
+          sillHeight: 0.9,
+          width: Math.min(2.2, bayW * 0.45),
+          openingHeight: Math.min(1.4, wallH - 1.2),
+          fireRating: 'EW 30',
+        });
+      }
     }
 
     // Floor spaces
@@ -338,8 +343,8 @@ export function generateParametricBuilding(
       occupancy: isSteelPreset ? 'Industrial Storage' : preset === 'villa_g1' ? 'Residential' : 'Office',
     });
 
-    // Stair core flight between levels
-    if (stories > 1 && iy < stories) {
+    // Stair core flight between levels (LOD 300+)
+    if (targetLod >= 300 && stories > 1 && iy < stories) {
       archElements.push({
         id: `P_${stamp}_STAIR_${iy}`,
         kind: 'stair',
@@ -353,6 +358,100 @@ export function generateParametricBuilding(
         stairAngleDeg: 0,
       });
     }
+
+    // Horizontal per-floor MEP mains & diffusers (LOD 350+)
+    if (targetLod >= 350) {
+      const midZ = totalZ * 0.5;
+      const runY = Number((elev + Math.max(2.35, storyH - 0.6)).toFixed(3));
+      const xMin = 0.6;
+      const xMax = Math.max(1.6, totalX - 0.6);
+      archElements.push(
+        {
+          id: `P_${stamp}_DUCT_${iy}`,
+          kind: 'duct',
+          name: `HVAC Supply Main L${iy}`,
+          storeyElevation: elev,
+          mepStart: { x: xMin, y: runY, z: midZ },
+          mepEnd: { x: xMax, y: runY, z: midZ },
+          mepSystem: 'HVAC Supply',
+          mepWidth: 0.5,
+          mepHeight: 0.28,
+        },
+        {
+          id: `P_${stamp}_PIPE_${iy}`,
+          kind: 'pipe',
+          name: `Fire Sprinkler Main L${iy}`,
+          storeyElevation: elev,
+          mepStart: { x: xMin, y: Number((runY - 0.22).toFixed(3)), z: Math.min(totalZ - 0.5, midZ + 0.85) },
+          mepEnd: { x: xMax, y: Number((runY - 0.22).toFixed(3)), z: Math.min(totalZ - 0.5, midZ + 0.85) },
+          mepSystem: 'Fire Sprinkler',
+          mepDiameter: 0.12,
+        },
+        {
+          id: `P_${stamp}_TRAY_${iy}`,
+          kind: 'cableTray',
+          name: `Electrical Cable Tray L${iy}`,
+          storeyElevation: elev,
+          mepStart: { x: xMin, y: Number((runY + 0.05).toFixed(3)), z: Math.max(0.5, midZ - 0.85) },
+          mepEnd: { x: xMax, y: Number((runY + 0.05).toFixed(3)), z: Math.max(0.5, midZ - 0.85) },
+          mepSystem: 'Electrical Tray',
+          mepWidth: 0.35,
+          mepHeight: 0.08,
+        }
+      );
+      for (let b = 0; b < baysX; b++) {
+        archElements.push({
+          id: `P_${stamp}_DIFF_${iy}_${b}`,
+          kind: 'airTerminal',
+          name: `Supply Diffuser L${iy}-${b + 1}`,
+          storeyElevation: elev,
+          mepStart: { x: Number(((b + 0.5) * bayW).toFixed(3)), y: Number((runY - 0.16).toFixed(3)), z: midZ },
+          mepSystem: 'HVAC Supply',
+          mepWidth: 0.6,
+        });
+      }
+    }
+  }
+
+  // Vertical core MEP risers linking every storey (LOD 350+)
+  if (targetLod >= 350) {
+    const shaftX = Number(Math.max(0.8, totalX - 0.9).toFixed(3));
+    const shaftZ = Number(Math.max(0.8, totalZ * 0.5).toFixed(3));
+    const topY = Number(Math.max(2.6, stories * storyH - 0.5).toFixed(3));
+    archElements.push(
+      {
+        id: `P_${stamp}_RISER_HVAC`,
+        kind: 'duct',
+        name: 'Vertical HVAC Supply Riser',
+        storeyElevation: 0,
+        mepStart: { x: shaftX, y: 0.2, z: shaftZ },
+        mepEnd: { x: shaftX, y: topY, z: shaftZ },
+        mepSystem: 'HVAC Supply',
+        mepWidth: 0.55,
+        mepHeight: 0.35,
+      },
+      {
+        id: `P_${stamp}_RISER_FIRE`,
+        kind: 'pipe',
+        name: 'Vertical Fire Wet Riser',
+        storeyElevation: 0,
+        mepStart: { x: shaftX, y: 0, z: Math.min(totalZ - 0.4, shaftZ + 0.85) },
+        mepEnd: { x: shaftX, y: topY, z: Math.min(totalZ - 0.4, shaftZ + 0.85) },
+        mepSystem: 'Fire Sprinkler',
+        mepDiameter: 0.15,
+      },
+      {
+        id: `P_${stamp}_RISER_ELEC`,
+        kind: 'cableTray',
+        name: 'Vertical Electrical Busbar Riser',
+        storeyElevation: 0,
+        mepStart: { x: shaftX, y: 0.1, z: Math.max(0.4, shaftZ - 0.85) },
+        mepEnd: { x: shaftX, y: topY, z: Math.max(0.4, shaftZ - 0.85) },
+        mepSystem: 'Electrical Tray',
+        mepWidth: 0.4,
+        mepHeight: 0.1,
+      }
+    );
   }
 
   // Parametric Roof
@@ -398,8 +497,9 @@ export function generateParametricBuilding(
   };
 
   return {
-    name: labelMap[preset].name,
+    name: `${labelMap[preset].name} (LOD ${targetLod})`,
     description: labelMap[preset].description,
+    targetLod,
     archElements,
     structural: {
       joints,

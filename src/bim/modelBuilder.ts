@@ -13,6 +13,7 @@ import type {
   BimArchElement,
   BimCategory,
   BimElement,
+  BimLodLevel,
   BimModel,
   BimPropertySet,
   BimStorey,
@@ -180,6 +181,7 @@ export interface BuildBimModelInput {
   siteName?: string;
   buildingName?: string;
   author?: string;
+  targetLod?: BimLodLevel;
 }
 
 export function buildBimModel(input: BuildBimModelInput): BimModel {
@@ -201,7 +203,17 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     siteName = 'Default Project Site',
     buildingName = 'Primary Building',
     author = 'Tensora Structure BIM Studio',
+    targetLod = 350,
   } = input;
+  const archOverrideById = new Map<string, BimArchElement>(archElements.map((a) => [a.id, a]));
+  const detHash = (s: string) => {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+  };
   const assemblyById = new Map(assemblies.map((a) => [a.id, a]));
 
   const jointById = new Map<string, Joint>(joints.map((j) => [j.id, j]));
@@ -1217,10 +1229,18 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
   let foundationCount = 0;
   let mepCount = 0;
   let importedCount = 0;
+  let totalRebarKg = 0;
+  let assetTaggedCount = 0;
+  let verifiedAsBuiltCount = 0;
   let totalEmbodiedCarbonKgCO2e = 0;
   let totalEstimatedCostINR = 0;
 
+  const fabCounters = new Map<string, number>();
+  const assetCounters = new Map<string, number>();
+
   for (const el of elements) {
+    el.lodLevel = targetLod;
+
     // Auto-assign 4D Construction Phase if not explicitly set
     if (!el.phase || !el.phaseOrder) {
       if (el.category === 'IfcFooting' || el.category === 'IfcPile') {
@@ -1236,6 +1256,135 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       } else {
         el.phase = '6-Interiors'; el.phaseOrder = 6;
       }
+    }
+
+    // LOD 400 Fabrication & Shop Detailing metadata
+    if (targetLod >= 400 && el.category !== 'IfcSpace') {
+      const catCode = el.category.replace('Ifc', '').slice(0, 3).toUpperCase();
+      const seq = (fabCounters.get(catCode) || 0) + 1;
+      fabCounters.set(catCode, seq);
+      const storeyIdx = Math.max(0, storeys.findIndex((s) => s.id === el.storeyId));
+      const mark = `MK-L${storeyIdx}-${catCode}-${String(seq).padStart(3, '0')}`;
+      const vol = el.quantities.volumeM3 || 0;
+      const len = el.quantities.lengthM || 3.0;
+      let rebarKg: number | undefined;
+      let mainBarSpec: string | undefined;
+      let stirrupSpacingMm: number | undefined;
+      let weldSpec: string | undefined;
+      let boltSpec: string | undefined;
+      let hangerCount: number | undefined;
+      let flangeCount: number | undefined;
+
+      if (el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcSlab' || el.category === 'IfcFooting' || el.category === 'IfcPile' || el.category === 'IfcStair')) {
+        const densityKgPerM3 =
+          el.category === 'IfcColumn' ? 160
+          : el.category === 'IfcBeam' ? 120
+          : el.category === 'IfcPile' ? 105
+          : el.category === 'IfcStair' ? 95
+          : el.category === 'IfcFooting' ? 75
+          : 85;
+        rebarKg = Number((Math.max(0.02, vol) * densityKgPerM3).toFixed(1));
+        totalRebarKg += rebarKg;
+        mainBarSpec = el.category === 'IfcColumn' ? '8-T16 Fe500D' : el.category === 'IfcBeam' ? '3-T16T + 3-T16B Fe500D' : el.category === 'IfcPile' ? '10-T20 Fe500D' : 'T10@150 c/c Mesh';
+        stirrupSpacingMm = el.category === 'IfcColumn' ? 150 : el.category === 'IfcBeam' ? 125 : el.category === 'IfcPile' ? 175 : undefined;
+      } else if (el.materialType === 'Steel') {
+        weldSpec = '6mm E70XX Fillet (IS 816)';
+        boltSpec = el.category === 'IfcColumn' ? '4×M24 Gr 8.8 Anchor' : '4×M20 Gr 8.8 HSFG';
+      } else if (el.discipline === 'MEP' && el.geomType === 'mepSegment') {
+        hangerCount = Math.max(2, Math.ceil(len / 2.2));
+        flangeCount = Math.max(2, Math.ceil(len / 3.0) + 1);
+      }
+
+      const shopStatus = targetLod >= 500 ? 'Erected' : 'Detailed';
+      el.fabrication = { mark, rebarKg, mainBarSpec, stirrupSpacingMm, weldSpec, boltSpec, hangerCount, flangeCount, shopStatus };
+      const fabProps: Record<string, string | number | boolean> = {
+        LOD: 'LOD 400',
+        FabricationMark: mark,
+        ShopStatus: shopStatus,
+      };
+      if (rebarKg !== undefined) fabProps.RebarKg = rebarKg;
+      if (mainBarSpec) fabProps.MainBarSpec = mainBarSpec;
+      if (stirrupSpacingMm) fabProps.StirrupSpacingMm = stirrupSpacingMm;
+      if (weldSpec) fabProps.WeldSpec = weldSpec;
+      if (boltSpec) fabProps.BoltSpec = boltSpec;
+      if (hangerCount !== undefined) fabProps.HangerCount = hangerCount;
+      if (flangeCount !== undefined) fabProps.FlangeCount = flangeCount;
+      el.propertySets.push({ name: 'Pset_FabricationDetail', properties: fabProps });
+    }
+
+    // LOD 500 As-Built Verification & O&M Asset Management metadata
+    if (targetLod >= 500 && el.category !== 'IfcSpace') {
+      const catCode = el.category.replace('Ifc', '').slice(0, 3).toUpperCase();
+      const seq = (assetCounters.get(catCode) || 0) + 1;
+      assetCounters.set(catCode, seq);
+      const storeyIdx = Math.max(0, storeys.findIndex((s) => s.id === el.storeyId));
+      const h = detHash(el.id);
+      const archOv = el.linkedArchId ? archOverrideById.get(el.linkedArchId) : undefined;
+      const defaultMfg =
+        el.materialType === 'Concrete' ? 'UltraTech RMC Division'
+        : el.materialType === 'Steel' ? 'Tata Structura / SAIL'
+        : el.materialType === 'Glass' ? 'Saint-Gobain Architectural'
+        : el.materialType === 'MEP' ? (el.category === 'IfcPipeSegment' ? 'Jindal Hissar GI' : el.category === 'IfcCableCarrierSegment' ? 'Legrand Cablofil' : 'Daikin / Zeco HVAC')
+        : 'Birla Aerocon / Approved Vendor';
+      const defaultLife = el.discipline === 'Structural' || el.discipline === 'Foundation' ? 50 : el.discipline === 'MEP' ? 15 : 25;
+      const deviationMm = archOv?.deviationMm !== undefined ? archOv.deviationMm : Number(((h % 24) - 4 < 0 ? (h % 6) : (h % 24) * (h % 9 === 0 ? 1 : 0.35)).toFixed(1));
+      const inspectionStatus = archOv?.inspectionStatus || (deviationMm > 15 ? 'Deviation' : 'Verified');
+      const assetTag = archOv?.assetTag || `AST-B1-L${storeyIdx}-${catCode}-${String(seq).padStart(4, '0')}`;
+      const rfidCode = `RFID-${h.toString(16).toUpperCase().padStart(8, '0')}`;
+      const manufacturer = archOv?.manufacturer || defaultMfg;
+      const modelNumber = `${catCode}-${(h % 900) + 100}-V5`;
+      const serialNumber = `SN-${new Date().getFullYear()}-${String((h % 89999) + 10000)}`;
+      const installYear = 2026;
+      const installDate = `${installYear}-${String((h % 9) + 1).padStart(2, '0')}-${String((h % 25) + 1).padStart(2, '0')}`;
+      const warrantyEndDate = `${installYear + (el.discipline === 'MEP' ? 2 : 5)}-12-31`;
+      const lastInspectionDate = `${installYear}-12-01`;
+      const maintenanceFreqMonths = el.discipline === 'MEP' ? 6 : el.category === 'IfcCurtainWall' || el.category === 'IfcRoof' ? 12 : 24;
+      const commissioningStatus = inspectionStatus === 'Verified' ? 'Commissioned' : 'In-Test';
+
+      el.asBuilt = {
+        assetTag,
+        rfidCode,
+        manufacturer,
+        modelNumber,
+        serialNumber,
+        installDate,
+        warrantyEndDate,
+        expectedLifeYears: defaultLife,
+        lastInspectionDate,
+        inspectionStatus,
+        deviationMm,
+        maintenanceFreqMonths,
+        commissioningStatus,
+      };
+      assetTaggedCount++;
+      if (inspectionStatus === 'Verified') verifiedAsBuiltCount++;
+
+      el.propertySets.push(
+        {
+          name: 'Pset_AsBuiltVerification',
+          properties: {
+            LOD: 'LOD 500',
+            AssetTag: assetTag,
+            RfidCode: rfidCode,
+            InspectionStatus: inspectionStatus,
+            DeviationMm: deviationMm,
+            LastInspectionDate: lastInspectionDate,
+            CommissioningStatus: commissioningStatus,
+          },
+        },
+        {
+          name: 'Pset_AssetManagement',
+          properties: {
+            Manufacturer: manufacturer,
+            ModelNumber: modelNumber,
+            SerialNumber: serialNumber,
+            InstallDate: installDate,
+            WarrantyEndDate: warrantyEndDate,
+            ExpectedLifeYears: defaultLife,
+            MaintenanceFreqMonths: maintenanceFreqMonths,
+          },
+        }
+      );
     }
 
     expandBbox(overall, el.bbox);
@@ -1292,6 +1441,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       buildingName,
       author,
       schema: 'IFC4',
+      targetLod,
       coordinateSystem: 'Y-Up (Tensora) / Z-Up (IFC Exported)',
     },
     storeys,
@@ -1307,9 +1457,13 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       importedCount,
       totalConcreteM3: Number(totalConcreteM3.toFixed(2)),
       totalSteelKg: Number(totalSteelKg.toFixed(1)),
+      totalRebarKg: Number(totalRebarKg.toFixed(1)),
       totalGrossFloorAreaM2: Number(totalGrossFloorAreaM2.toFixed(2)),
       totalEmbodiedCarbonKgCO2e: Number(totalEmbodiedCarbonKgCO2e.toFixed(1)),
       totalEstimatedCostINR: Math.round(totalEstimatedCostINR),
+      targetLod,
+      assetTaggedCount,
+      verifiedAsBuiltCount,
     },
   };
 }

@@ -38,12 +38,30 @@ export const CONSTRUCTION_PHASES: Array<{ id: ConstructionPhase; order: number; 
   { id: '6-Interiors', order: 6, label: '6. Doors, Windows & Spaces' },
 ];
 
+export type BimLodLevel = 100 | 200 | 300 | 350 | 400 | 500;
+
+export const BIM_LOD_LEVELS: Array<{
+  level: BimLodLevel;
+  code: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { level: 100, code: 'LOD 100', label: 'Conceptual Massing', shortLabel: 'Mass', description: 'Per-storey vertical mass blocks, gross footprint & envelope volume.' },
+  { level: 200, code: 'LOD 200', label: 'Schematic Design', shortLabel: 'Schem', description: 'Approximate prismatic structural frame, slabs, generic wall & roof shells.' },
+  { level: 300, code: 'LOD 300', label: 'Detailed Design', shortLabel: 'Detail', description: 'Exact section profiles, polygon slabs, hosted openings, stairs, piles & Pset/Qto.' },
+  { level: 350, code: 'LOD 350', label: 'Construction Coordination', shortLabel: 'Coord', description: 'LOD 300 + vertical MEP risers, floor ducts/pipes/trays, diffusers & clash interfaces.' },
+  { level: 400, code: 'LOD 400', label: 'Fabrication & Shop Detailing', shortLabel: 'Fab', description: 'LOD 350 + 3D rebar cages, steel plates/bolts, MEP flanges/hangers, purlins & shop marks.' },
+  { level: 500, code: 'LOD 500', label: 'As-Built & Handover', shortLabel: 'As-Built', description: 'LOD 400 + asset tags, RFID, manufacturer/warranty/O&M Psets, deviations & COBie export.' },
+];
+
 export type BimColorMode =
   | 'category'
   | 'material'
   | 'storey'
   | 'designRatio'
-  | 'clash';
+  | 'clash'
+  | 'asBuilt';
 
 export type BimViewPreset = 'Iso' | 'Top' | 'Front' | 'Back' | 'Left' | 'Right';
 
@@ -145,6 +163,34 @@ export interface BimElement {
   // Spatial metadata
   bbox: Aabb3;
   centroid: Vec3;
+  // LOD 400 fabrication & LOD 500 as-built / O&M handover
+  lodLevel?: BimLodLevel;
+  fabrication?: {
+    mark: string;
+    rebarKg?: number;
+    mainBarSpec?: string;
+    stirrupSpacingMm?: number;
+    weldSpec?: string;
+    boltSpec?: string;
+    hangerCount?: number;
+    flangeCount?: number;
+    shopStatus: 'Pending' | 'Detailed' | 'Fabricated' | 'Erected';
+  };
+  asBuilt?: {
+    assetTag: string;
+    rfidCode: string;
+    manufacturer: string;
+    modelNumber: string;
+    serialNumber: string;
+    installDate: string;
+    warrantyEndDate: string;
+    expectedLifeYears: number;
+    lastInspectionDate: string;
+    inspectionStatus: 'Verified' | 'Deviation' | 'Pending';
+    deviationMm: number;
+    maintenanceFreqMonths: number;
+    commissioningStatus: 'Commissioned' | 'In-Test' | 'Not Started';
+  };
   // Engineering & BIM data
   designRatio?: number;
   designStatus?: 'Pass' | 'Fail';
@@ -178,6 +224,7 @@ export interface BimProjectMetadata {
   buildingName: string;
   author: string;
   schema: 'IFC4';
+  targetLod: BimLodLevel;
   coordinateSystem: 'Y-Up (Tensora) / Z-Up (IFC Exported)';
 }
 
@@ -196,9 +243,13 @@ export interface BimModel {
     importedCount: number;
     totalConcreteM3: number;
     totalSteelKg: number;
+    totalRebarKg: number;
     totalGrossFloorAreaM2: number;
     totalEmbodiedCarbonKgCO2e: number;
     totalEstimatedCostINR: number;
+    targetLod: BimLodLevel;
+    assetTaggedCount: number;
+    verifiedAsBuiltCount: number;
   };
 }
 
@@ -252,6 +303,11 @@ export interface BimArchElement {
   mepDiameter?: number; // m (pipes)
   mepWidth?: number; // m (ducts/trays)
   mepHeight?: number; // m (ducts/trays)
+  // Optional LOD 400/500 overrides edited inline
+  assetTag?: string;
+  manufacturer?: string;
+  inspectionStatus?: 'Verified' | 'Deviation' | 'Pending';
+  deviationMm?: number;
 }
 
 export interface BimSectionCut {
@@ -332,7 +388,10 @@ export interface BimValidationRule {
     | 'noCriticalClashes'
     | 'stairBlondelOk'
     | 'spaceDaylightOk'
-    | 'hasPhase';
+    | 'hasPhase'
+    | 'hasFabricationMark'
+    | 'hasAssetTag'
+    | 'asBuiltVerified';
 }
 
 export interface BimValidationResult {

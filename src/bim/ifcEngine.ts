@@ -392,7 +392,7 @@ export function exportToIFC4(model: BimModel): string {
   const header = [
     'ISO-10303-21;',
     'HEADER;',
-    `FILE_DESCRIPTION(('ViewDefinition [CoordinationView_V2.0]'),'2;1');`,
+    `FILE_DESCRIPTION(('ViewDefinition [CoordinationView_V2.0; LOD ${model.metadata.targetLod}]'),'2;1');`,
     `FILE_NAME('${escStep(model.metadata.projectName)}.ifc','${nowIso}',('${escStep(model.metadata.author)}'),('Tensora Structure'),'Tensora Clean-Room IFC4 Exporter','Tensora Structure 1.0','');`,
     `FILE_SCHEMA(('IFC4'));`,
     'ENDSEC;',
@@ -1052,4 +1052,71 @@ export function importIssuesFromBcfJson(jsonText: string): BimIssue[] {
         }
       : undefined,
   }));
+}
+
+/**
+ * Exports vertical-building asset & O&M handover schedule in COBie-compatible CSV format (LOD 500).
+ */
+export function exportToCobieCsv(model: BimModel): string {
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const storeyNameById = new Map(model.storeys.map((s) => [s.id, s.name]));
+  const header = [
+    'Facility',
+    'Floor',
+    'ComponentName',
+    'Category',
+    'Discipline',
+    'LOD',
+    'Phase',
+    'FabricationMark',
+    'RebarKg',
+    'AssetTag',
+    'RFID',
+    'Manufacturer',
+    'ModelNumber',
+    'SerialNumber',
+    'InstallDate',
+    'WarrantyEndDate',
+    'ExpectedLifeYears',
+    'MaintenanceFreqMonths',
+    'InspectionStatus',
+    'DeviationMm',
+    'CommissioningStatus',
+    'FireRating',
+    'VolumeM3',
+    'CostINR',
+  ].join(',');
+
+  const rows = model.elements
+    .filter((el) => el.category !== 'IfcSpace')
+    .map((el) =>
+      [
+        esc(model.metadata.buildingName),
+        esc(storeyNameById.get(el.storeyId) || el.storeyId),
+        esc(el.name),
+        esc(el.category),
+        esc(el.discipline),
+        esc(`LOD ${el.lodLevel ?? model.metadata.targetLod}`),
+        esc(el.phase || ''),
+        esc(el.fabrication?.mark || ''),
+        el.fabrication?.rebarKg ?? '',
+        esc(el.asBuilt?.assetTag || ''),
+        esc(el.asBuilt?.rfidCode || ''),
+        esc(el.asBuilt?.manufacturer || ''),
+        esc(el.asBuilt?.modelNumber || ''),
+        esc(el.asBuilt?.serialNumber || ''),
+        esc(el.asBuilt?.installDate || ''),
+        esc(el.asBuilt?.warrantyEndDate || ''),
+        el.asBuilt?.expectedLifeYears ?? '',
+        el.asBuilt?.maintenanceFreqMonths ?? '',
+        esc(el.asBuilt?.inspectionStatus || ''),
+        el.asBuilt?.deviationMm ?? '',
+        esc(el.asBuilt?.commissioningStatus || ''),
+        esc(el.fireRating || ''),
+        (el.quantities.volumeM3 ?? 0).toFixed(3),
+        Math.round(el.estimatedCostINR ?? 0),
+      ].join(',')
+    );
+
+  return [header, ...rows].join('\n');
 }
