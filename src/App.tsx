@@ -22,6 +22,8 @@ import { getSectionProperties3D } from './lib/designEngine';
 import { generateProjectTakeoff } from './lib/projectReportEngine';
 import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catalogEntryToSection } from './lib/steelSections';
 import { optimizeSteelStructure } from './lib/steelOptimizer';
+import { calculateFoundationDesign } from './lib/foundationEngine';
+import type { BimArchElement, BimElement, BimIssue } from './bim/types';
 import ExcelJS from 'exceljs';
 import { shapeToPngBase64 } from './utils/shapeToPng';
 import { AuthUser } from './lib/googleAuth';
@@ -32,6 +34,7 @@ import Canvas from './components/Canvas';
 import PropertyPanel from './components/PropertyPanel';
 import ResultsPanel from './components/ResultsPanel';
 import { BbsShapeSketch } from './components/BbsShapeSketch';
+const BimWorkspace = React.lazy(() => import('./components/BimWorkspace'));
 
 // Icons
 import {
@@ -433,6 +436,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [displayedCaseId, setDisplayedCaseId] = useState<string>('COMBO_IS_LIMIT_STATE1');
   const [showModelExplorer, setShowModelExplorer] = useState<boolean>(true);
   const [showStoriesModal, setShowStoriesModal] = useState<boolean>(false);
+
+  // Full-scale BIM tab persistent workspace state
+  const [bimArchElements, setBimArchElements] = useState<BimArchElement[]>([]);
+  const [bimImportedElements, setBimImportedElements] = useState<BimElement[]>([]);
+  const [bimIssues, setBimIssues] = useState<BimIssue[]>([]);
 
   // Active Draw Sections (ETABS Properties of Object box)
   const [activeDrawBeamSectionId, setActiveDrawBeamSectionId] = useState<string>('S2');
@@ -2877,6 +2885,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   3️⃣ Show 3D Extruded Profiles
                 </button>
                 <button
+                  id="display-item-bim"
+                  onClick={() => { setViewMode('BIM'); setActiveMenu(null); }}
+                  className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE] font-bold text-[#004A99]"
+                >
+                  🏢 Open Full-Scale BIM Workspace
+                </button>
+                <button
                   id="display-item-deflect"
                   onClick={() => { setViewMode('Deflection'); setActiveMenu(null); }}
                   className="w-full text-left px-3 py-1.5 text-[11px] hover:bg-[#E8F0FE]"
@@ -3113,6 +3128,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 { id: 'Shear' as ViewMode, label: 'Shear (V)' },
                 { id: 'Axial' as ViewMode, label: 'Axial (P)' },
                 { id: 'Design' as ViewMode, label: 'Design Checks' },
+                { id: 'BIM' as ViewMode, label: 'BIM' },
               ].map((mode) => (
                 <button
                   key={mode.id}
@@ -3271,6 +3287,74 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
       {/* 2. SPLIT WORKSPACE WINDOW */}
       <div id="split-workspace-container" className="flex-1 flex min-h-0 relative bg-[#F3F3F3]">
+        {viewMode === 'BIM' ? (
+          <React.Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#F3F3F3] text-[#004A99] font-bold text-xs">
+                Loading 3D WebGL BIM Workspace...
+              </div>
+            }
+          >
+            <BimWorkspace
+              joints={joints}
+              frames={frames}
+              slabs={slabs}
+              materials={materials}
+              sections={sections}
+              loadCases={loadCases}
+              combinations={combinations}
+              results={results}
+              gridSettings={gridSettings}
+              fdnReport={
+                joints.some((j) => j.support && j.support !== 'Free')
+                  ? calculateFoundationDesign(
+                      joints,
+                      frames,
+                      results,
+                      footingP,
+                      footingSbc,
+                      footingConcreteGrade,
+                      footingRebarDia,
+                      footingDepth,
+                      foundationType,
+                      isolatedWidthManual,
+                      stripWidthManual,
+                      raftLengthManual,
+                      raftWidthManual,
+                      sections,
+                      rcSteelGrade
+                    )
+                  : null
+              }
+              footingDepthMm={footingDepth}
+              archElements={bimArchElements}
+              setArchElements={setBimArchElements}
+              importedElements={bimImportedElements}
+              setImportedElements={setBimImportedElements}
+              issues={bimIssues}
+              setIssues={setBimIssues}
+              onJumpToStructuralMember={({ frameId, slabId, jointId }) => {
+                setViewMode('Model');
+                setPropertyTab('selection');
+                if (frameId) {
+                  setSelectedFrameId(frameId);
+                  setSelectedFrameIds([frameId]);
+                  setSelectedJointId(null);
+                  setSelectedSlabId(null);
+                } else if (slabId) {
+                  setSelectedSlabId(slabId);
+                  setSelectedFrameId(null);
+                  setSelectedJointId(null);
+                } else if (jointId) {
+                  setSelectedJointId(jointId);
+                  setSelectedFrameId(null);
+                  setSelectedSlabId(null);
+                }
+              }}
+            />
+          </React.Suspense>
+        ) : (
+        <>
         {/* LEFT TOOLBAR */}
         <Toolbar
           activeMode={drawingMode}
@@ -3547,6 +3631,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           setRcStirrupLegs={setRcStirrupLegs}
           onAutoAssignIS875Loads={handleAutoAssignIS875Loads}
         />
+        </>
+        )}
 
         {/* 4. MODAL OVERLAY: GRAPHICAL DESIGN REPORT */}
         {showDesignReport && (() => {

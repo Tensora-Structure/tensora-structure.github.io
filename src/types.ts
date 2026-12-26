@@ -415,7 +415,8 @@ export type ViewMode =
   | 'Axial'
   | 'Shear'
   | 'Moment'
-  | 'Design';
+  | 'Design'
+  | 'BIM';
 
 export interface GridSettings {
   xSpacing: number; // grid lines spacing in X (m)

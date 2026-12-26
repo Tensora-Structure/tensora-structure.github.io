@@ -22,6 +22,7 @@ export default defineConfig(() => {
             react: ['react', 'react-dom'],
             excel: ['exceljs'],
             dxf: ['dxf-writer'],
+            three: ['three'],
           },
         },
       },

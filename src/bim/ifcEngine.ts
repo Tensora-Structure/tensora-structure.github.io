@@ -1,0 +1,893 @@
+import type { Frame, Joint, LoadCase, LoadCombination, Material, Section, Slab, AnalysisResults } from '../types';
+import { CATEGORY_COLORS, generateIfcGlobalId, polygonAreaXZ } from './modelBuilder';
+import type {
+  BimArchElement,
+  BimCategory,
+  BimElement,
+  BimImportedResult,
+  BimModel,
+  BimSectionProfile,
+  Vec3,
+} from './types';
+
+function escStep(value: string): string {
+  return value.replace(/'/g, "''").replace(/[\r\n]+/g, ' ');
+}
+
+function fmt(n: number, dec = 4): string {
+  if (!Number.isFinite(n)) return '0.';
+  const s = n.toFixed(dec).replace(/0+$/, '');
+  return s.endsWith('.') ? s : s;
+}
+
+/**
+ * Converts Tensora Y-up (x, y, z) meters to standard IFC Z-up right-handed (X, Z, Y):
+ * X_ifc = x, Y_ifc = -z, Z_ifc = y (preserves right-handedness: X × Y = Z).
+ */
+function toIfcZUp(v: Vec3): [number, number, number] {
+  return [v.x, -v.z, v.y];
+}
+
+function fromIfcZUp(x: number, y: number, z: number): Vec3 {
+  return { x, y: z, z: -y };
+}
+
+function cross3(a: [number, number, number], b: [number, number, number]): [number, number, number] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function norm3(a: [number, number, number]): [number, number, number] {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+}
+
+/**
+ * Clean-room IFC4 (ADD2_TC1) STEP file generator from Tensora's unified BimModel.
+ * Exports full spatial hierarchy, extruded profiles, hosted wall openings,
+ * materials, Pset_* property sets, and Qto_* base quantities.
+ */
+export function exportToIFC4(model: BimModel): string {
+  const lines: string[] = [];
+  let id = 1;
+  const add = (stmt: string) => {
+    const cur = id++;
+    lines.push(`#${cur}=${stmt};`);
+    return cur;
+  };
+  const pt3 = (v: [number, number, number]) =>
+    add(`IFCCARTESIANPOINT((${fmt(v[0])},${fmt(v[1])},${fmt(v[2])}))`);
+  const dir3 = (v: [number, number, number]) =>
+    add(`IFCDIRECTION((${fmt(v[0], 6)},${fmt(v[1], 6)},${fmt(v[2], 6)}))`);
+  const pt2 = (x: number, y: number) => add(`IFCCARTESIANPOINT((${fmt(x)},${fmt(y)}))`);
+
+  const nowIso = new Date().toISOString().split('.')[0];
+  const origin = pt3([0, 0, 0]);
+  const dirX = dir3([1, 0, 0]);
+  const dirY = dir3([0, 1, 0]);
+  const dirZ = dir3([0, 0, 1]);
+  const worldPlacement = add(`IFCAXIS2PLACEMENT3D(#${origin},#${dirZ},#${dirX})`);
+  const wcs = add(`IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#${worldPlacement},$)`);
+  const bodyCtx = add(`IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#${wcs},$,.MODEL_VIEW.,$)`);
+
+  const person = add(`IFCPERSON($,'${escStep(model.metadata.author)}',$,$,$,$,$,$)`);
+  const org = add(`IFCORGANIZATION($,'Tensora Structure',$,$,$)`);
+  const pAndO = add(`IFCPERSONANDORGANIZATION(#${person},#${org},$)`);
+  const app = add(`IFCAPPLICATION(#${org},'1.0','Tensora Structure BIM','TENSORA')`);
+  const ownerHist = add(`IFCOWNERHISTORY(#${pAndO},#${app},$,.ADDED.,$,$,$,${Math.floor(Date.now() / 1000)})`);
+
+  const lenUnit = add(`IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)`);
+  const areaUnit = add(`IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.)`);
+  const volUnit = add(`IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.)`);
+  const massUnit = add(`IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)`);
+  const unitAssign = add(`IFCUNITASSIGNMENT((#${lenUnit},#${areaUnit},#${volUnit},#${massUnit}))`);
+
+  const project = add(
+    `IFCPROJECT('${model.metadata.projectGlobalId}',#${ownerHist},'${escStep(model.metadata.projectName)}',$,$,$,$,(#${wcs}),#${unitAssign})`
+  );
+  const sitePl = add(`IFCLOCALPLACEMENT($,#${worldPlacement})`);
+  const site = add(
+    `IFCSITE('${model.metadata.siteGlobalId}',#${ownerHist},'${escStep(model.metadata.siteName)}',$,$,#${sitePl},$,$,.ELEMENT.,$,$,$,$,$)`
+  );
+  const bldgPl = add(`IFCLOCALPLACEMENT(#${sitePl},#${worldPlacement})`);
+  const building = add(
+    `IFCBUILDING('${model.metadata.buildingGlobalId}',#${ownerHist},'${escStep(model.metadata.buildingName)}',$,$,#${bldgPl},$,$,.ELEMENT.,$,$,$)`
+  );
+  add(`IFCRELAGGREGATES('${generateIfcGlobalId('REL_PROJ_SITE')}',#${ownerHist},$,$,#${project},(#${site}))`);
+  add(`IFCRELAGGREGATES('${generateIfcGlobalId('REL_SITE_BLDG')}',#${ownerHist},$,$,#${site},(#${building}))`);
+
+  const storeyIfcIds = new Map<string, number>();
+  const storeyPlacementIds = new Map<string, number>();
+  const storeyElementIfcIds = new Map<string, number[]>();
+
+  const storeyEntityIds: number[] = [];
+  for (const st of model.storeys) {
+    const stOrigin = pt3([0, 0, st.elevation]);
+    const stAxis = add(`IFCAXIS2PLACEMENT3D(#${stOrigin},#${dirZ},#${dirX})`);
+    const stPl = add(`IFCLOCALPLACEMENT(#${bldgPl},#${stAxis})`);
+    const stIfc = add(
+      `IFCBUILDINGSTOREY('${st.globalId}',#${ownerHist},'${escStep(st.name)}',$,$,#${stPl},$,$,.ELEMENT.,${fmt(st.elevation)})`
+    );
+    storeyIfcIds.set(st.id, stIfc);
+    storeyPlacementIds.set(st.id, stPl);
+    storeyElementIfcIds.set(st.id, []);
+    storeyEntityIds.push(stIfc);
+  }
+  if (storeyEntityIds.length > 0) {
+    add(
+      `IFCRELAGGREGATES('${generateIfcGlobalId('REL_BLDG_STOREYS')}',#${ownerHist},$,$,#${building},(${storeyEntityIds.map((i) => `#${i}`).join(',')}))`
+    );
+  }
+
+  const matIfcIds = new Map<string, number>();
+  const matRelElems = new Map<string, number[]>();
+  const getMatId = (name: string) => {
+    let mid = matIfcIds.get(name);
+    if (!mid) {
+      mid = add(`IFCMATERIAL('${escStep(name)}',$,$)`);
+      matIfcIds.set(name, mid);
+      matRelElems.set(name, []);
+    }
+    return mid;
+  };
+
+  const makeProfile2D = (prof?: BimSectionProfile): number => {
+    const w = Math.max(0.02, prof?.width ?? 0.3);
+    const d = Math.max(0.02, prof?.depth ?? 0.3);
+    const p2Origin = pt2(0, 0);
+    const p2Dir = add(`IFCDIRECTION((1.,0.))`);
+    const axis2 = add(`IFCAXIS2PLACEMENT2D(#${p2Origin},#${p2Dir})`);
+    const shape = prof?.shape ?? 'Rectangular';
+    if (shape === 'Circular') {
+      return add(`IFCCIRCLEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d * 0.5)})`);
+    }
+    if (shape === 'HollowCirc') {
+      const t = Math.max(0.002, Math.min(d * 0.45, prof?.wallThickness ?? d * 0.08));
+      return add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,#${axis2},${fmt(d * 0.5)},${fmt(t)})`);
+    }
+    if (shape === 'HollowRect') {
+      const t = Math.max(0.002, Math.min(Math.min(w, d) * 0.45, prof?.wallThickness ?? 0.008));
+      return add(`IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(t)},$,$)`);
+    }
+    if (shape === 'I-Shape') {
+      const tw = Math.max(0.003, prof?.webThickness ?? w * 0.08);
+      const tf = Math.max(0.004, prof?.flangeThickness ?? d * 0.08);
+      const r1 = prof?.rootRadius ?? 0;
+      return add(
+        `IFCISHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(w)},${fmt(d)},${fmt(tw)},${fmt(tf)},${r1 > 0 ? fmt(r1) : '$'},$,$)`
+      );
+    }
+    if (shape === 'Channel') {
+      const tw = Math.max(0.003, prof?.webThickness ?? w * 0.08);
+      const tf = Math.max(0.004, prof?.flangeThickness ?? d * 0.08);
+      return add(`IFCCSHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(tw)},${fmt(tf)},$)`);
+    }
+    if (shape === 'Angle') {
+      const t = Math.max(0.003, prof?.wallThickness ?? Math.min(w, d) * 0.1);
+      return add(`IFCLSHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(t)},$,$,$,$,$)`);
+    }
+    return add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)})`);
+  };
+
+  const attachPsets = (elemIfc: number, el: BimElement) => {
+    for (const pset of el.propertySets) {
+      const propIds: number[] = [];
+      for (const [k, v] of Object.entries(pset.properties)) {
+        const valExpr =
+          typeof v === 'boolean'
+            ? `IFCBOOLEAN(.${v ? 'T' : 'F'}.)`
+            : typeof v === 'number' && Number.isFinite(v)
+              ? `IFCREAL(${fmt(v, 4)})`
+              : `IFCLABEL('${escStep(String(v))}')`;
+        propIds.push(add(`IFCPROPERTYSINGLEVALUE('${escStep(k)}',$,${valExpr},$)`));
+      }
+      if (propIds.length === 0) continue;
+      const psetIfc = add(
+        `IFCPROPERTYSET('${generateIfcGlobalId(`PS:${el.globalId}:${pset.name}`)}',#${ownerHist},'${escStep(pset.name)}',$,(${propIds.map((i) => `#${i}`).join(',')}))`
+      );
+      add(
+        `IFCRELDEFINESBYPROPERTIES('${generateIfcGlobalId(`RELPS:${el.globalId}:${pset.name}`)}',#${ownerHist},$,$,(#${elemIfc}),#${psetIfc})`
+      );
+    }
+  };
+
+  const elementIfcByBimId = new Map<string, number>();
+  const pendingOpenings: Array<{ el: BimElement; elemIfc: number; placementId: number; pds: number }> = [];
+
+  for (const el of model.elements) {
+    const storeyElev = model.storeys.find((s) => s.id === el.storeyId)?.elevation ?? 0;
+    const parentPl = storeyPlacementIds.get(el.storeyId) ?? bldgPl;
+    let placementId = 0;
+    let shapeRepId = 0;
+
+    if (el.geomType === 'extrudedMember' && el.start && el.end) {
+      const sIfc = toIfcZUp(el.start);
+      const eIfc = toIfcZUp(el.end);
+      const dx = eIfc[0] - sIfc[0];
+      const dy = eIfc[1] - sIfc[1];
+      const dz = eIfc[2] - sIfc[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 1e-4) continue;
+      const ez = norm3([dx, dy, dz]);
+      const refUp: [number, number, number] = Math.abs(ez[2]) < 0.92 ? [0, 0, 1] : [1, 0, 0];
+      const ex = norm3(cross3(refUp, ez));
+      const pLoc = pt3([sIfc[0], sIfc[1], sIfc[2] - storeyElev]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dir3(ez)},#${dir3(ex)})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const prof2 = makeProfile2D(el.profile);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof2},#${worldPlacement},#${dirZ},${fmt(len)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else if (el.geomType === 'slabPolygon' && el.polygonXZ && el.polygonXZ.length >= 3) {
+      const thickness = Math.max(0.05, el.thickness ?? 0.15);
+      const baseZ = el.bbox.min.y - storeyElev;
+      const pLoc = pt3([0, 0, baseZ]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirZ},#${dirX})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const loopPts = [...el.polygonXZ, el.polygonXZ[0]].map((p) => pt2(p.x, -p.z));
+      const poly = add(`IFCPOLYLINE((${loopPts.map((i) => `#${i}`).join(',')}))`);
+      const prof = add(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#${poly})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(thickness)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else if (el.geomType === 'wall' && el.wallStart && el.wallEnd) {
+      const ws = toIfcZUp(el.wallStart);
+      const we = toIfcZUp(el.wallEnd);
+      const len = Math.hypot(we[0] - ws[0], we[1] - ws[1]);
+      if (len < 0.05) continue;
+      const ux = (we[0] - ws[0]) / len;
+      const uy = (we[1] - ws[1]) / len;
+      const h = el.wallHeight ?? 3.2;
+      const t = el.wallThickness ?? 0.23;
+      const pLoc = pt3([ws[0], ws[1], ws[2] - storeyElev]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirZ},#${dir3([ux, uy, 0])})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const rectOrg = pt2(len * 0.5, 0);
+      const rectAx = add(`IFCAXIS2PLACEMENT2D(#${rectOrg},#${add(`IFCDIRECTION((1.,0.))`)})`);
+      const prof = add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${rectAx},${fmt(len)},${fmt(t)})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(h)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else if (el.geomType === 'openingHosted' && el.wallStart && el.wallEnd) {
+      const ws = toIfcZUp(el.wallStart);
+      const we = toIfcZUp(el.wallEnd);
+      const wLen = Math.hypot(we[0] - ws[0], we[1] - ws[1]) || 1;
+      const ux = (we[0] - ws[0]) / wLen;
+      const uy = (we[1] - ws[1]) / wLen;
+      const u = el.openingUCenter ?? wLen * 0.5;
+      const v0 = el.openingVBottom ?? 0;
+      const wOp = el.openingWidth ?? 1.0;
+      const hOp = el.openingHeight ?? 2.0;
+      const t = (el.wallThickness ?? 0.23) + 0.02;
+      const pLoc = pt3([ws[0] + ux * u, ws[1] + uy * u, ws[2] + v0 - storeyElev]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirZ},#${dir3([ux, uy, 0])})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const rectOrg = pt2(0, 0);
+      const rectAx = add(`IFCAXIS2PLACEMENT2D(#${rectOrg},#${add(`IFCDIRECTION((1.,0.))`)})`);
+      const prof = add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${rectAx},${fmt(wOp)},${fmt(t)})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(hOp)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else {
+      const c = el.boxCenter ?? el.centroid;
+      const sz = el.boxSize ?? {
+        x: Math.max(0.1, el.bbox.max.x - el.bbox.min.x),
+        y: Math.max(0.1, el.bbox.max.y - el.bbox.min.y),
+        z: Math.max(0.1, el.bbox.max.z - el.bbox.min.z),
+      };
+      const pLoc = pt3([c.x, -c.z, el.bbox.min.y - storeyElev]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirZ},#${dirX})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const rectOrg = pt2(0, 0);
+      const rectAx = add(`IFCAXIS2PLACEMENT2D(#${rectOrg},#${add(`IFCDIRECTION((1.,0.))`)})`);
+      const prof = add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${rectAx},${fmt(sz.x)},${fmt(sz.z)})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(sz.y)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    }
+
+    const pds = add(`IFCPRODUCTDEFINITIONSHAPE($,$,(#${shapeRepId}))`);
+    const tagExpr = el.tag ? `'${escStep(el.tag)}'` : '$';
+    let elemIfc = 0;
+    switch (el.category) {
+      case 'IfcColumn':
+        elemIfc = add(`IFCCOLUMN('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.COLUMN.)`);
+        break;
+      case 'IfcBeam':
+        elemIfc = add(`IFCBEAM('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.BEAM.)`);
+        break;
+      case 'IfcMember':
+        elemIfc = add(`IFCMEMBER('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.BRACE.)`);
+        break;
+      case 'IfcSlab':
+        elemIfc = add(`IFCSLAB('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.FLOOR.)`);
+        break;
+      case 'IfcFooting':
+        elemIfc = add(`IFCFOOTING('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.PAD_FOOTING.)`);
+        break;
+      case 'IfcWall':
+        elemIfc = add(`IFCWALLSTANDARDCASE('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.STANDARD.)`);
+        break;
+      case 'IfcCurtainWall':
+        elemIfc = add(`IFCCURTAINWALL('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},.NOTDEFINED.)`);
+        break;
+      case 'IfcDoor':
+        elemIfc = add(`IFCDOOR('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},${fmt(el.openingHeight ?? 2.1)},${fmt(el.openingWidth ?? 1.0)},.DOOR.,$,$)`);
+        break;
+      case 'IfcWindow':
+        elemIfc = add(`IFCWINDOW('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},${tagExpr},${fmt(el.openingHeight ?? 1.2)},${fmt(el.openingWidth ?? 1.5)},.WINDOW.,$,$)`);
+        break;
+      case 'IfcSpace':
+        elemIfc = add(`IFCSPACE('${el.globalId}',#${ownerHist},'${escStep(el.name)}',$,$,#${placementId},#${pds},$,.ELEMENT.,.INTERNAL.,$)`);
+        break;
+    }
+
+    elementIfcByBimId.set(el.id, elemIfc);
+    const list = storeyElementIfcIds.get(el.storeyId);
+    if (list) list.push(elemIfc);
+
+    if (el.materialType !== 'Space') {
+      getMatId(el.materialName);
+      matRelElems.get(el.materialName)!.push(elemIfc);
+    }
+
+    attachPsets(elemIfc, el);
+
+    // Defer IFC void + fill relationships so host wall is guaranteed emitted regardless of order
+    if ((el.category === 'IfcDoor' || el.category === 'IfcWindow') && el.hostedInWallId) {
+      pendingOpenings.push({ el, elemIfc, placementId, pds });
+    }
+  }
+
+  for (const { el, elemIfc, placementId, pds } of pendingOpenings) {
+    const wallIfc = el.hostedInWallId ? elementIfcByBimId.get(el.hostedInWallId) : undefined;
+    if (!wallIfc) continue;
+    const openingIfc = add(
+      `IFCOPENINGELEMENT('${generateIfcGlobalId(`OPEN:${el.globalId}`)}',#${ownerHist},'Opening_${escStep(el.tag || el.id)}',$,$,#${placementId},#${pds},$,.OPENING.)`
+    );
+    add(`IFCRELVOIDSELEMENT('${generateIfcGlobalId(`VOID:${el.globalId}`)}',#${ownerHist},$,$,#${wallIfc},#${openingIfc})`);
+    add(`IFCRELFILLSELEMENT('${generateIfcGlobalId(`FILL:${el.globalId}`)}',#${ownerHist},$,$,#${openingIfc},#${elemIfc})`);
+  }
+
+  // Containment relationships per storey
+  for (const [stId, elIds] of storeyElementIfcIds.entries()) {
+    if (elIds.length === 0) continue;
+    const stIfc = storeyIfcIds.get(stId);
+    if (!stIfc) continue;
+    add(
+      `IFCRELCONTAINEDINSPATIALSTRUCTURE('${generateIfcGlobalId(`REL_CONT:${stId}`)}',#${ownerHist},$,$,(${elIds.map((i) => `#${i}`).join(',')}),#${stIfc})`
+    );
+  }
+
+  // Material associations
+  for (const [mName, elIds] of matRelElems.entries()) {
+    if (elIds.length === 0) continue;
+    const matIfc = matIfcIds.get(mName)!;
+    add(
+      `IFCRELASSOCIATESMATERIAL('${generateIfcGlobalId(`RELMAT:${mName}`)}',#${ownerHist},$,$,(${elIds.map((i) => `#${i}`).join(',')}),#${matIfc})`
+    );
+  }
+
+  const header = [
+    'ISO-10303-21;',
+    'HEADER;',
+    `FILE_DESCRIPTION(('ViewDefinition [CoordinationView_V2.0]'),'2;1');`,
+    `FILE_NAME('${escStep(model.metadata.projectName)}.ifc','${nowIso}',('${escStep(model.metadata.author)}'),('Tensora Structure'),'Tensora Clean-Room IFC4 Exporter','Tensora Structure 1.0','');`,
+    `FILE_SCHEMA(('IFC4'));`,
+    'ENDSEC;',
+    'DATA;',
+  ];
+
+  return [...header, ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
+}
+
+/**
+ * Splits a STEP argument string respecting nested parentheses and single-quoted strings.
+ */
+function splitStepArgs(argStr: string): string[] {
+  const args: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let inQuote = false;
+  for (let i = 0; i < argStr.length; i++) {
+    const ch = argStr[i];
+    if (ch === "'" && argStr[i - 1] !== '\\') {
+      if (inQuote && argStr[i + 1] === "'") {
+        cur += "''";
+        i++;
+        continue;
+      }
+      inQuote = !inQuote;
+      cur += ch;
+      continue;
+    }
+    if (!inQuote) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      else if (ch === ',' && depth === 0) {
+        args.push(cur.trim());
+        cur = '';
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim().length > 0) args.push(cur.trim());
+  return args;
+}
+
+function unquote(s: string | undefined): string {
+  if (!s || s === '$') return '';
+  return s.replace(/^'|'$/g, '').replace(/''/g, "'");
+}
+
+function parseRef(s: string | undefined): number | null {
+  if (!s) return null;
+  const m = s.match(/^#(\d+)$/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function parseNum(s: string | undefined, fallback = 0): number {
+  if (!s || s === '$') return fallback;
+  const v = parseFloat(s);
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function parseNumTuple(s: string | undefined): number[] {
+  if (!s) return [];
+  const inner = s.replace(/^\(|\)$/g, '');
+  if (!inner.trim()) return [];
+  return inner.split(',').map((t) => parseFloat(t.trim()) || 0);
+}
+
+/**
+ * Clean-room IFC2x3 / IFC4 STEP parser importing spatial storeys, extruded solids,
+ * walls, openings, columns, beams, braces, slabs, footings, spaces, and properties.
+ */
+export function importFromIFC4(stepText: string): BimImportedResult {
+  const warnings: string[] = [];
+  const schemaMatch = stepText.match(/FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'/i);
+  const schemaDetected = schemaMatch ? schemaMatch[1] : 'UNKNOWN';
+
+  interface StepEntity {
+    type: string;
+    args: string[];
+  }
+  const entities = new Map<number, StepEntity>();
+
+  // Collapse multi-line statements cleanly inside DATA section
+  const dataMatch = stepText.match(/DATA\s*;([\s\S]*?)ENDSEC\s*;/i);
+  const body = dataMatch ? dataMatch[1] : stepText;
+  const rawStmts = body.split(';');
+  for (const raw of rawStmts) {
+    const clean = raw.replace(/\r?\n/g, ' ').trim();
+    const m = clean.match(/^#(\d+)\s*=\s*([A-Z0-9_]+)\s*\((.*)\)$/i);
+    if (!m) continue;
+    entities.set(parseInt(m[1], 10), {
+      type: m[2].toUpperCase(),
+      args: splitStepArgs(m[3]),
+    });
+  }
+
+  const resolvePoint3 = (ref: number | null): [number, number, number] => {
+    if (!ref) return [0, 0, 0];
+    const ent = entities.get(ref);
+    if (!ent || ent.type !== 'IFCCARTESIANPOINT') return [0, 0, 0];
+    const t = parseNumTuple(ent.args[0]);
+    return [t[0] || 0, t[1] || 0, t[2] || 0];
+  };
+
+  const resolveDir3 = (ref: number | null, fallback: [number, number, number]): [number, number, number] => {
+    if (!ref) return fallback;
+    const ent = entities.get(ref);
+    if (!ent || ent.type !== 'IFCDIRECTION') return fallback;
+    const t = parseNumTuple(ent.args[0]);
+    return norm3([t[0] || 0, t[1] || 0, t[2] || 0]);
+  };
+
+  interface Frame3 {
+    origin: [number, number, number];
+    xAxis: [number, number, number];
+    yAxis: [number, number, number];
+    zAxis: [number, number, number];
+  }
+
+  const resolveAxis3 = (ref: number | null): Frame3 => {
+    if (!ref) return { origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], zAxis: [0, 0, 1] };
+    const ent = entities.get(ref);
+    if (!ent || ent.type !== 'IFCAXIS2PLACEMENT3D') {
+      return { origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], zAxis: [0, 0, 1] };
+    }
+    const origin = resolvePoint3(parseRef(ent.args[0]));
+    const zAxis = resolveDir3(parseRef(ent.args[1]), [0, 0, 1]);
+    const refX = resolveDir3(parseRef(ent.args[2]), Math.abs(zAxis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
+    const yAxis = norm3(cross3(zAxis, refX));
+    const xAxis = norm3(cross3(yAxis, zAxis));
+    return { origin, xAxis, yAxis, zAxis };
+  };
+
+  const transformPoint = (f: Frame3, p: [number, number, number]): [number, number, number] => [
+    f.origin[0] + f.xAxis[0] * p[0] + f.yAxis[0] * p[1] + f.zAxis[0] * p[2],
+    f.origin[1] + f.xAxis[1] * p[0] + f.yAxis[1] * p[1] + f.zAxis[1] * p[2],
+    f.origin[2] + f.xAxis[2] * p[0] + f.yAxis[2] * p[1] + f.zAxis[2] * p[2],
+  ];
+
+  const resolvePlacement = (ref: number | null, depth = 0): Frame3 => {
+    if (!ref || depth > 12) return { origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], zAxis: [0, 0, 1] };
+    const ent = entities.get(ref);
+    if (!ent || ent.type !== 'IFCLOCALPLACEMENT') {
+      return { origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], zAxis: [0, 0, 1] };
+    }
+    const parent = resolvePlacement(parseRef(ent.args[0]), depth + 1);
+    const local = resolveAxis3(parseRef(ent.args[1]));
+    const origin = transformPoint(parent, local.origin);
+    const toWorldDir = (d: [number, number, number]): [number, number, number] =>
+      norm3([
+        parent.xAxis[0] * d[0] + parent.yAxis[0] * d[1] + parent.zAxis[0] * d[2],
+        parent.xAxis[1] * d[0] + parent.yAxis[1] * d[1] + parent.zAxis[1] * d[2],
+        parent.xAxis[2] * d[0] + parent.yAxis[2] * d[1] + parent.zAxis[2] * d[2],
+      ]);
+    return {
+      origin,
+      xAxis: toWorldDir(local.xAxis),
+      yAxis: toWorldDir(local.yAxis),
+      zAxis: toWorldDir(local.zAxis),
+    };
+  };
+
+  // Extract material names per entity id
+  const matByElem = new Map<number, string>();
+  const psetsByElem = new Map<number, Array<{ name: string; properties: Record<string, string | number | boolean> }>>();
+  for (const [, ent] of entities) {
+    if (ent.type === 'IFCRELASSOCIATESMATERIAL') {
+      const matRef = parseRef(ent.args[5]);
+      const matEnt = matRef ? entities.get(matRef) : undefined;
+      const matName = matEnt ? unquote(matEnt.args[0]) : '';
+      const relList = ent.args[4]?.replace(/^\(|\)$/g, '').split(',') ?? [];
+      for (const r of relList) {
+        const eid = parseRef(r.trim());
+        if (eid && matName) matByElem.set(eid, matName);
+      }
+    } else if (ent.type === 'IFCRELDEFINESBYPROPERTIES') {
+      const psRef = parseRef(ent.args[5]);
+      const psEnt = psRef ? entities.get(psRef) : undefined;
+      if (!psEnt || psEnt.type !== 'IFCPROPERTYSET') continue;
+      const psName = unquote(psEnt.args[2]) || 'Properties';
+      const props: Record<string, string | number | boolean> = {};
+      const propRefs = psEnt.args[4]?.replace(/^\(|\)$/g, '').split(',') ?? [];
+      for (const pr of propRefs) {
+        const pEnt = entities.get(parseRef(pr.trim()) || 0);
+        if (!pEnt || pEnt.type !== 'IFCPROPERTYSINGLEVALUE') continue;
+        const k = unquote(pEnt.args[0]);
+        const vRaw = pEnt.args[2] || '';
+        const bm = vRaw.match(/IFCBOOLEAN\(\.(T|F)\.\)/i);
+        const nm = vRaw.match(/(?:IFCREAL|IFCINTEGER|IFCLENGTHMEASURE|IFCAREAMEASURE|IFCVOLUMEMEASURE)\(([^)]+)\)/i);
+        const sm = vRaw.match(/\('([^']*)'\)/);
+        if (bm) props[k] = bm[1].toUpperCase() === 'T';
+        else if (nm) props[k] = parseFloat(nm[1]);
+        else if (sm) props[k] = sm[1];
+        else props[k] = vRaw;
+      }
+      const relList = ent.args[4]?.replace(/^\(|\)$/g, '').split(',') ?? [];
+      for (const r of relList) {
+        const eid = parseRef(r.trim());
+        if (!eid) continue;
+        const list = psetsByElem.get(eid) || [];
+        list.push({ name: psName, properties: props });
+        psetsByElem.set(eid, list);
+      }
+    }
+  }
+
+  // Extract storeys
+  const storeys: Array<{ name: string; elevation: number }> = [];
+  for (const [, ent] of entities) {
+    if (ent.type === 'IFCBUILDINGSTOREY') {
+      const pl = resolvePlacement(parseRef(ent.args[5]));
+      storeys.push({
+        name: unquote(ent.args[2]) || 'Storey',
+        elevation: parseNum(ent.args[9], pl.origin[2]),
+      });
+    }
+  }
+
+  const categoryMap: Record<string, BimCategory> = {
+    IFCCOLUMN: 'IfcColumn',
+    IFCBEAM: 'IfcBeam',
+    IFCMEMBER: 'IfcMember',
+    IFCSLAB: 'IfcSlab',
+    IFCFOOTING: 'IfcFooting',
+    IFCWALL: 'IfcWall',
+    IFCWALLSTANDARDCASE: 'IfcWall',
+    IFCCURTAINWALL: 'IfcCurtainWall',
+    IFCDOOR: 'IfcDoor',
+    IFCWINDOW: 'IfcWindow',
+    IFCSPACE: 'IfcSpace',
+  };
+
+  const elements: BimElement[] = [];
+  const archElements: BimArchElement[] = [];
+
+  for (const [eid, ent] of entities) {
+    const category = categoryMap[ent.type];
+    if (!category) continue;
+    const globalId = unquote(ent.args[0]) || generateIfcGlobalId(`IMP:${eid}`);
+    const name = unquote(ent.args[2]) || `${category}_${eid}`;
+    const tag = unquote(ent.args[7]) || `IFC_${eid}`;
+    const frame = resolvePlacement(parseRef(ent.args[5]));
+    const pdsRef = parseRef(ent.args[6]);
+    const pds = pdsRef ? entities.get(pdsRef) : undefined;
+
+    // Extract extruded area solid if present
+    let depth = 3.0;
+    let profW = 0.3;
+    let profD = 0.3;
+    let profShape: BimSectionProfile['shape'] = 'Rectangular';
+    let foundSolid = false;
+
+    const repsRaw = pds?.args[2]?.replace(/^\(|\)$/g, '').split(',') ?? [];
+    for (const rStr of repsRaw) {
+      const rep = entities.get(parseRef(rStr.trim()) || 0);
+      if (!rep) continue;
+      const itemsRaw = rep.args[3]?.replace(/^\(|\)$/g, '').split(',') ?? [];
+      for (const itStr of itemsRaw) {
+        const solid = entities.get(parseRef(itStr.trim()) || 0);
+        if (!solid || solid.type !== 'IFCEXTRUDEDAREASOLID') continue;
+        depth = Math.max(0.05, parseNum(solid.args[3], 3.0));
+        const prof = entities.get(parseRef(solid.args[0]) || 0);
+        if (prof) {
+          if (prof.type === 'IFCRECTANGLEPROFILEDEF' || prof.type === 'IFCRECTANGLEHOLLOWPROFILEDEF') {
+            profD = Math.max(0.05, parseNum(prof.args[3], 0.3));
+            profW = Math.max(0.05, parseNum(prof.args[4], 0.3));
+            profShape = prof.type === 'IFCRECTANGLEHOLLOWPROFILEDEF' ? 'HollowRect' : 'Rectangular';
+          } else if (prof.type === 'IFCCIRCLEPROFILEDEF' || prof.type === 'IFCCIRCLEHOLLOWPROFILEDEF') {
+            const rad = Math.max(0.03, parseNum(prof.args[3], 0.15));
+            profW = rad * 2;
+            profD = rad * 2;
+            profShape = prof.type === 'IFCCIRCLEHOLLOWPROFILEDEF' ? 'HollowCirc' : 'Circular';
+          } else if (prof.type === 'IFCISHAPEPROFILEDEF') {
+            profW = Math.max(0.05, parseNum(prof.args[3], 0.2));
+            profD = Math.max(0.05, parseNum(prof.args[4], 0.3));
+            profShape = 'I-Shape';
+          }
+        }
+        foundSolid = true;
+        break;
+      }
+      if (foundSolid) break;
+    }
+
+    const startWorld = fromIfcZUp(...frame.origin);
+    const endIfc = transformPoint(frame, [0, 0, depth]);
+    const endWorld = fromIfcZUp(...endIfc);
+    const matName = matByElem.get(eid) || 'Imported IFC Material';
+    const isMember = category === 'IfcColumn' || category === 'IfcBeam' || category === 'IfcMember';
+    const isSteel = /steel|fe\s?\d|s\d{3}|ismb|ishb/i.test(matName + ' ' + name);
+    const bboxMin = {
+      x: Math.min(startWorld.x, endWorld.x) - (isMember ? profW * 0.5 : 0.2),
+      y: Math.min(startWorld.y, endWorld.y) - (isMember ? profD * 0.5 : 0),
+      z: Math.min(startWorld.z, endWorld.z) - (isMember ? profD * 0.5 : 0.2),
+    };
+    const bboxMax = {
+      x: Math.max(startWorld.x, endWorld.x) + (isMember ? profW * 0.5 : 0.2),
+      y: Math.max(startWorld.y, endWorld.y) + (isMember ? profD * 0.5 : 0),
+      z: Math.max(startWorld.z, endWorld.z) + (isMember ? profD * 0.5 : 0.2),
+    };
+
+    const el: BimElement = {
+      id: `IMP_${eid}`,
+      globalId,
+      name,
+      tag,
+      category,
+      discipline:
+        category === 'IfcFooting'
+          ? 'Foundation'
+          : category === 'IfcSpace'
+            ? 'Spatial'
+            : category === 'IfcWall' || category === 'IfcCurtainWall' || category === 'IfcDoor' || category === 'IfcWindow'
+              ? 'Architectural'
+              : 'Structural',
+      storeyId: 'STOREY_0',
+      storeyElevation: Math.min(startWorld.y, endWorld.y),
+      materialName: matName,
+      materialType: category === 'IfcSpace' ? 'Space' : isSteel ? 'Steel' : 'Concrete',
+      colorHex: CATEGORY_COLORS[category],
+      source: 'imported',
+      geomType: isMember ? 'extrudedMember' : 'box',
+      start: isMember ? startWorld : undefined,
+      end: isMember ? endWorld : undefined,
+      profile: isMember ? { shape: profShape, width: profW, depth: profD } : undefined,
+      boxCenter: {
+        x: (bboxMin.x + bboxMax.x) * 0.5,
+        y: (bboxMin.y + bboxMax.y) * 0.5,
+        z: (bboxMin.z + bboxMax.z) * 0.5,
+      },
+      boxSize: {
+        x: Math.max(0.1, bboxMax.x - bboxMin.x),
+        y: Math.max(0.1, bboxMax.y - bboxMin.y),
+        z: Math.max(0.1, bboxMax.z - bboxMin.z),
+      },
+      bbox: { min: bboxMin, max: bboxMax },
+      centroid: {
+        x: (bboxMin.x + bboxMax.x) * 0.5,
+        y: (bboxMin.y + bboxMax.y) * 0.5,
+        z: (bboxMin.z + bboxMax.z) * 0.5,
+      },
+      loadBearing: isMember || category === 'IfcSlab' || category === 'IfcFooting',
+      propertySets: psetsByElem.get(eid) || [],
+      quantities: {
+        lengthM: isMember ? depth : undefined,
+        volumeM3: profW * profD * depth,
+      },
+    };
+    elements.push(el);
+  }
+
+  if (elements.length === 0) {
+    warnings.push('No supported IFC building elements (Column/Beam/Member/Slab/Footing/Wall/Door/Window/Space) were found.');
+  }
+
+  return {
+    elements,
+    storeys,
+    archElements,
+    warnings,
+    schemaDetected,
+    entityCount: entities.size,
+  };
+}
+
+/**
+ * Clean-room IFCX (IFC5-style declarative JSON node graph) export.
+ */
+export function exportToIFCX(model: BimModel): string {
+  const nodes: Array<Record<string, unknown>> = [
+    {
+      path: `project/${model.metadata.projectGlobalId}`,
+      attributes: {
+        'bsi::ifc::class': { code: 'IfcProject' },
+        name: model.metadata.projectName,
+        schema: 'IFCX-0.1 (from IFC4)',
+        author: model.metadata.author,
+      },
+      children: model.storeys.map((s) => s.globalId),
+    },
+  ];
+
+  for (const st of model.storeys) {
+    nodes.push({
+      path: `storey/${st.globalId}`,
+      attributes: {
+        'bsi::ifc::class': { code: 'IfcBuildingStorey' },
+        name: st.name,
+        elevationM: st.elevation,
+        heightM: st.height,
+      },
+      children: st.elementIds.map((eid) => model.elementMap.get(eid)?.globalId).filter(Boolean),
+    });
+  }
+
+  for (const el of model.elements) {
+    nodes.push({
+      path: `element/${el.globalId}`,
+      attributes: {
+        'bsi::ifc::class': { code: el.category },
+        'tensora::id': el.id,
+        name: el.name,
+        discipline: el.discipline,
+        material: el.materialName,
+        loadBearing: el.loadBearing,
+        fireRating: el.fireRating || null,
+        designStatus: el.designStatus || null,
+        designRatio: el.designRatio ?? null,
+        bbox: el.bbox,
+        quantities: el.quantities,
+        propertySets: el.propertySets,
+      },
+    });
+  }
+
+  return JSON.stringify(
+    {
+      type: 'IFCX',
+      version: '1.0-cleanroom',
+      origin: 'Tensora Structure BIM',
+      generatedAt: new Date().toISOString(),
+      data: nodes,
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * Clean-room SAM-JSON (.samjson) structural analysis model exchange export
+ * (compatible with OpenAEC structural exchange workflows).
+ */
+export function exportToSamJson(params: {
+  projectName: string;
+  joints: Joint[];
+  frames: Frame[];
+  slabs: Slab[];
+  materials: Material[];
+  sections: Section[];
+  loadCases: LoadCase[];
+  combinations: LoadCombination[];
+  results: AnalysisResults;
+}): string {
+  const { projectName, joints, frames, slabs, materials, sections, loadCases, combinations, results } = params;
+  const jointById = new Map(joints.map((j) => [j.id, j]));
+
+  return JSON.stringify(
+    {
+      format: 'SAM-JSON',
+      version: '1.0',
+      application: 'Tensora Structure',
+      exportedAt: new Date().toISOString(),
+      project: projectName,
+      nodes: joints.map((j) => ({
+        id: j.id,
+        guid: generateIfcGlobalId(`NODE:${j.id}`),
+        coordinates: { x: j.x, y: j.y, z: j.z || 0 },
+        support: j.support,
+        loads: j.loads,
+        displacement: results.isAnalyzed ? results.displacements[j.id] || null : null,
+        reaction: results.isAnalyzed ? results.reactions[j.id] || null : null,
+      })),
+      materials: materials.map((m) => ({
+        id: m.id,
+        name: m.name,
+        type: m.type,
+        youngsModulusGPa: m.E,
+        unitWeightKNm3: m.unitWeight,
+        strengthMPa: m.f_yield_or_c,
+        fuMPa: m.fu ?? null,
+      })),
+      crossSections: sections.map((s) => ({
+        id: s.id,
+        name: s.name,
+        materialId: s.materialId,
+        shape: s.shape,
+        widthM: s.width,
+        depthM: s.depth,
+        webThicknessM: s.webThickness ?? null,
+        flangeThicknessM: s.flangeThickness ?? null,
+        wallThicknessM: s.wallThickness ?? null,
+      })),
+      bars: frames.map((f) => ({
+        id: f.id,
+        guid: generateIfcGlobalId(`FRAME:${f.id}`),
+        type: f.type,
+        nodeI: f.nodeI,
+        nodeJ: f.nodeJ,
+        sectionId: f.sectionId,
+        releases: f.releases ?? null,
+        rollAngleDeg: f.rollAngleDeg ?? 0,
+        loads: f.loads,
+        designCheck: results.isAnalyzed ? results.frameForces[f.id]?.design || null : null,
+      })),
+      panels: slabs.map((sl) => {
+        const pts = sl.nodeIds.map((nid) => jointById.get(nid)).filter((j): j is Joint => Boolean(j));
+        return {
+          id: sl.id,
+          guid: generateIfcGlobalId(`SLAB:${sl.id}`),
+          nodeIds: sl.nodeIds,
+          sectionId: sl.sectionId,
+          areaM2: Number(polygonAreaXZ(pts.map((p) => ({ x: p.x, z: p.z || 0 }))).toFixed(3)),
+          loads: sl.loads,
+        };
+      }),
+      loadCases,
+      combinations,
+      analysisSummary: {
+        isAnalyzed: results.isAnalyzed,
+        is3D: Boolean(results.is3D),
+        rigidDiaphragmActive: Boolean(results.rigidDiaphragmActive),
+        pDeltaActive: Boolean(results.pDeltaActive),
+        modalResults: results.modalResults || [],
+        storyDrifts: results.storyDrifts || [],
+      },
+    },
+    null,
+    2
+  );
+}

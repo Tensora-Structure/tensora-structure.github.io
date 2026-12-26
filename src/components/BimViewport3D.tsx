@@ -1,0 +1,999 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { GridSettings } from '../types';
+import type {
+  BimClash,
+  BimColorMode,
+  BimElement,
+  BimMeasurePoint,
+  BimModel,
+  BimSectionCut,
+  BimSectionProfile,
+  BimViewPreset,
+  Vec3,
+} from '../bim/types';
+import { CATEGORY_COLORS, getStoreyColor } from '../bim/modelBuilder';
+
+export interface BimFocusRequest {
+  id: number;
+  target: Vec3;
+  position?: Vec3;
+  radius?: number;
+}
+
+interface BimViewport3DProps {
+  model: BimModel;
+  gridSettings: GridSettings;
+  hiddenElementIds: Set<string>;
+  selectedElementId: string | null;
+  onSelectElement: (id: string | null) => void;
+  colorMode: BimColorMode;
+  showEdges: boolean;
+  showGrid: boolean;
+  showSpaces: boolean;
+  showClashMarkers: boolean;
+  clashes: BimClash[];
+  explodeFactor: number;
+  sectionCut: BimSectionCut;
+  projection: 'perspective' | 'orthographic';
+  activeTool: 'select' | 'measure';
+  measurePoints: BimMeasurePoint[];
+  onAddMeasurePoint: (pt: BimMeasurePoint) => void;
+  presetRequest: { id: number; preset: BimViewPreset | 'Fit' } | null;
+  focusRequest: BimFocusRequest | null;
+  onCameraSnapshot?: () => { position: Vec3; target: Vec3 } | null;
+  cameraApiRef?: React.MutableRefObject<(() => { position: Vec3; target: Vec3 } | null) | null>;
+}
+
+function getDesignRatioColor(ratio?: number): string {
+  if (ratio === undefined || !Number.isFinite(ratio)) return '#94a3b8';
+  if (ratio > 1.0) return '#ef4444';
+  if (ratio > 0.9) return '#f97316';
+  if (ratio > 0.7) return '#eab308';
+  if (ratio > 0.5) return '#22c55e';
+  return '#06b6d4';
+}
+
+function getMaterialColor(matType: BimElement['materialType']): string {
+  switch (matType) {
+    case 'Concrete': return '#cbd5e1';
+    case 'Steel': return '#3b82f6';
+    case 'Masonry': return '#f1c7a5';
+    case 'Glass': return '#7dd3fc';
+    case 'Timber': return '#b45309';
+    case 'Space': return '#c084fc';
+    default: return '#94a3b8';
+  }
+}
+
+/**
+ * Builds a 2D THREE.Shape in local (X=ey, Y=ez) coordinates matching Tensora's exact section profiles.
+ */
+function buildProfileShape(prof?: BimSectionProfile): THREE.Shape {
+  const shape = new THREE.Shape();
+  const b = Math.max(0.02, prof?.width ?? 0.3);
+  const h = Math.max(0.02, prof?.depth ?? 0.3);
+  const hb = b * 0.5;
+  const hh = h * 0.5;
+  const kind = prof?.shape ?? 'Rectangular';
+
+  if (kind === 'Circular') {
+    shape.absarc(0, 0, hh, 0, Math.PI * 2, false);
+    return shape;
+  }
+  if (kind === 'HollowCirc') {
+    const r = hh;
+    const t = Math.max(0.002, Math.min(r * 0.85, prof?.wallThickness ?? r * 0.14));
+    shape.absarc(0, 0, r, 0, Math.PI * 2, false);
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, Math.max(0.002, r - t), 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+    return shape;
+  }
+  if (kind === 'HollowRect') {
+    const t = Math.max(0.002, Math.min(Math.min(hb, hh) * 0.85, prof?.wallThickness ?? 0.008));
+    shape.moveTo(-hh, -hb);
+    shape.lineTo(hh, -hb);
+    shape.lineTo(hh, hb);
+    shape.lineTo(-hh, hb);
+    shape.closePath();
+    const hole = new THREE.Path();
+    hole.moveTo(-hh + t, -hb + t);
+    hole.lineTo(-hh + t, hb - t);
+    hole.lineTo(hh - t, hb - t);
+    hole.lineTo(hh - t, -hb + t);
+    hole.closePath();
+    shape.holes.push(hole);
+    return shape;
+  }
+  if (kind === 'I-Shape') {
+    const tw = Math.max(0.003, Math.min(b * 0.6, prof?.webThickness ?? b * 0.08));
+    const tf = Math.max(0.004, Math.min(h * 0.4, prof?.flangeThickness ?? h * 0.08));
+    const htw = tw * 0.5;
+    shape.moveTo(-hh, -hb);
+    shape.lineTo(-hh + tf, -hb);
+    shape.lineTo(-hh + tf, -htw);
+    shape.lineTo(hh - tf, -htw);
+    shape.lineTo(hh - tf, -hb);
+    shape.lineTo(hh, -hb);
+    shape.lineTo(hh, hb);
+    shape.lineTo(hh - tf, hb);
+    shape.lineTo(hh - tf, htw);
+    shape.lineTo(-hh + tf, htw);
+    shape.lineTo(-hh + tf, hb);
+    shape.lineTo(-hh, hb);
+    shape.closePath();
+    return shape;
+  }
+  if (kind === 'Channel') {
+    const tw = Math.max(0.003, Math.min(b * 0.5, prof?.webThickness ?? b * 0.12));
+    const tf = Math.max(0.004, Math.min(h * 0.4, prof?.flangeThickness ?? h * 0.1));
+    shape.moveTo(-hh, -hb);
+    shape.lineTo(hh, -hb);
+    shape.lineTo(hh, hb);
+    shape.lineTo(hh - tf, hb);
+    shape.lineTo(hh - tf, -hb + tw);
+    shape.lineTo(-hh + tf, -hb + tw);
+    shape.lineTo(-hh + tf, hb);
+    shape.lineTo(-hh, hb);
+    shape.closePath();
+    return shape;
+  }
+  if (kind === 'Angle') {
+    const t = Math.max(0.003, Math.min(Math.min(b, h) * 0.45, prof?.wallThickness ?? Math.min(b, h) * 0.12));
+    shape.moveTo(-hh, -hb);
+    shape.lineTo(hh, -hb);
+    shape.lineTo(hh, -hb + t);
+    shape.lineTo(-hh + t, -hb + t);
+    shape.lineTo(-hh + t, hb);
+    shape.lineTo(-hh, hb);
+    shape.closePath();
+    return shape;
+  }
+
+  // Rectangular (local X = depth h along ey, local Y = width b along ez)
+  shape.moveTo(-hh, -hb);
+  shape.lineTo(hh, -hb);
+  shape.lineTo(hh, hb);
+  shape.lineTo(-hh, hb);
+  shape.closePath();
+  return shape;
+}
+
+/**
+ * Matches solver3D.ts computeMemberAxes basis exactly so 3D extruded orientations agree with analysis.
+ */
+function buildMemberBasis(start: Vec3, end: Vec3, rollAngleDeg = 0): { ex: THREE.Vector3; ey: THREE.Vector3; ez: THREE.Vector3; len: number } {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const dz = end.z - start.z;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const ex = new THREE.Vector3(dx / len, dy / len, dz / len);
+  const horiz = Math.hypot(dx, dz);
+  let ey: THREE.Vector3;
+  let ez: THREE.Vector3;
+  if (horiz < 1e-6 * len) {
+    const cy = dy >= 0 ? 1 : -1;
+    ey = new THREE.Vector3(-cy, 0, 0);
+    ez = new THREE.Vector3(0, 0, 1);
+  } else {
+    ez = new THREE.Vector3(-ex.z, 0, ex.x).normalize();
+    ey = new THREE.Vector3().crossVectors(ez, ex).normalize();
+  }
+  if (Math.abs(rollAngleDeg) > 1e-6) {
+    const rad = (rollAngleDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const eyRot = ey.clone().multiplyScalar(c).addScaledVector(ez, s);
+    const ezRot = ey.clone().multiplyScalar(-s).addScaledVector(ez, c);
+    ey = eyRot;
+    ez = ezRot;
+  }
+  return { ex, ey, ez, len };
+}
+
+function disposeGroup(group: THREE.Group) {
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh | THREE.LineSegments | THREE.Line;
+    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.material) {
+      if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+      else mesh.material.dispose();
+    }
+  });
+  group.clear();
+}
+
+export default function BimViewport3D({
+  model,
+  gridSettings,
+  hiddenElementIds,
+  selectedElementId,
+  onSelectElement,
+  colorMode,
+  showEdges,
+  showGrid,
+  showSpaces,
+  showClashMarkers,
+  clashes,
+  explodeFactor,
+  sectionCut,
+  projection,
+  activeTool,
+  measurePoints,
+  onAddMeasurePoint,
+  presetRequest,
+  focusRequest,
+  cameraApiRef,
+}: BimViewport3DProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ name: string; category: string; x: number; y: number } | null>(null);
+
+  // Refs for persistent Three.js objects
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const perspCamRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoCamRef = useRef<THREE.OrthographicCamera | null>(null);
+  const activeCamRef = useRef<THREE.PerspectiveCamera | THREE.OrthographicCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const modelGroupRef = useRef<THREE.Group | null>(null);
+  const gridGroupRef = useRef<THREE.Group | null>(null);
+  const clashGroupRef = useRef<THREE.Group | null>(null);
+  const measureGroupRef = useRef<THREE.Group | null>(null);
+  const pickablesRef = useRef<THREE.Mesh[]>([]);
+  const clipPlanesRef = useRef<THREE.Plane[]>([]);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const hoveredMeshRef = useRef<THREE.Mesh | null>(null);
+
+  // Keep latest callback/tool refs without recreating renderer
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+  const onSelectRef = useRef(onSelectElement);
+  onSelectRef.current = onSelectElement;
+  const onMeasureRef = useRef(onAddMeasurePoint);
+  onMeasureRef.current = onAddMeasurePoint;
+
+  // Initialize Three.js scene once
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
+    } catch (err) {
+      setWebglError(err instanceof Error ? err.message : 'WebGL is unavailable in this browser.');
+      return;
+    }
+
+    const w = Math.max(100, container.clientWidth);
+    const h = Math.max(100, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(w, h);
+    renderer.localClippingEnabled = true;
+    renderer.shadowMap.enabled = false;
+    renderer.setClearColor(0x0f172a, 1);
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#eef2f6');
+    scene.fog = new THREE.Fog('#eef2f6', 120, 320);
+
+    // CAD studio lighting (bright, crisp engineering readability matching Tensora's light UI)
+    const hemi = new THREE.HemisphereLight('#ffffff', '#94a3b8', 0.95);
+    scene.add(hemi);
+    const dir1 = new THREE.DirectionalLight('#ffffff', 0.85);
+    dir1.position.set(28, 45, 32);
+    scene.add(dir1);
+    const dir2 = new THREE.DirectionalLight('#cbd5e1', 0.45);
+    dir2.position.set(-25, 18, -22);
+    scene.add(dir2);
+
+    const persp = new THREE.PerspectiveCamera(42, w / h, 0.1, 800);
+    persp.position.set(22, 16, 22);
+    const aspect = w / h;
+    const frustum = 20;
+    const ortho = new THREE.OrthographicCamera(
+      (-frustum * aspect) / 2,
+      (frustum * aspect) / 2,
+      frustum / 2,
+      -frustum / 2,
+      -300,
+      800
+    );
+    ortho.position.copy(persp.position);
+
+    const controls = new OrbitControls(persp, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI * 0.98;
+    controls.target.set(6, 4, 4);
+    controls.update();
+
+    const modelGroup = new THREE.Group();
+    const gridGroup = new THREE.Group();
+    const clashGroup = new THREE.Group();
+    const measureGroup = new THREE.Group();
+    scene.add(gridGroup, modelGroup, clashGroup, measureGroup);
+
+    rendererRef.current = renderer;
+    sceneRef.current = scene;
+    perspCamRef.current = persp;
+    orthoCamRef.current = ortho;
+    activeCamRef.current = persp;
+    controlsRef.current = controls;
+    modelGroupRef.current = modelGroup;
+    gridGroupRef.current = gridGroup;
+    clashGroupRef.current = clashGroup;
+    measureGroupRef.current = measureGroup;
+
+    if (cameraApiRef) {
+      cameraApiRef.current = () => {
+        const cam = activeCamRef.current;
+        const ctl = controlsRef.current;
+        if (!cam || !ctl) return null;
+        return {
+          position: { x: Number(cam.position.x.toFixed(2)), y: Number(cam.position.y.toFixed(2)), z: Number(cam.position.z.toFixed(2)) },
+          target: { x: Number(ctl.target.x.toFixed(2)), y: Number(ctl.target.y.toFixed(2)), z: Number(ctl.target.z.toFixed(2)) },
+        };
+      };
+    }
+
+    const resize = () => {
+      if (!container || !rendererRef.current) return;
+      const cw = Math.max(100, container.clientWidth);
+      const ch = Math.max(100, container.clientHeight);
+      rendererRef.current.setSize(cw, ch);
+      if (perspCamRef.current) {
+        perspCamRef.current.aspect = cw / ch;
+        perspCamRef.current.updateProjectionMatrix();
+      }
+      if (orthoCamRef.current) {
+        const span = orthoCamRef.current.top - orthoCamRef.current.bottom;
+        const asp = cw / ch;
+        orthoCamRef.current.left = (-span * asp) / 2;
+        orthoCamRef.current.right = (span * asp) / 2;
+        orthoCamRef.current.updateProjectionMatrix();
+      }
+    };
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(container);
+    window.addEventListener('resize', resize);
+
+    let rafId = 0;
+    const renderLoop = () => {
+      rafId = requestAnimationFrame(renderLoop);
+      controlsRef.current?.update();
+      if (activeCamRef.current && sceneRef.current && rendererRef.current) {
+        rendererRef.current.render(sceneRef.current, activeCamRef.current);
+      }
+    };
+    renderLoop();
+
+    // Pointer picking & measuring
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+    const getPointerHit = (ev: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      ndc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      if (!activeCamRef.current) return null;
+      raycaster.setFromCamera(ndc, activeCamRef.current);
+      const hits = raycaster.intersectObjects(pickablesRef.current, false);
+      return { hits, ray: raycaster.ray, rect };
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      pointerDownPosRef.current = { x: ev.clientX, y: ev.clientY };
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const res = getPointerHit(ev);
+      if (!res) return;
+      const first = res.hits[0];
+      const nextMesh = first ? (first.object as THREE.Mesh) : null;
+      if (hoveredMeshRef.current && hoveredMeshRef.current !== nextMesh) {
+        const oldMat = hoveredMeshRef.current.material as THREE.MeshStandardMaterial;
+        if (hoveredMeshRef.current.userData.bimId !== hoveredMeshRef.current.userData.selectedId) {
+          oldMat.emissive?.setHex(hoveredMeshRef.current.userData.baseEmissive ?? 0x000000);
+        }
+        hoveredMeshRef.current = null;
+      }
+      if (nextMesh && nextMesh.userData.bimId) {
+        const mat = nextMesh.material as THREE.MeshStandardMaterial;
+        if (mat.emissive) mat.emissive.setHex(0x1d4ed8);
+        hoveredMeshRef.current = nextMesh;
+        renderer.domElement.style.cursor = activeToolRef.current === 'measure' ? 'crosshair' : 'pointer';
+        setHoverInfo({
+          name: nextMesh.userData.bimName || nextMesh.userData.bimId,
+          category: nextMesh.userData.bimCategory || '',
+          x: ev.clientX - res.rect.left,
+          y: ev.clientY - res.rect.top,
+        });
+      } else {
+        renderer.domElement.style.cursor = activeToolRef.current === 'measure' ? 'crosshair' : 'grab';
+        setHoverInfo(null);
+      }
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (ev.button !== 0 || !pointerDownPosRef.current) return;
+      const dist = Math.hypot(ev.clientX - pointerDownPosRef.current.x, ev.clientY - pointerDownPosRef.current.y);
+      pointerDownPosRef.current = null;
+      if (dist > 5) return; // drag/orbit, not click
+
+      const res = getPointerHit(ev);
+      if (!res) return;
+      if (activeToolRef.current === 'measure') {
+        if (res.hits.length > 0) {
+          const p = res.hits[0].point;
+          onMeasureRef.current({ x: p.x, y: p.y, z: p.z });
+        } else {
+          const pt = new THREE.Vector3();
+          if (res.ray.intersectPlane(groundPlane, pt)) {
+            onMeasureRef.current({ x: pt.x, y: pt.y, z: pt.z });
+          }
+        }
+        return;
+      }
+
+      if (res.hits.length > 0) {
+        const bimId = (res.hits[0].object as THREE.Mesh).userData.bimId as string | undefined;
+        onSelectRef.current(bimId || null);
+      } else {
+        onSelectRef.current(null);
+      }
+    };
+
+    const onPointerLeave = () => {
+      setHoverInfo(null);
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', resize);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      disposeGroup(modelGroup);
+      disposeGroup(gridGroup);
+      disposeGroup(clashGroup);
+      disposeGroup(measureGroup);
+      controls.dispose();
+      renderer.dispose();
+      if (cameraApiRef) cameraApiRef.current = null;
+    };
+  }, []);
+
+  // Switch Perspective <-> Orthographic smoothly
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    const persp = perspCamRef.current;
+    const ortho = orthoCamRef.current;
+    const ctl = controlsRef.current;
+    const container = containerRef.current;
+    if (!renderer || !persp || !ortho || !ctl || !container) return;
+
+    const prev = activeCamRef.current || persp;
+    const target = ctl.target.clone();
+    const pos = prev.position.clone();
+    const dist = Math.max(2, pos.distanceTo(target));
+
+    if (projection === 'orthographic') {
+      const asp = Math.max(100, container.clientWidth) / Math.max(100, container.clientHeight);
+      const frustumH = 2 * dist * Math.tan(THREE.MathUtils.degToRad(persp.fov * 0.5));
+      ortho.left = (-frustumH * asp) / 2;
+      ortho.right = (frustumH * asp) / 2;
+      ortho.top = frustumH / 2;
+      ortho.bottom = -frustumH / 2;
+      ortho.position.copy(pos);
+      ortho.zoom = 1;
+      ortho.updateProjectionMatrix();
+      ctl.object = ortho;
+      activeCamRef.current = ortho;
+    } else {
+      persp.position.copy(pos);
+      persp.updateProjectionMatrix();
+      ctl.object = persp;
+      activeCamRef.current = persp;
+    }
+    ctl.target.copy(target);
+    ctl.update();
+  }, [projection]);
+
+  // Compute clipping planes from sectionCut sliders
+  useEffect(() => {
+    const bb = model.bbox;
+    const planes: THREE.Plane[] = [];
+    if (sectionCut.xEnabled) {
+      const xVal = bb.min.x + (bb.max.x - bb.min.x + 1) * sectionCut.xValue - 0.5;
+      planes.push(new THREE.Plane(new THREE.Vector3(sectionCut.xFlip ? 1 : -1, 0, 0), sectionCut.xFlip ? -xVal : xVal));
+    }
+    if (sectionCut.yEnabled) {
+      const yVal = bb.min.y + (bb.max.y - bb.min.y + 1) * sectionCut.yValue - 0.5;
+      planes.push(new THREE.Plane(new THREE.Vector3(0, sectionCut.yFlip ? 1 : -1, 0), sectionCut.yFlip ? -yVal : yVal));
+    }
+    if (sectionCut.zEnabled) {
+      const zVal = bb.min.z + (bb.max.z - bb.min.z + 1) * sectionCut.zValue - 0.5;
+      planes.push(new THREE.Plane(new THREE.Vector3(0, 0, sectionCut.zFlip ? 1 : -1), sectionCut.zFlip ? -zVal : zVal));
+    }
+    clipPlanesRef.current = planes;
+
+    if (modelGroupRef.current) {
+      modelGroupRef.current.traverse((obj) => {
+        const m = (obj as THREE.Mesh | THREE.LineSegments).material;
+        if (!m) return;
+        const arr = Array.isArray(m) ? m : [m];
+        arr.forEach((mat) => {
+          mat.clippingPlanes = planes;
+          mat.needsUpdate = true;
+        });
+      });
+    }
+  }, [sectionCut, model.bbox]);
+
+  // Rebuild grid & axes helper
+  useEffect(() => {
+    const gridGroup = gridGroupRef.current;
+    if (!gridGroup) return;
+    disposeGroup(gridGroup);
+    if (!showGrid) return;
+
+    const bb = model.bbox;
+    const cx = (bb.min.x + bb.max.x) * 0.5;
+    const cz = (bb.min.z + bb.max.z) * 0.5;
+    const span = Math.max(
+      24,
+      Math.ceil(Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z, (gridSettings.xLines || 3) * (gridSettings.xSpacing || 5)) * 1.8)
+    );
+    const grid = new THREE.GridHelper(span, Math.min(80, Math.max(12, Math.round(span))), '#94a3b8', '#cbd5e1');
+    grid.position.set(cx, -0.005, cz);
+    gridGroup.add(grid);
+
+    const axes = new THREE.AxesHelper(Math.min(5, span * 0.2));
+    axes.position.set(Math.min(0, bb.min.x - 1), 0.02, Math.min(0, bb.min.z - 1));
+    gridGroup.add(axes);
+  }, [showGrid, model.bbox, gridSettings.xLines, gridSettings.xSpacing]);
+
+  // Build 3D BIM element geometries
+  useEffect(() => {
+    const group = modelGroupRef.current;
+    if (!group) return;
+    disposeGroup(group);
+    pickablesRef.current = [];
+    hoveredMeshRef.current = null;
+
+    const clashIds = new Set<string>();
+    const criticalIds = new Set<string>();
+    clashes.forEach((c) => {
+      clashIds.add(c.elementAId);
+      clashIds.add(c.elementBId);
+      if (c.severity === 'Critical') {
+        criticalIds.add(c.elementAId);
+        criticalIds.add(c.elementBId);
+      }
+    });
+
+    const storeyIndexMap = new Map<string, number>();
+    model.storeys.forEach((st, idx) => storeyIndexMap.set(st.id, idx));
+
+    const planes = clipPlanesRef.current;
+
+    for (const el of model.elements) {
+      if (hiddenElementIds.has(el.id)) continue;
+      if (el.category === 'IfcSpace' && !showSpaces) continue;
+
+      const storeyIdx = storeyIndexMap.get(el.storeyId) ?? 0;
+      const explodeY = explodeFactor * storeyIdx * 2.5;
+      const isSelected = el.id === selectedElementId;
+
+      let hex = el.colorHex || CATEGORY_COLORS[el.category] || '#94a3b8';
+      let opacity = 1.0;
+      let transparent = false;
+
+      if (colorMode === 'category') {
+        hex = CATEGORY_COLORS[el.category] || el.colorHex;
+      } else if (colorMode === 'material') {
+        hex = getMaterialColor(el.materialType);
+      } else if (colorMode === 'storey') {
+        hex = getStoreyColor(storeyIdx);
+      } else if (colorMode === 'designRatio') {
+        hex = el.discipline === 'Structural' || el.discipline === 'Foundation'
+          ? el.designStatus === 'Fail'
+            ? '#ef4444'
+            : el.designRatio !== undefined
+              ? getDesignRatioColor(el.designRatio)
+              : el.designStatus === 'Pass'
+                ? '#22c55e'
+                : '#cbd5e1'
+          : '#e2e8f0';
+      } else if (colorMode === 'clash') {
+        if (criticalIds.has(el.id)) {
+          hex = '#dc2626';
+        } else if (clashIds.has(el.id)) {
+          hex = '#f59e0b';
+        } else {
+          hex = '#cbd5e1';
+          opacity = 0.25;
+          transparent = true;
+        }
+      }
+
+      if (el.category === 'IfcCurtainWall') {
+        transparent = true;
+        opacity = Math.min(opacity, 0.42);
+      } else if (el.category === 'IfcWindow') {
+        transparent = true;
+        opacity = Math.min(opacity, 0.55);
+      } else if (el.category === 'IfcSpace') {
+        transparent = true;
+        opacity = Math.min(opacity, 0.16);
+      }
+
+      const baseEmissive = isSelected ? 0x004a99 : 0x000000;
+      const mat = new THREE.MeshStandardMaterial({
+        color: isSelected ? '#0284c7' : hex,
+        roughness: el.materialType === 'Steel' ? 0.35 : el.materialType === 'Glass' ? 0.12 : 0.78,
+        metalness: el.materialType === 'Steel' ? 0.55 : el.materialType === 'Glass' ? 0.15 : 0.05,
+        transparent,
+        opacity,
+        emissive: baseEmissive,
+        emissiveIntensity: isSelected ? 0.45 : 0.25,
+        clippingPlanes: planes,
+        side: el.category === 'IfcSpace' || el.category === 'IfcCurtainWall' ? THREE.DoubleSide : THREE.FrontSide,
+        depthWrite: !transparent || el.category === 'IfcWindow',
+      });
+
+      const addEdgeOverlay = (geom: THREE.BufferGeometry, targetMesh: THREE.Mesh, colorHex = '#1e293b', edgeOpacity = 0.38) => {
+        if (!showEdges && !isSelected) return;
+        const eg = new THREE.EdgesGeometry(geom, 24);
+        const lm = new THREE.LineBasicMaterial({
+          color: isSelected ? '#004A99' : colorHex,
+          transparent: true,
+          opacity: isSelected ? 0.95 : edgeOpacity,
+          clippingPlanes: planes,
+        });
+        const lines = new THREE.LineSegments(eg, lm);
+        targetMesh.add(lines);
+      };
+
+      let mesh: THREE.Mesh | null = null;
+
+      if (el.geomType === 'extrudedMember' && el.start && el.end) {
+        const { ex, ey, ez, len } = buildMemberBasis(el.start, el.end, el.rollAngleDeg || 0);
+        const profileShape = buildProfileShape(el.profile);
+        const geom = new THREE.ExtrudeGeometry(profileShape, {
+          depth: len,
+          bevelEnabled: false,
+          curveSegments: 14,
+        });
+        mesh = new THREE.Mesh(geom, mat);
+        // Basis matrix maps local (x -> ey, y -> ez, z -> ex)
+        const basis = new THREE.Matrix4().makeBasis(ey, ez, ex);
+        mesh.quaternion.setFromRotationMatrix(basis);
+        mesh.position.set(el.start.x, el.start.y + explodeY, el.start.z);
+        addEdgeOverlay(geom, mesh);
+      } else if (el.geomType === 'slabPolygon' && el.polygonXZ && el.polygonXZ.length >= 3) {
+        const thickness = Math.max(0.05, el.thickness ?? 0.15);
+        const shape = new THREE.Shape();
+        el.polygonXZ.forEach((p, idx) => {
+          if (idx === 0) shape.moveTo(p.x, -p.z);
+          else shape.lineTo(p.x, -p.z);
+        });
+        shape.closePath();
+        const geom = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+        // Rotate shape XY into XZ plane: rotation X = -PI/2 maps (x, y, z) -> (x, z, -y)
+        geom.rotateX(-Math.PI / 2);
+        mesh = new THREE.Mesh(geom, mat);
+        mesh.position.set(0, el.bbox.min.y + explodeY, 0);
+        addEdgeOverlay(geom, mesh);
+      } else if (el.geomType === 'wall' && el.wallStart && el.wallEnd) {
+        const len = Math.hypot(el.wallEnd.x - el.wallStart.x, el.wallEnd.z - el.wallStart.z);
+        const h = el.wallHeight ?? 3.2;
+        const t = el.wallThickness ?? 0.23;
+        const shape = new THREE.Shape();
+        shape.moveTo(0, 0);
+        shape.lineTo(len, 0);
+        shape.lineTo(len, h);
+        shape.lineTo(0, h);
+        shape.closePath();
+        if (el.openings && el.openings.length > 0) {
+          for (const op of el.openings) {
+            const u0 = Math.max(0.05, op.uCenter - op.width * 0.5);
+            const u1 = Math.min(len - 0.05, op.uCenter + op.width * 0.5);
+            const v0 = Math.max(0, op.vBottom);
+            const v1 = Math.min(h - 0.05, op.vBottom + op.height);
+            if (u1 > u0 + 0.05 && v1 > v0 + 0.05) {
+              const hole = new THREE.Path();
+              hole.moveTo(u0, v0);
+              hole.lineTo(u1, v0);
+              hole.lineTo(u1, v1);
+              hole.lineTo(u0, v1);
+              hole.closePath();
+              shape.holes.push(hole);
+            }
+          }
+        }
+        const geom = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false });
+        geom.translate(0, 0, -t * 0.5);
+        mesh = new THREE.Mesh(geom, mat);
+        const angle = -Math.atan2(el.wallEnd.z - el.wallStart.z, el.wallEnd.x - el.wallStart.x);
+        mesh.rotation.y = angle;
+        mesh.position.set(el.wallStart.x, el.wallStart.y + explodeY, el.wallStart.z);
+        addEdgeOverlay(geom, mesh);
+
+        // Curtain wall mullions for authentic architectural detail
+        if (el.category === 'IfcCurtainWall') {
+          const mulMat = new THREE.MeshStandardMaterial({
+            color: '#1e293b',
+            metalness: 0.65,
+            roughness: 0.35,
+            clippingPlanes: planes,
+          });
+          const numBays = Math.max(2, Math.round(len / 1.5));
+          for (let i = 0; i <= numBays; i++) {
+            const mulGeo = new THREE.BoxGeometry(0.05, h, t + 0.03);
+            const mul = new THREE.Mesh(mulGeo, mulMat);
+            mul.position.set((i / numBays) * len, h * 0.5, 0);
+            mesh.add(mul);
+          }
+          const numRows = Math.max(1, Math.round(h / 1.5));
+          for (let r = 0; r <= numRows; r++) {
+            const trGeo = new THREE.BoxGeometry(len, 0.05, t + 0.03);
+            const tr = new THREE.Mesh(trGeo, mulMat);
+            tr.position.set(len * 0.5, (r / numRows) * h, 0);
+            mesh.add(tr);
+          }
+        }
+      } else if (el.geomType === 'openingHosted' && el.wallStart && el.wallEnd) {
+        const wLen = Math.hypot(el.wallEnd.x - el.wallStart.x, el.wallEnd.z - el.wallStart.z) || 1;
+        const ux = (el.wallEnd.x - el.wallStart.x) / wLen;
+        const uz = (el.wallEnd.z - el.wallStart.z) / wLen;
+        const u = el.openingUCenter ?? wLen * 0.5;
+        const v0 = el.openingVBottom ?? 0;
+        const wOp = el.openingWidth ?? 1.0;
+        const hOp = el.openingHeight ?? 2.0;
+        const thick = el.category === 'IfcDoor' ? 0.07 : 0.04;
+        const geom = new THREE.BoxGeometry(wOp, hOp, thick);
+        mesh = new THREE.Mesh(geom, mat);
+        mesh.rotation.y = -Math.atan2(el.wallEnd.z - el.wallStart.z, el.wallEnd.x - el.wallStart.x);
+        mesh.position.set(el.wallStart.x + ux * u, el.wallStart.y + v0 + hOp * 0.5 + explodeY, el.wallStart.z + uz * u);
+        addEdgeOverlay(geom, mesh, '#0f172a', 0.6);
+      } else {
+        const sz = el.boxSize ?? {
+          x: Math.max(0.1, el.bbox.max.x - el.bbox.min.x),
+          y: Math.max(0.1, el.bbox.max.y - el.bbox.min.y),
+          z: Math.max(0.1, el.bbox.max.z - el.bbox.min.z),
+        };
+        const c = el.boxCenter ?? el.centroid;
+        const geom = new THREE.BoxGeometry(sz.x, sz.y, sz.z);
+        mesh = new THREE.Mesh(geom, mat);
+        mesh.position.set(c.x, c.y + explodeY, c.z);
+        addEdgeOverlay(geom, mesh, el.category === 'IfcSpace' ? '#7c3aed' : '#1e293b', el.category === 'IfcSpace' ? 0.55 : 0.4);
+      }
+
+      if (mesh) {
+        mesh.userData = {
+          bimId: el.id,
+          bimName: el.name,
+          bimCategory: el.category,
+          selectedId: selectedElementId,
+          baseEmissive,
+        };
+        group.add(mesh);
+        if (el.category !== 'IfcSpace' || showSpaces) {
+          pickablesRef.current.push(mesh);
+        }
+      }
+    }
+  }, [model, hiddenElementIds, selectedElementId, colorMode, showEdges, showSpaces, clashes, explodeFactor]);
+
+  // Render clash intersection markers
+  useEffect(() => {
+    const cg = clashGroupRef.current;
+    if (!cg) return;
+    disposeGroup(cg);
+    if (!showClashMarkers || clashes.length === 0) return;
+
+    for (const c of clashes) {
+      const dx = Math.max(0.16, c.overlapBox.max.x - c.overlapBox.min.x);
+      const dy = Math.max(0.16, c.overlapBox.max.y - c.overlapBox.min.y);
+      const dz = Math.max(0.16, c.overlapBox.max.z - c.overlapBox.min.z);
+      const geo = new THREE.BoxGeometry(dx, dy, dz);
+      const mat = new THREE.MeshBasicMaterial({
+        color: c.severity === 'Critical' ? '#ef4444' : c.severity === 'Major' ? '#f97316' : '#facc15',
+        transparent: true,
+        opacity: 0.45,
+        depthTest: false,
+      });
+      const box = new THREE.Mesh(geo, mat);
+      box.position.set(c.midpoint.x, c.midpoint.y, c.midpoint.z);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        new THREE.LineBasicMaterial({ color: '#7f1d1d', depthTest: false })
+      );
+      box.add(edges);
+      cg.add(box);
+    }
+  }, [clashes, showClashMarkers]);
+
+  // Render 3D measure line & markers
+  useEffect(() => {
+    const mg = measureGroupRef.current;
+    if (!mg) return;
+    disposeGroup(mg);
+    if (measurePoints.length === 0) return;
+
+    const ptMat = new THREE.MeshBasicMaterial({ color: '#004A99', depthTest: false });
+    const ptGeo = new THREE.SphereGeometry(0.14, 12, 12);
+    measurePoints.forEach((p) => {
+      const s = new THREE.Mesh(ptGeo, ptMat);
+      s.position.set(p.x, p.y, p.z);
+      mg.add(s);
+    });
+    if (measurePoints.length >= 2) {
+      const pts = measurePoints.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      const lineMat = new THREE.LineBasicMaterial({ color: '#dc2626', linewidth: 2, depthTest: false });
+      mg.add(new THREE.Line(lineGeo, lineMat));
+    }
+  }, [measurePoints]);
+
+  // Handle view preset & fit requests
+  useEffect(() => {
+    if (!presetRequest) return;
+    const cam = activeCamRef.current;
+    const ctl = controlsRef.current;
+    if (!cam || !ctl) return;
+
+    const bb = model.bbox;
+    const center = new THREE.Vector3(
+      (bb.min.x + bb.max.x) * 0.5,
+      (bb.min.y + bb.max.y) * 0.5,
+      (bb.min.z + bb.max.z) * 0.5
+    );
+    const size = new THREE.Vector3(
+      Math.max(2, bb.max.x - bb.min.x),
+      Math.max(2, bb.max.y - bb.min.y),
+      Math.max(2, bb.max.z - bb.min.z)
+    );
+    const radius = Math.max(4, size.length() * 0.55);
+    const d = radius * 1.9;
+
+    const dir = new THREE.Vector3(1, 0.72, 1).normalize();
+    switch (presetRequest.preset) {
+      case 'Top': dir.set(0, 1, 0.001).normalize(); break;
+      case 'Front': dir.set(0, 0.05, 1).normalize(); break;
+      case 'Back': dir.set(0, 0.05, -1).normalize(); break;
+      case 'Right': dir.set(1, 0.05, 0).normalize(); break;
+      case 'Left': dir.set(-1, 0.05, 0).normalize(); break;
+      case 'Iso':
+      case 'Fit':
+      default: dir.set(1, 0.72, 1).normalize(); break;
+    }
+
+    cam.position.copy(center).addScaledVector(dir, d);
+    ctl.target.copy(center);
+    if (cam instanceof THREE.OrthographicCamera) {
+      const container = containerRef.current;
+      const asp = container ? Math.max(100, container.clientWidth) / Math.max(100, container.clientHeight) : 1.5;
+      const frustumH = radius * 2.2;
+      cam.left = (-frustumH * asp) / 2;
+      cam.right = (frustumH * asp) / 2;
+      cam.top = frustumH / 2;
+      cam.bottom = -frustumH / 2;
+      cam.updateProjectionMatrix();
+    }
+    ctl.update();
+  }, [presetRequest, model.bbox]);
+
+  // Handle focus on element / clash / BCF viewpoint
+  useEffect(() => {
+    if (!focusRequest) return;
+    const cam = activeCamRef.current;
+    const ctl = controlsRef.current;
+    if (!cam || !ctl) return;
+    const target = new THREE.Vector3(focusRequest.target.x, focusRequest.target.y, focusRequest.target.z);
+    if (focusRequest.position) {
+      cam.position.set(focusRequest.position.x, focusRequest.position.y, focusRequest.position.z);
+    } else {
+      const dir = cam.position.clone().sub(ctl.target).normalize();
+      if (dir.lengthSq() < 1e-4) dir.set(1, 0.7, 1).normalize();
+      const dist = Math.max(4, (focusRequest.radius ?? 2.5) * 3.2);
+      cam.position.copy(target).addScaledVector(dir, dist);
+    }
+    ctl.target.copy(target);
+    ctl.update();
+  }, [focusRequest]);
+
+  if (webglError) {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-slate-100 p-6 text-center">
+        <div className="bg-white border border-rose-300 rounded p-4 max-w-md shadow-sm space-y-2">
+          <div className="font-bold text-rose-700 text-xs">3D WebGL Viewport Unavailable</div>
+          <p className="text-[11px] text-slate-600">{webglError}</p>
+          <p className="text-[10px] text-slate-500">
+            Spatial tree, Properties, Clash Detection, IDS Validation, BCF Issues, and IFC4/IFCX/SAM-JSON exports remain fully active.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex-1 w-full h-full overflow-hidden bg-[#eef2f6]">
+      <div ref={containerRef} className="w-full h-full" />
+
+      {/* Hover Tooltip */}
+      {hoverInfo && (
+        <div
+          className="absolute pointer-events-none z-20 bg-white/95 border border-[#004A99] rounded px-2 py-1 shadow text-[10px]"
+          style={{ left: Math.min(hoverInfo.x + 12, (containerRef.current?.clientWidth || 600) - 180), top: Math.max(8, hoverInfo.y - 34) }}
+        >
+          <div className="font-bold text-[#004A99]">{hoverInfo.name}</div>
+          <div className="text-[9px] text-slate-500 font-mono">{hoverInfo.category}</div>
+        </div>
+      )}
+
+      {/* Design Ratio / Color Legend */}
+      <div className="absolute bottom-2.5 left-2.5 pointer-events-none bg-white/90 border border-[#D1D1D1] rounded px-2 py-1 text-[9px] text-slate-700 shadow-sm flex flex-wrap items-center gap-2">
+        {colorMode === 'category' && (
+          <>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#3b82f6]" />Col</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#10b981]" />Beam</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#06b6d4]" />Brace</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#94a3b8]" />Slab</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#b45309]" />Footing</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#e2e8f0] border border-slate-400" />Wall</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#38bdf8]" />Curtain Wall</span>
+          </>
+        )}
+        {colorMode === 'designRatio' && (
+          <>
+            <span className="font-bold text-slate-500 uppercase">U.C.:</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#06b6d4]" />≤0.5</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#22c55e]" />0.5–0.7</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#eab308]" />0.7–0.9</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#f97316]" />0.9–1.0</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#ef4444]" />&gt;1.0</span>
+          </>
+        )}
+        {colorMode === 'material' && (
+          <>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#cbd5e1]" />Concrete</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#3b82f6]" />Steel</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#f1c7a5]" />Masonry</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#7dd3fc]" />Glass</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#b45309]" />Timber</span>
+          </>
+        )}
+        {colorMode === 'storey' && <span className="font-semibold text-[#004A99]">Colored by Building Storey ({model.storeys.length} levels)</span>}
+        {colorMode === 'clash' && (
+          <>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#dc2626]" />Critical Clash</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#f59e0b]" />Major/Minor</span>
+            <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-xs inline-block bg-[#cbd5e1]" />Clear</span>
+          </>
+        )}
+      </div>
+
+      {/* Bottom Right Navigation Hint */}
+      <div className="absolute bottom-2.5 right-2.5 pointer-events-none bg-white/90 border border-[#D1D1D1] rounded px-2 py-1 text-[9px] text-slate-500 shadow-sm">
+        Left-Drag: Orbit · Right-Drag: Pan · Wheel: Zoom · {activeTool === 'measure' ? 'Click 2 points to measure' : 'Click element to inspect'}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,284 @@
+import type { SectionShape } from '../types';
+
+export type BimCategory =
+  | 'IfcColumn'
+  | 'IfcBeam'
+  | 'IfcMember'
+  | 'IfcSlab'
+  | 'IfcFooting'
+  | 'IfcWall'
+  | 'IfcCurtainWall'
+  | 'IfcDoor'
+  | 'IfcWindow'
+  | 'IfcSpace';
+
+export type BimDiscipline = 'Structural' | 'Architectural' | 'Foundation' | 'Spatial';
+
+export type BimColorMode =
+  | 'category'
+  | 'material'
+  | 'storey'
+  | 'designRatio'
+  | 'clash';
+
+export type BimViewPreset = 'Iso' | 'Top' | 'Front' | 'Back' | 'Left' | 'Right';
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface Aabb3 {
+  min: Vec3;
+  max: Vec3;
+}
+
+export interface BimPropertySet {
+  name: string;
+  properties: Record<string, string | number | boolean>;
+}
+
+export interface BimSectionProfile {
+  shape: SectionShape;
+  width: number; // m
+  depth: number; // m
+  webThickness?: number; // m
+  flangeThickness?: number; // m
+  wallThickness?: number; // m
+  rootRadius?: number; // m
+}
+
+export interface BimElement {
+  id: string;
+  globalId: string; // 22-char IFC GlobalId
+  name: string;
+  tag?: string;
+  category: BimCategory;
+  discipline: BimDiscipline;
+  storeyId: string;
+  storeyElevation: number; // m
+  materialName: string;
+  materialType: 'Concrete' | 'Steel' | 'Masonry' | 'Glass' | 'Timber' | 'Space';
+  colorHex: string;
+  source: 'structural' | 'foundation' | 'arch' | 'imported';
+  linkedFrameId?: string;
+  linkedSlabId?: string;
+  linkedJointId?: string;
+  linkedArchId?: string;
+  hostedInWallId?: string;
+  // Geometry representations (Y-up in meters, matching Tensora solver coords)
+  geomType: 'extrudedMember' | 'slabPolygon' | 'box' | 'wall' | 'openingHosted' | 'spaceBox';
+  start?: Vec3;
+  end?: Vec3;
+  rollAngleDeg?: number;
+  profile?: BimSectionProfile;
+  polygonXZ?: Array<{ x: number; z: number }>;
+  thickness?: number; // m (for slab/wall/footing/curtain wall)
+  boxCenter?: Vec3;
+  boxSize?: Vec3;
+  // Hosted openings (in local wall coordinates: u along wall from start, v above wall base)
+  openings?: Array<{
+    id: string;
+    uCenter: number;
+    vBottom: number;
+    width: number;
+    height: number;
+    kind: 'door' | 'window';
+  }>;
+  // Wall reference frame for hosted doors/windows
+  wallStart?: Vec3;
+  wallEnd?: Vec3;
+  wallHeight?: number;
+  wallThickness?: number;
+  openingUCenter?: number;
+  openingVBottom?: number;
+  openingWidth?: number;
+  openingHeight?: number;
+  // Spatial metadata
+  bbox: Aabb3;
+  centroid: Vec3;
+  // Engineering & BIM data
+  designRatio?: number;
+  designStatus?: 'Pass' | 'Fail';
+  loadBearing: boolean;
+  fireRating?: string;
+  propertySets: BimPropertySet[];
+  quantities: {
+    lengthM?: number;
+    areaM2?: number;
+    volumeM3?: number;
+    weightKg?: number;
+    perimeterM?: number;
+  };
+}
+
+export interface BimStorey {
+  id: string;
+  globalId: string;
+  name: string;
+  elevation: number; // m
+  height: number; // m
+  elementIds: string[];
+}
+
+export interface BimProjectMetadata {
+  projectGlobalId: string;
+  siteGlobalId: string;
+  buildingGlobalId: string;
+  projectName: string;
+  siteName: string;
+  buildingName: string;
+  author: string;
+  schema: 'IFC4';
+  coordinateSystem: 'Y-Up (Tensora) / Z-Up (IFC Exported)';
+}
+
+export interface BimModel {
+  metadata: BimProjectMetadata;
+  storeys: BimStorey[];
+  elements: BimElement[];
+  elementMap: Map<string, BimElement>;
+  bbox: Aabb3;
+  stats: {
+    totalElements: number;
+    structuralCount: number;
+    archCount: number;
+    foundationCount: number;
+    importedCount: number;
+    totalConcreteM3: number;
+    totalSteelKg: number;
+    totalGrossFloorAreaM2: number;
+  };
+}
+
+export interface BimArchElement {
+  id: string;
+  kind: 'wall' | 'curtainWall' | 'door' | 'window' | 'space';
+  name: string;
+  storeyElevation: number; // m
+  // For wall / curtainWall:
+  start?: { x: number; z: number };
+  end?: { x: number; z: number };
+  height?: number; // m
+  thickness?: number; // m
+  materialName?: string;
+  fireRating?: string;
+  loadBearing?: boolean;
+  // For door / window hosted inside a wall:
+  hostWallId?: string;
+  offsetAlongWall?: number; // m from wall start to opening center
+  sillHeight?: number; // m above wall base
+  width?: number; // m
+  openingHeight?: number; // m
+  // For space / room:
+  spaceMin?: { x: number; z: number };
+  spaceMax?: { x: number; z: number };
+  spaceHeight?: number; // m
+  occupancy?: string;
+}
+
+export interface BimSectionCut {
+  xEnabled: boolean;
+  xValue: number; // 0..1 normalized across model bbox
+  xFlip: boolean;
+  yEnabled: boolean;
+  yValue: number; // 0..1 normalized
+  yFlip: boolean;
+  zEnabled: boolean;
+  zValue: number; // 0..1 normalized
+  zFlip: boolean;
+}
+
+export interface BimClash {
+  id: string;
+  elementAId: string;
+  elementAName: string;
+  elementACategory: BimCategory;
+  elementBId: string;
+  elementBName: string;
+  elementBCategory: BimCategory;
+  type: 'Hard' | 'Clearance';
+  severity: 'Critical' | 'Major' | 'Minor';
+  penetrationDepthMm: number;
+  overlapVolumeM3: number;
+  midpoint: Vec3;
+  overlapBox: Aabb3;
+  pairLabel: string;
+}
+
+export interface BimValidationRule {
+  id: string;
+  name: string;
+  specification: string; // e.g., 'IFC4 / IS 456 / BIM Basis'
+  enabled: boolean;
+  severity: 'Error' | 'Warning' | 'Info';
+  appliesTo: BimCategory[] | 'ALL';
+  checkType:
+    | 'hasGlobalId'
+    | 'hasMaterial'
+    | 'hasFireRating'
+    | 'hasPositiveVolume'
+    | 'hasLoadBearingFlag'
+    | 'designRatioOk'
+    | 'storeyAssigned'
+    | 'hostedOpeningValid'
+    | 'noCriticalClashes';
+}
+
+export interface BimValidationResult {
+  ruleId: string;
+  ruleName: string;
+  specification: string;
+  severity: 'Error' | 'Warning' | 'Info';
+  checkedCount: number;
+  passedCount: number;
+  failedElementIds: string[];
+  status: 'PASS' | 'FAIL' | 'SKIP';
+  message: string;
+}
+
+export interface BimIssue {
+  id: string;
+  guid: string;
+  title: string;
+  description: string;
+  status: 'Open' | 'In Progress' | 'Resolved' | 'Closed';
+  priority: 'Critical' | 'High' | 'Normal' | 'Low';
+  type: 'Clash' | 'Design' | 'IDS' | 'Coordination' | 'RFI';
+  assignedTo: string;
+  createdAt: string;
+  elementIds: string[];
+  viewpoint?: {
+    position: Vec3;
+    target: Vec3;
+  };
+}
+
+export interface BimMeasurePoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface BimImportedResult {
+  elements: BimElement[];
+  storeys: Array<{ name: string; elevation: number }>;
+  archElements: BimArchElement[];
+  warnings: string[];
+  schemaDetected: string;
+  entityCount: number;
+}
+
+export type BimEngineKind = 'ts-cleanroom' | 'rust-wasm-module' | 'external-viewer-iframe';
+
+export interface BimEngineStatus {
+  kind: BimEngineKind;
+  name: string;
+  version: string;
+  ready: boolean;
+  webGpuSupported: boolean;
+  wasmSupported: boolean;
+  endpointOrUrl?: string;
+  notes: string;
+}
