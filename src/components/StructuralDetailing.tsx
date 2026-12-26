@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import DxfWriter from 'dxf-writer';
-import { BBSRecord } from '../lib/projectReportEngine';
+import { BBSRecord, getIS456LdM } from '../lib/projectReportEngine';
 import { FoundationReport } from '../lib/foundationEngine';
 import { getSectionProperties3D } from '../lib/designEngine';
 import { AnalysisResults, Frame, Joint, Material, Section } from '../types';
@@ -22,6 +22,12 @@ interface DetailingProps {
   footingRebarDia?: number;
   clearCoverBeam?: number;
   clearCoverColumn?: number;
+  foundationOverrideSummary?: {
+    label: string;
+    dimensionsText: string;
+    steelText: string;
+    notes?: string;
+  };
 }
 
 export const StructuralDetailing: React.FC<DetailingProps> = ({
@@ -41,6 +47,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   footingRebarDia = 12,
   clearCoverBeam = 25,
   clearCoverColumn = 40,
+  foundationOverrideSummary,
 }) => {
   const [selectedMemberType, setSelectedMemberType] = useState<'Column' | 'Beam' | 'Steel' | 'Slab' | 'Foundation'>(
     columns.length === 0 && beams.length === 0 && steelMembers.length > 0 ? 'Steel' : 'Column'
@@ -83,22 +90,70 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
   const getSection = (sectionId: string) => sections.find((s) => s.id === sectionId) || { width: 0.3, depth: 0.45 };
 
+  const getConcreteGrade = () => materials.find((m) => m.type === 'Concrete')?.f_yield_or_c || 25;
+
+  const parseSpacingMm = (text: string | undefined, fallback: number) => {
+    if (!text) return fallback;
+    const m = text.match(/@\s*(\d+)/) || text.match(/(\d+)\s*mm/i) || text.match(/(\d+)/);
+    return m ? Math.max(50, parseInt(m[1], 10)) : fallback;
+  };
+
   const getColumnData = (colId: string) => {
     const col = columns.find((c) => c.id === colId);
     if (!col) return null;
     const sec = getSection(col.sectionId);
+    const L = parseFloat((getLength(col) * 1000).toFixed(0));
+    const B = parseFloat(((sec.width || 0.3) * 1000).toFixed(0));
+    const D = parseFloat(((sec.depth || 0.3) * 1000).toFixed(0));
     const mainBar = bbsRows.find((r) => r.member.startsWith(`${col.id} (`) && r.member.includes('Column Main'));
-    const ties = bbsRows.find((r) => r.member.startsWith(`${col.id} Column Ties`));
+    const confTie = bbsRows.find(
+      (r) => r.member.startsWith(col.id + ' Column Ties') && r.member.toLowerCase().includes('confin')
+    );
+    const midTie = bbsRows.find(
+      (r) => r.member.startsWith(col.id + ' Column Ties') && r.member.toLowerCase().includes('mid')
+    );
+    const regTie = bbsRows.find(
+      (r) => r.member.startsWith(col.id + ' Column Ties') && !r.member.toLowerCase().includes('confin')
+    );
+    const midOrRegTie = midTie || regTie || confTie;
+    const mainDia = mainBar ? mainBar.dia : 16;
+    const mainCount = mainBar ? mainBar.barsPerMember : 4;
+    const tieDia = midOrRegTie ? midOrRegTie.dia : 8;
+    const tieSpacing = parseSpacingMm(midOrRegTie?.spacingOrCount, 150);
+    const hasConfiningZone = Boolean(confTie);
+    const confTieSpacing = confTie
+      ? parseSpacingMm(confTie.spacingOrCount, Math.min(100, Math.max(75, Math.round(tieSpacing / 2))))
+      : null;
+    const l0RefMm = Math.round(Math.min(L / 2, Math.max(D, B, L / 6, 450)));
+    const l0Match = confTie?.member.match(/l0\s*=\s*(\d+)\s*mm/i);
+    const l0Mm = l0Match ? Math.min(L / 2, parseInt(l0Match[1], 10)) : l0RefMm;
+
+    const lapFormula = mainBar?.bendingFormula || '';
+    const lapMultMatch = lapFormula.match(/\+\s*([\d.]+)\s*d/i);
+    const fallbackLapMult = (getIS456LdM(mainDia, getConcreteGrade(), 500, true) * 1000) / Math.max(1, mainDia);
+    const lapMult = lapMultMatch ? parseFloat(lapMultMatch[1]) : Math.max(24, fallbackLapMult);
+    const lapLenMm = Math.round(lapMult * mainDia);
+    const lapSourceText = lapFormula || `IS 456 Cl. 26.2.1 / 26.2.5.1 (fallback Fe500: ${lapMult.toFixed(1)}d)`;
+
     return {
       id: col.id,
-      L: parseFloat((getLength(col) * 1000).toFixed(0)),
-      B: parseFloat(((sec.width || 0.3) * 1000).toFixed(0)),
-      D: parseFloat(((sec.depth || 0.3) * 1000).toFixed(0)),
+      L,
+      B,
+      D,
       cover: clearCoverColumn,
-      mainDia: mainBar ? mainBar.dia : 16,
-      mainCount: mainBar ? mainBar.barsPerMember : 4,
-      tieDia: ties ? ties.dia : 8,
-      tieSpacing: ties ? Math.max(50, parseInt(ties.spacingOrCount.replace(/[^0-9]/g, ''), 10) || 150) : 150,
+      mainDia,
+      mainCount,
+      tieDia,
+      tieSpacing,
+      hasConfiningZone,
+      confTieSpacing,
+      l0Mm,
+      l0RefMm,
+      lapMult,
+      lapLenMm,
+      lapFormula,
+      lapSourceText,
+      isDuctileLap: lapFormula.toLowerCase().includes('13920'),
     };
   };
 
@@ -106,21 +161,93 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const beam = beams.find((b) => b.id === beamId);
     if (!beam) return null;
     const sec = getSection(beam.sectionId);
+    const L = parseFloat((getLength(beam) * 1000).toFixed(0));
+    const B = parseFloat(((sec.width || 0.23) * 1000).toFixed(0));
+    const D = parseFloat(((sec.depth || 0.30) * 1000).toFixed(0));
     const topBar = bbsRows.find((r) => r.member.startsWith(`${beam.id} Top Anchor`));
     const botBar = bbsRows.find((r) => r.member.startsWith(`${beam.id} Bottom Main`));
-    const stirrup = bbsRows.find((r) => r.member.startsWith(`${beam.id} Shear Stirrups`));
+    const confStirrup = bbsRows.find(
+      (r) => r.member.startsWith(`${beam.id} Shear Stirrups`) && r.member.toLowerCase().includes('confin')
+    );
+    const midStirrup = bbsRows.find(
+      (r) => r.member.startsWith(`${beam.id} Shear Stirrups`) && r.member.toLowerCase().includes('mid')
+    );
+    const regStirrup = bbsRows.find(
+      (r) => r.member.startsWith(`${beam.id} Shear Stirrups`) && !r.member.toLowerCase().includes('confin')
+    );
+    const stirrup = midStirrup || regStirrup || confStirrup;
+    const sideFace = bbsRows.find((r) => r.member.startsWith(beam.id + ' Side-Face'));
+
+    const topDia = topBar ? topBar.dia : 12;
+    const topCount = topBar ? topBar.barsPerMember : 2;
+    const botDia = botBar ? botBar.dia : 16;
+    const botCount = botBar ? botBar.barsPerMember : 3;
+    const stirrupDia = stirrup ? stirrup.dia : 8;
+    const stirrupSpacing = parseSpacingMm(stirrup?.spacingOrCount, 150);
+    const hasConfiningZone = Boolean(confStirrup);
+    const confStirrupSpacing = confStirrup
+      ? parseSpacingMm(confStirrup.spacingOrCount, Math.min(100, Math.max(50, Math.round(stirrupSpacing / 2))))
+      : null;
+    const dEffMm = Math.max(50, D - clearCoverBeam - stirrupDia - Math.max(topDia, botDia) / 2);
+    const confZoneRefMm = Math.round(Math.min(L / 2, 2 * dEffMm));
+    const confZoneMatch = confStirrup?.member.match(/2d\s*=\s*(\d+)\s*mm/i);
+    const confZoneMm = confZoneMatch ? Math.min(L / 2, parseInt(confZoneMatch[1], 10)) : confZoneRefMm;
+
+    const hasSideFace = D > 750 || Boolean(sideFace);
+    const sfDia = sideFace ? sideFace.dia : 12;
+    const webClearMm = Math.max(300, D - 2 * clearCoverBeam - 2 * Math.max(topDia, botDia));
+    const sfPerFaceMatch = sideFace?.spacingOrCount.match(/(\d+)\s*\/\s*face/i);
+    const sfSpacingMatch = sideFace?.spacingOrCount.match(/@\s*(\d+)\s*mm/i);
+    const astSfPerFace = (0.001 * B * D) / 2;
+    const sfBarArea = (Math.PI * sfDia * sfDia) / 4;
+    const fallbackBarsPerFace = Math.max(
+      1,
+      Math.ceil(astSfPerFace / sfBarArea),
+      Math.max(1, Math.ceil(webClearMm / 300) - 1)
+    );
+    const sfBarsPerFace = sfPerFaceMatch
+      ? Math.max(1, parseInt(sfPerFaceMatch[1], 10))
+      : sideFace
+        ? Math.max(1, Math.round(sideFace.barsPerMember / 2))
+        : fallbackBarsPerFace;
+    const sfTotalCount = sideFace ? sideFace.barsPerMember : sfBarsPerFace * 2;
+    const sfSpacingMm = sfSpacingMatch
+      ? parseInt(sfSpacingMatch[1], 10)
+      : Math.round(webClearMm / (sfBarsPerFace + 1));
+
+    const topLdFormula = topBar?.bendingFormula || '';
+    const botLdFormula = botBar?.bendingFormula || '';
+    const ldMultMatch = (topLdFormula || botLdFormula).match(/\(([\d.]+)\s*d\s*-\s*2d\)/i);
+    const ldMult = ldMultMatch
+      ? parseFloat(ldMultMatch[1])
+      : (getIS456LdM(Math.max(topDia, botDia), getConcreteGrade(), 500, false) * 1000) / Math.max(1, Math.max(topDia, botDia));
+    const ldAnchorMm = Math.round(Math.max(0, (ldMult - 2) * Math.max(topDia, botDia)));
+
     return {
       id: beam.id,
-      L: parseFloat((getLength(beam) * 1000).toFixed(0)),
-      B: parseFloat(((sec.width || 0.23) * 1000).toFixed(0)),
-      D: parseFloat(((sec.depth || 0.30) * 1000).toFixed(0)),
+      L,
+      B,
+      D,
       cover: clearCoverBeam,
-      topDia: topBar ? topBar.dia : 12,
-      topCount: topBar ? topBar.barsPerMember : 2,
-      botDia: botBar ? botBar.dia : 16,
-      botCount: botBar ? botBar.barsPerMember : 3,
-      stirrupDia: stirrup ? stirrup.dia : 8,
-      stirrupSpacing: stirrup ? Math.max(50, parseInt(stirrup.spacingOrCount.replace(/[^0-9]/g, ''), 10) || 150) : 150,
+      topDia,
+      topCount,
+      botDia,
+      botCount,
+      stirrupDia,
+      stirrupSpacing,
+      hasConfiningZone,
+      confStirrupSpacing,
+      confZoneMm,
+      dEffMm: Math.round(dEffMm),
+      hasSideFace,
+      sfDia,
+      sfBarsPerFace,
+      sfTotalCount,
+      sfSpacingMm,
+      ldMult,
+      ldAnchorMm,
+      topLdFormula,
+      botLdFormula,
     };
   };
 
@@ -207,6 +334,37 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       ? fdnReport.raft.spacingDir1
       : fdnCritical.spacingRounded;
 
+  // Supported column geometry & starter dowel details synchronized with model & BBS
+  const refFdnJointId = fdnReport.selectedType === 'Strip'
+    ? fdnReport.strip.designs[0]?.joints[0]
+    : fdnCritical.jointId;
+  const supportedCol = columns.find((c) => c.nodeI === refFdnJointId || c.nodeJ === refFdnJointId) || columns[0];
+  const supportedColSec = supportedCol ? sections.find((s) => s.id === supportedCol.sectionId) : undefined;
+  const supportedColData = supportedCol ? getColumnData(supportedCol.id) : null;
+  const fdnColWidM = supportedColSec
+    ? Math.max(0.15, supportedColSec.width || fdnCritical.colSizeM || 0.3)
+    : Math.max(0.15, fdnCritical.colSizeM || 0.3);
+  const fdnColDepM = supportedColSec
+    ? Math.max(0.15, supportedColSec.depth || fdnCritical.colSizeM || 0.3)
+    : Math.max(0.15, fdnCritical.colSizeM || 0.3);
+  const fdnStarterDia = supportedColData?.mainDia || 16;
+  const fdnStarterCount = supportedColData?.mainCount || 4;
+  const fdnStarterLdMult = supportedColData
+    ? supportedColData.lapMult
+    : (getIS456LdM(fdnStarterDia, getConcreteGrade(), 500, true) * 1000) / Math.max(1, fdnStarterDia);
+  const fdnStarterLdMm = Math.round(fdnStarterLdMult * fdnStarterDia);
+  const fdnCoverMm = 50; // IS 456:2000 Cl. 26.4.2.2
+  const fdnDepthMm = Math.round(footingDepthM * 1000);
+  const fdnEdgeMm = fdnDepthMm >= 300 ? Math.max(150, Math.round(fdnDepthMm * 0.45)) : fdnDepthMm;
+  const fdnEdgeCheckPass = fdnEdgeMm >= 150; // IS 456:2000 Cl. 34.1.2
+  const fdnBarsAlongL = Math.max(2, Math.ceil(Math.max(0, footingWidM * 1000 - 2 * fdnCoverMm) / Math.max(50, footingSpacingMm)) + 1);
+  const fdnBarsAlongB = Math.max(2, Math.ceil(Math.max(0, footingLenM * 1000 - 2 * fdnCoverMm) / Math.max(50, footingSpacingMm)) + 1);
+  const fdnIsRect = Math.abs(footingLenM - footingWidM) > 0.01;
+  const fdnLongM = Math.max(footingLenM, footingWidM);
+  const fdnShortM = Math.min(footingLenM, footingWidM);
+  const fdnBeta = fdnLongM / Math.max(0.01, fdnShortM);
+  const fdnCentralBandFrac = 2 / (fdnBeta + 1); // IS 456:2000 Cl. 34.3.1
+
   const exportDxf = () => {
     const dxf = new DxfWriter();
     dxf.setUnits('Meters');
@@ -281,17 +439,20 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       dxf.setActiveLayer('REBAR_SHEAR');
       let currY = yOffset - H + 0.1;
       const sp = Math.max(0.05, data.tieSpacing / 1000);
-      const L0 = Math.max(D, H / 6, 0.45);
+      const confSp = data.hasConfiningZone && data.confTieSpacing ? Math.max(0.05, data.confTieSpacing / 1000) : sp;
+      const L0 = data.l0Mm / 1000;
       while (currY <= yOffset - 0.05) {
-        const currentSp = (currY < yOffset - H + L0 || currY > yOffset - L0) ? Math.max(0.05, sp * 0.5) : sp;
+        const currentSp = (data.hasConfiningZone && (currY < yOffset - H + L0 || currY > yOffset - L0)) ? confSp : sp;
         dxf.drawLine(cov, currY, D - cov, currY);
         currY += currentSp;
       }
 
       dxf.setActiveLayer('TEXT');
-      drawLabel(D + 0.5, yOffset - H / 2, `${data.mainCount} - Ø${data.mainDia} MAIN BARS (LAP = 50d)`, 0.15);
-      drawLabel(D + 0.5, yOffset - H / 2 - 0.2, `Ø${data.tieDia} TIES @ ${data.tieSpacing} c/c (Mid)`, 0.15);
-      drawLabel(D + 0.5, yOffset - H / 2 - 0.4, `Ø${data.tieDia} TIES @ ${Math.round(data.tieSpacing / 2)} c/c (Ends L0=${(L0 * 1000).toFixed(0)}mm)`, 0.15);
+      drawLabel(D + 0.5, yOffset - H / 2, `${data.mainCount} - Ø${data.mainDia} MAIN BARS (LAP = ${data.lapLenMm}mm, ${data.lapMult.toFixed(1)}d, IS 456 Cl. 26.2.1)`, 0.15);
+      drawLabel(D + 0.5, yOffset - H / 2 - 0.2, `Ø${data.tieDia} TIES @ ${data.tieSpacing} c/c (Mid, 135 deg hooks)`, 0.15);
+      if (data.hasConfiningZone && data.confTieSpacing) {
+        drawLabel(D + 0.5, yOffset - H / 2 - 0.4, `Ø${data.tieDia} TIES @ ${data.confTieSpacing} c/c (Ends L0=${data.l0Mm}mm, IS 13920)`, 0.15);
+      }
       drawDim(0, yOffset - H, 0, yOffset, `L = ${data.L} mm`, -0.5);
       drawDim(0, yOffset, D, yOffset, `D = ${data.D} mm`, 0.5);
 
@@ -372,17 +533,29 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       dxf.setActiveLayer('REBAR_SHEAR');
       let currX = tieOff + 0.05;
       const sp = Math.max(0.05, data.stirrupSpacing / 1000);
-      const confineZone = 2 * D;
+      const confSp = data.hasConfiningZone && data.confStirrupSpacing ? Math.max(0.05, data.confStirrupSpacing / 1000) : sp;
+      const confineZone = data.confZoneMm / 1000;
       while (currX < L - tieOff) {
-        const currentSp = (currX < confineZone || currX > L - confineZone) ? Math.max(0.05, sp * 0.5) : sp;
+        const currentSp = (data.hasConfiningZone && (currX < confineZone || currX > L - confineZone)) ? confSp : sp;
         dxf.drawLine(currX, yOffset - D + cov, currX, yOffset - cov);
         currX += currentSp;
       }
 
       dxf.setActiveLayer('TEXT');
-      drawLabel(L / 2, yOffset + 0.3, `${data.topCount} - Ø${data.topDia} TOP CONTINUOUS + EXTRA @ SUPPORTS`, 0.12, 'center');
-      drawLabel(L / 2, yOffset - D - 0.4, `${data.botCount} - Ø${data.botDia} BOTTOM CONTINUOUS + EXTRA @ MID`, 0.12, 'center');
-      drawLabel(L / 2, yOffset - D / 2, `Ø${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (Mid) & ${Math.round(data.stirrupSpacing / 2)} c/c (Ends)`, 0.12, 'center');
+      drawLabel(L / 2, yOffset + 0.3, `${data.topCount} - Ø${data.topDia} TOP CONTINUOUS + EXTRA @ SUPPORTS (Ld - 2d 90 deg bend)`, 0.12, 'center');
+      drawLabel(L / 2, yOffset - D - 0.4, `${data.botCount} - Ø${data.botDia} BOTTOM CONTINUOUS + EXTRA @ MID (Ld - 2d 90 deg bend)`, 0.12, 'center');
+      drawLabel(
+        L / 2,
+        yOffset - D / 2,
+        data.hasConfiningZone && data.confStirrupSpacing
+          ? `Ø${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (Mid) & ${data.confStirrupSpacing} c/c (2d=${data.confZoneMm}mm, 135 deg hooks)`
+          : `Ø${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (135 deg hooks)`,
+        0.12,
+        'center'
+      );
+      if (data.hasSideFace) {
+        drawLabel(L / 2, yOffset - D / 2 - 0.18, `SIDE-FACE: ${data.sfTotalCount}-T${data.sfDia} (${data.sfBarsPerFace}/face @ ${data.sfSpacingMm} c/c, IS 456 Cl. 26.5.1.3)`, 0.11, 'center');
+      }
 
       drawDim(0, yOffset, L, yOffset, `Span L = ${data.L} mm`, 0.8);
       drawDim(0, yOffset - D, 0, yOffset, `${data.D}`, -0.5);
@@ -496,7 +669,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const fD = Math.max(0.25, footingDepthM);
     const fCov = 0.05;
     const fSp = Math.max(0.075, footingSpacingMm / 1000);
-    const colHalf = Math.min(fW * 0.25, Math.max(0.12, fdnCritical.colSizeM / 2));
+    const colHalf = Math.min(fW * 0.25, Math.max(0.075, fdnColWidM / 2));
+    const colHalfL = Math.min(fL * 0.25, Math.max(0.075, fdnColDepM / 2));
+    const pccOffset = 0.15; // 150 mm projection beyond footing edges
 
     dxf.setActiveLayer('DIMS');
     dxf.drawLine(-1.0, yOffset, fW + 1.0, yOffset);
@@ -512,10 +687,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
     dxf.drawLine(fW / 2 - colHalf, yOffset, fW / 2 - colHalf, yOffset + 1.5);
     dxf.drawLine(fW / 2 + colHalf, yOffset, fW / 2 + colHalf, yOffset + 1.5);
-    dxf.drawLine(-0.1, yOffset - fD, fW + 0.1, yOffset - fD);
-    dxf.drawLine(-0.1, yOffset - fD - 0.1, fW + 0.1, yOffset - fD - 0.1);
-    dxf.drawLine(-0.1, yOffset - fD, -0.1, yOffset - fD - 0.1);
-    dxf.drawLine(fW + 0.1, yOffset - fD, fW + 0.1, yOffset - fD - 0.1);
+    dxf.drawLine(-pccOffset, yOffset - fD, fW + pccOffset, yOffset - fD);
+    dxf.drawLine(-pccOffset, yOffset - fD - 0.1, fW + pccOffset, yOffset - fD - 0.1);
+    dxf.drawLine(-pccOffset, yOffset - fD, -pccOffset, yOffset - fD - 0.1);
+    dxf.drawLine(fW + pccOffset, yOffset - fD, fW + pccOffset, yOffset - fD - 0.1);
 
     dxf.setActiveLayer('REBAR_MAIN');
     dxf.drawLine(fCov, yOffset - fD + fCov, fW - fCov, yOffset - fD + fCov);
@@ -545,9 +720,12 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
     dxf.setActiveLayer('TEXT');
     drawLabel(fW / 2, yOffset - fD - 0.4, 'ELEVATION (CROSS SECTION)', 0.15, 'center');
-    drawLabel(fW + 0.3, yOffset - fD / 2 + 0.3, 'STARTER BARS (L-BEND = 300mm)', 0.1);
-    drawLabel(fW + 0.3, yOffset - fD / 2, `BOTTOM MESH T${footingRebarDia}@${footingSpacingMm} c/c (BOTH WAYS)`, 0.1);
-    drawLabel(fW + 0.3, yOffset - fD - 0.05, '100mm THK PCC (1:3:6)', 0.1);
+    drawLabel(fW + 0.3, yOffset - fD / 2 + 0.35, `STARTER DOWELS: ${fdnStarterCount}-T${fdnStarterDia} (Ld=${fdnStarterLdMm}mm LAP, L-BEND=300mm, IS 456 Cl. 34.4)`, 0.1);
+    drawLabel(fW + 0.3, yOffset - fD / 2 + 0.12, `BOTTOM MESH: ${fdnBarsAlongB}-T${footingRebarDia}@${footingSpacingMm} c/c (X) / ${fdnBarsAlongL}-T${footingRebarDia}@${footingSpacingMm} c/c (Y), COVER=50mm`, 0.1);
+    drawLabel(fW + 0.3, yOffset - fD - 0.08, 'PCC BLINDING: 100mm THK M10 (1:4:8), +150mm EACH SIDE', 0.1);
+    if (foundationOverrideSummary) {
+      drawLabel(fW + 0.3, yOffset - fD - 0.28, `ACTIVE DESIGN: ${foundationOverrideSummary.label} | ${foundationOverrideSummary.dimensionsText}`, 0.1);
+    }
 
     drawDim(0, yOffset - fD - 0.1, fW, yOffset - fD - 0.1, `${(fW * 1000).toFixed(0)} mm`, -0.5);
     drawDim(0, yOffset, 0, yOffset - fD, `${(fD * 1000).toFixed(0)} mm`, -0.5);
@@ -557,7 +735,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const planH = fW;
     dxf.setActiveLayer('CONCRETE');
     dxf.drawRect(pX, yOffset - planH, pX + planW, yOffset);
-    dxf.drawRect(pX + planW / 2 - colHalf, yOffset - planH / 2 - colHalf, pX + planW / 2 + colHalf, yOffset - planH / 2 + colHalf);
+    dxf.drawRect(pX + planW / 2 - colHalfL, yOffset - planH / 2 - colHalf, pX + planW / 2 + colHalfL, yOffset - planH / 2 + colHalf);
 
     dxf.setActiveLayer('REBAR_MAIN');
     let planMeshY = fCov + 0.05;
@@ -734,7 +912,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             )}
             {selectedMemberType === 'Foundation' && (
               <button className="w-full text-left px-2 py-1.5 text-[10px] rounded bg-[#004A99] text-white">
-                {fdnReport.selectedType} Foundation
+                {foundationOverrideSummary ? foundationOverrideSummary.label : `${fdnReport.selectedType} Foundation`}
               </button>
             )}
           </div>
@@ -742,85 +920,451 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
         {/* Viewer */}
         <div className="flex-1 bg-[#F9F9F9] border border-[#D1D1D1] rounded-sm p-4 flex flex-col relative overflow-auto">
-          {selectedMemberType === 'Column' && currentColumn && (
-            <div className="h-full flex flex-col items-center justify-center">
-              <h4 className="font-bold text-[11px] mb-4 text-[#004A99]">COLUMN {currentColumn.id} - DETAILED ELEVATION & SECTION (SP 34)</h4>
-              <div className="flex gap-16 items-center">
-                <div className="relative">
-                  <svg width="120" height="350" viewBox="0 0 120 350" className="bg-white border border-slate-300 shadow-sm">
-                    <rect x="30" y="20" width="60" height="310" fill="none" stroke="#333" strokeWidth="2" />
-                    <line x1="38" y1="20" x2="38" y2="330" stroke="#1e3a8a" strokeWidth="3" />
-                    <line x1="82" y1="20" x2="82" y2="330" stroke="#1e3a8a" strokeWidth="3" />
-                    {(() => {
-                      const nTies = Math.max(2, Math.min(25, Math.floor(currentColumn.L / Math.max(50, currentColumn.tieSpacing))));
-                      return Array.from({ length: nTies }).map((_, i) => (
-                        <line key={i} x1="34" y1={30 + i * (290 / nTies)} x2="86" y2={30 + i * (290 / nTies)} stroke="#1e3a8a" strokeWidth="1.5" />
-                      ));
-                    })()}
-                  </svg>
-                  <div className="absolute top-1/2 -right-36 text-[9px] text-slate-700 whitespace-nowrap">
-                    <div>{currentColumn.mainCount} - Ø{currentColumn.mainDia} MAIN</div>
-                    <div>Ø{currentColumn.tieDia} TIES @ {currentColumn.tieSpacing} c/c</div>
-                    <div className="mt-2 font-bold text-slate-500">L = {currentColumn.L} mm</div>
-                  </div>
+          {selectedMemberType === 'Column' && currentColumn && (() => {
+            const c = currentColumn;
+            const colTopY = 30;
+            const colBotY = 330;
+            const colHpx = colBotY - colTopY;
+            const l0Px = Math.min(colHpx * 0.42, Math.max(48, (c.l0Mm / Math.max(1, c.L)) * colHpx));
+            const confSpMm = c.confTieSpacing ?? c.tieSpacing;
+            const tieYs: { y: number; inConf: boolean }[] = [];
+            if (c.hasConfiningZone) {
+              const confStepPx = Math.max(5.5, Math.min(11, (l0Px / Math.max(2, Math.ceil(c.l0Mm / Math.max(50, confSpMm))))));
+              const midSpanMm = Math.max(0, c.L - 2 * c.l0Mm);
+              const midStartY = colTopY + l0Px;
+              const midEndY = colBotY - l0Px;
+              const midLenPx = Math.max(0, midEndY - midStartY);
+              const midCount = Math.max(1, Math.min(16, Math.floor(midSpanMm / Math.max(50, c.tieSpacing))));
+              const midStepPx = Math.max(13, midLenPx / Math.max(1, midCount + 1));
+              for (let y = colTopY + 5; y <= colTopY + l0Px; y += confStepPx) tieYs.push({ y, inConf: true });
+              for (let y = midStartY + midStepPx; y < midEndY - 3; y += midStepPx) tieYs.push({ y, inConf: false });
+              for (let y = colBotY - l0Px; y <= colBotY - 5; y += confStepPx) tieYs.push({ y, inConf: true });
+            } else {
+              const nTies = Math.max(3, Math.min(22, Math.floor(c.L / Math.max(50, c.tieSpacing))));
+              const step = (colHpx - 12) / Math.max(1, nTies - 1);
+              for (let i = 0; i < nTies; i++) tieYs.push({ y: colTopY + 6 + i * step, inConf: false });
+            }
+            const lapTopY = colBotY - Math.min(colHpx * 0.45, Math.max(56, (c.lapLenMm / Math.max(1, c.L)) * colHpx));
+
+            const maxSecDim = Math.max(c.B, c.D, 1);
+            const secW = Math.max(66, Math.round((c.B / maxSecDim) * 116));
+            const secH = Math.max(66, Math.round((c.D / maxSecDim) * 116));
+            const sx0 = Math.round((230 - secW) / 2);
+            const sy0 = Math.round((200 - secH) / 2) - 4;
+            const covPx = Math.max(8, Math.min(14, (c.cover / Math.max(150, Math.min(c.B, c.D))) * Math.min(secW, secH)));
+            const tieX = sx0 + covPx;
+            const tieY = sy0 + covPx;
+            const tieW = secW - 2 * covPx;
+            const tieH = secH - 2 * covPx;
+            const barPad = 5;
+            const bxMin = tieX + barPad;
+            const bxMax = tieX + tieW - barPad;
+            const byMin = tieY + barPad;
+            const byMax = tieY + tieH - barPad;
+            const colBars: { cx: number; cy: number }[] = [
+              { cx: bxMin, cy: byMin },
+              { cx: bxMax, cy: byMin },
+              { cx: bxMin, cy: byMax },
+              { cx: bxMax, cy: byMax },
+            ];
+            if (c.mainCount > 4) {
+              const extra = c.mainCount - 4;
+              const sideExtra = extra >= 4 ? Math.floor(extra / 4) * 2 : 0;
+              const tbExtra = extra - sideExtra;
+              const nTop = Math.ceil(tbExtra / 2);
+              const nBot = Math.floor(tbExtra / 2);
+              for (let i = 1; i <= nTop; i++) colBars.push({ cx: bxMin + (i * (bxMax - bxMin)) / (nTop + 1), cy: byMin });
+              for (let i = 1; i <= nBot; i++) colBars.push({ cx: bxMin + (i * (bxMax - bxMin)) / (nBot + 1), cy: byMax });
+              const perSide = Math.ceil(sideExtra / 2);
+              for (let i = 1; i <= perSide; i++) {
+                const cy = byMin + (i * (byMax - byMin)) / (perSide + 1);
+                colBars.push({ cx: bxMin, cy });
+                if (colBars.length < c.mainCount) colBars.push({ cx: bxMax, cy });
+              }
+            }
+
+            return (
+              <div className="w-full flex flex-col items-center justify-start gap-3 py-1">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <h4 className="font-bold text-[11px] text-[#004A99]">
+                    COLUMN {c.id} — ELEVATION &amp; SECTION (IS 456 / IS 13920 / SP 34)
+                  </h4>
+                  <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${c.hasConfiningZone ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-300'}`}>
+                    {c.hasConfiningZone ? `IS 13920 Confining Zones (l₀ = ${c.l0Mm} mm)` : 'IS 456 Standard Ties'}
+                  </span>
                 </div>
 
-                <div className="relative">
-                  <svg width="200" height="200" viewBox="0 0 200 200" className="bg-white border border-slate-300 shadow-sm">
-                    <rect x="40" y="50" width="120" height="100" fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                    <rect x="52" y="62" width="96" height="76" fill="none" stroke="#1e3a8a" strokeWidth="2" />
-                    {renderSectionBarsX(Math.ceil(currentColumn.mainCount / 2), 56, 144, 66, 5)}
-                    {renderSectionBarsX(Math.floor(currentColumn.mainCount / 2), 56, 144, 134, 5)}
-                  </svg>
-                  <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 text-[9px] text-slate-700 font-bold whitespace-nowrap">
-                    CROSS SECTION ({currentColumn.B} x {currentColumn.D} mm, Cover {currentColumn.cover}mm)
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+                <div className="flex gap-6 items-start justify-center flex-wrap w-full">
+                  <svg width="310" height="370" viewBox="0 0 310 370" className="bg-white border border-slate-300 shadow-sm shrink-0">
+                    {/* Floor level slabs */}
+                    <line x1="25" y1={colTopY} x2="185" y2={colTopY} stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,4" />
+                    <line x1="25" y1={colBotY} x2="185" y2={colBotY} stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,4" />
+                    <text x="26" y={colTopY - 6} fontSize="8" fill="#64748b" fontWeight="bold">FLOOR LEVEL</text>
+                    <text x="26" y={colBotY + 12} fontSize="8" fill="#64748b" fontWeight="bold">FLOOR LEVEL</text>
 
-          {selectedMemberType === 'Beam' && currentBeam && (
-            <div className="h-full flex flex-col items-center justify-center w-full">
-              <h4 className="font-bold text-[11px] mb-4 text-[#004A99]">BEAM {currentBeam.id} - LONGITUDINAL & CROSS SECTION (SP 34)</h4>
-              <div className="w-full flex flex-col items-center gap-8">
-                <div className="relative w-full max-w-2xl">
-                  <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
-                    <rect x="20" y="30" width="560" height="90" fill="none" stroke="#333" strokeWidth="2" />
-                    <line x1="25" y1="45" x2="575" y2="45" stroke="#1e3a8a" strokeWidth="2.5" />
-                    <line x1="25" y1="48" x2="180" y2="48" stroke="#e11d48" strokeWidth="2" />
-                    <line x1="420" y1="48" x2="575" y2="48" stroke="#e11d48" strokeWidth="2" />
-                    <line x1="25" y1="105" x2="575" y2="105" stroke="#1e3a8a" strokeWidth="3" />
-                    <line x1="90" y1="102" x2="510" y2="102" stroke="#e11d48" strokeWidth="2" />
-                    {Array.from({ length: 30 }).map((_, i) => (
-                      <line key={i} x1={40 + i * (520 / 29)} y1="40" x2={40 + i * (520 / 29)} y2="110" stroke="#1e3a8a" strokeWidth="1" />
+                    {/* Confining zone shading */}
+                    {c.hasConfiningZone && (
+                      <>
+                        <rect x="86" y={colTopY} width="64" height={l0Px} fill="#fef3c7" opacity="0.9" />
+                        <rect x="86" y={colBotY - l0Px} width="64" height={l0Px} fill="#fef3c7" opacity="0.9" />
+                      </>
+                    )}
+
+                    {/* Column outline */}
+                    <rect x="86" y={colTopY} width="64" height={colHpx} fill={c.hasConfiningZone ? 'none' : '#f8fafc'} stroke="#1e293b" strokeWidth="2" />
+
+                    {/* Main vertical bars + starter lap bars */}
+                    <line x1="94" y1={colTopY - 14} x2="94" y2={colBotY} stroke="#1e3a8a" strokeWidth="2.8" />
+                    <line x1="142" y1={colTopY - 14} x2="142" y2={colBotY} stroke="#1e3a8a" strokeWidth="2.8" />
+                    <line x1="98" y1={lapTopY} x2="98" y2={colBotY} stroke="#dc2626" strokeWidth="2.2" />
+                    <line x1="138" y1={lapTopY} x2="138" y2={colBotY} stroke="#dc2626" strokeWidth="2.2" />
+
+                    {/* Ties */}
+                    {tieYs.map((t, idx) => (
+                      <line
+                        key={idx}
+                        x1="91"
+                        y1={t.y}
+                        x2="145"
+                        y2={t.y}
+                        stroke={t.inConf ? '#b45309' : '#1e3a8a'}
+                        strokeWidth={t.inConf ? '1.3' : '1.1'}
+                      />
                     ))}
-                  </svg>
-                  <div className="absolute top-2 left-1/2 -translate-x-1/2 text-[9px] text-slate-700 font-bold bg-white/80 px-2">
-                    {currentBeam.topCount} - Ø{currentBeam.topDia} TOP BARS
-                  </div>
-                  <div className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[9px] text-slate-700 font-bold bg-white/80 px-2">
-                    {currentBeam.botCount} - Ø{currentBeam.botDia} BOTTOM BARS
-                  </div>
-                  <div className="absolute top-1/2 right-2 -translate-y-1/2 text-[9px] text-slate-700 bg-white/80 px-1">
-                    Ø{currentBeam.stirrupDia} @ {currentBeam.stirrupSpacing}c/c
-                  </div>
-                </div>
 
-                <div className="relative">
-                  <svg width="150" height="200" viewBox="0 0 150 200" className="bg-white border border-slate-300 shadow-sm">
-                    <rect x="35" y="30" width="80" height="140" fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                    <rect x="45" y="40" width="60" height="120" fill="none" stroke="#1e3a8a" strokeWidth="2" />
-                    {renderSectionBarsX(currentBeam.topCount, 50, 100, 45, 4)}
-                    {renderSectionBarsX(currentBeam.botCount, 50, 100, 155, 5)}
+                    {/* Overall L dimension */}
+                    <line x1="40" y1={colTopY} x2="40" y2={colBotY} stroke="#475569" strokeWidth="1" />
+                    <line x1="35" y1={colTopY} x2="45" y2={colTopY} stroke="#475569" strokeWidth="1" />
+                    <line x1="35" y1={colBotY} x2="45" y2={colBotY} stroke="#475569" strokeWidth="1" />
+                    <text x="32" y={(colTopY + colBotY) / 2} fontSize="8.5" fill="#334155" fontWeight="bold" textAnchor="middle" transform={`rotate(-90 32 ${(colTopY + colBotY) / 2})`}>
+                      L = {c.L} mm
+                    </text>
+
+                    {/* l0 zone brackets */}
+                    {c.hasConfiningZone && (
+                      <>
+                        <line x1="68" y1={colTopY} x2="68" y2={colTopY + l0Px} stroke="#b45309" strokeWidth="1.2" />
+                        <line x1="63" y1={colTopY} x2="73" y2={colTopY} stroke="#b45309" strokeWidth="1" />
+                        <line x1="63" y1={colTopY + l0Px} x2="73" y2={colTopY + l0Px} stroke="#b45309" strokeWidth="1" />
+                        <text x="61" y={colTopY + l0Px / 2 + 3} fontSize="7.5" fill="#92400e" fontWeight="bold" textAnchor="end">l₀={c.l0Mm}</text>
+
+                        <line x1="68" y1={colBotY - l0Px} x2="68" y2={colBotY} stroke="#b45309" strokeWidth="1.2" />
+                        <line x1="63" y1={colBotY - l0Px} x2="73" y2={colBotY - l0Px} stroke="#b45309" strokeWidth="1" />
+                        <line x1="63" y1={colBotY} x2="73" y2={colBotY} stroke="#b45309" strokeWidth="1" />
+                        <text x="61" y={colBotY - l0Px / 2 + 3} fontSize="7.5" fill="#92400e" fontWeight="bold" textAnchor="end">l₀={c.l0Mm}</text>
+                      </>
+                    )}
+
+                    {/* Lap length bracket */}
+                    <line x1="160" y1={lapTopY} x2="160" y2={colBotY} stroke="#dc2626" strokeWidth="1.2" />
+                    <line x1="155" y1={lapTopY} x2="165" y2={lapTopY} stroke="#dc2626" strokeWidth="1" />
+                    <line x1="155" y1={colBotY} x2="165" y2={colBotY} stroke="#dc2626" strokeWidth="1" />
+
+                    {/* Right-hand callouts */}
+                    <text x="170" y={colTopY + 18} fontSize="8.5" fill="#92400e" fontWeight="bold">
+                      {c.hasConfiningZone ? `Confining Zone (l₀=${c.l0Mm}mm)` : `Ref l₀ = ${c.l0RefMm}mm`}
+                    </text>
+                    <text x="170" y={colTopY + 30} fontSize="8" fill={c.hasConfiningZone ? '#b45309' : '#475569'}>
+                      {c.hasConfiningZone ? `Ø${c.tieDia} @ ${confSpMm} c/c (135° hooks)` : `Uniform Ø${c.tieDia} @ ${c.tieSpacing} c/c`}
+                    </text>
+
+                    <text x="170" y={(colTopY + colBotY) / 2 - 22} fontSize="8.5" fill="#1e3a8a" fontWeight="bold">
+                      {c.mainCount}-T{c.mainDia} Main Bars
+                    </text>
+                    <text x="170" y={(colTopY + colBotY) / 2 - 10} fontSize="8" fill="#334155">
+                      Mid: Ø{c.tieDia} @ {c.tieSpacing} c/c
+                    </text>
+                    <text x="170" y={(colTopY + colBotY) / 2 + 2} fontSize="7.5" fill="#475569">
+                      Cover: {c.cover} mm
+                    </text>
+
+                    <text x="170" y={Math.max(colTopY + 195, (lapTopY + colBotY) / 2 - 6)} fontSize="8" fill="#dc2626" fontWeight="bold">
+                      Lap = {c.lapLenMm} mm ({c.lapMult.toFixed(1)}d)
+                    </text>
+                    <text x="170" y={Math.max(colTopY + 207, (lapTopY + colBotY) / 2 + 6)} fontSize="7.2" fill="#991b1b">
+                      {c.isDuctileLap ? 'IS 13920 Ld tension lap' : 'IS 456 Cl. 26.2.1 lap'}
+                    </text>
+                    <text x="170" y={colBotY - 12} fontSize="7.5" fill="#92400e" fontWeight="bold">
+                      135° seismic hooks
+                    </text>
+                    <text x="170" y={colBotY - 2} fontSize="7" fill="#64748b">
+                      (10d, min 75 mm)
+                    </text>
                   </svg>
-                  <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 text-[9px] text-slate-700 font-bold whitespace-nowrap">
-                    SECTION ({currentBeam.B} x {currentBeam.D} mm, Span {(currentBeam.L / 1000).toFixed(2)}m)
+
+                  <div className="flex flex-col items-center gap-2">
+                    <svg width="240" height="230" viewBox="0 0 230 220" className="bg-white border border-slate-300 shadow-sm">
+                      <rect x={sx0} y={sy0} width={secW} height={secH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+                      <rect x={tieX} y={tieY} width={tieW} height={tieH} rx="3" fill="none" stroke="#b45309" strokeWidth="1.8" />
+                      {/* 135° seismic hooks at top-left corner */}
+                      <line x1={tieX + 1} y1={tieY + 3} x2={tieX + 14} y2={tieY + 16} stroke="#b45309" strokeWidth="1.8" />
+                      <line x1={tieX + 3} y1={tieY + 1} x2={tieX + 16} y2={tieY + 14} stroke="#b45309" strokeWidth="1.8" />
+                      <text x={tieX + 20} y={tieY + 19} fontSize="7" fill="#92400e" fontWeight="bold">135° seismic hooks</text>
+
+                      {/* Main longitudinal bars */}
+                      {colBars.map((bar, idx) => (
+                        <circle key={idx} cx={bar.cx} cy={bar.cy} r="4.2" fill="#1e3a8a" stroke="#fff" strokeWidth="0.6" />
+                      ))}
+
+                      {/* Cover callout */}
+                      <line x1={sx0} y1={sy0 + secH / 2} x2={tieX} y2={sy0 + secH / 2} stroke="#0f766e" strokeWidth="1.2" />
+                      <text x={Math.max(4, sx0 - 4)} y={sy0 + secH / 2 + 2} fontSize="7" fill="#0f766e" fontWeight="bold" textAnchor="end">c={c.cover}</text>
+
+                      {/* B and D dimensions */}
+                      <line x1={sx0} y1={sy0 + secH + 14} x2={sx0 + secW} y2={sy0 + secH + 14} stroke="#475569" strokeWidth="1" />
+                      <line x1={sx0} y1={sy0 + secH + 10} x2={sx0} y2={sy0 + secH + 18} stroke="#475569" strokeWidth="1" />
+                      <line x1={sx0 + secW} y1={sy0 + secH + 10} x2={sx0 + secW} y2={sy0 + secH + 18} stroke="#475569" strokeWidth="1" />
+                      <text x={sx0 + secW / 2} y={sy0 + secH + 25} fontSize="8.5" fill="#334155" fontWeight="bold" textAnchor="middle">
+                        B = {c.B} mm
+                      </text>
+
+                      <line x1={sx0 + secW + 14} y1={sy0} x2={sx0 + secW + 14} y2={sy0 + secH} stroke="#475569" strokeWidth="1" />
+                      <line x1={sx0 + secW + 10} y1={sy0} x2={sx0 + secW + 18} y2={sy0} stroke="#475569" strokeWidth="1" />
+                      <line x1={sx0 + secW + 10} y1={sy0 + secH} x2={sx0 + secW + 18} y2={sy0 + secH} stroke="#475569" strokeWidth="1" />
+                      <text x={sx0 + secW + 24} y={sy0 + secH / 2} fontSize="8.5" fill="#334155" fontWeight="bold" textAnchor="middle" transform={`rotate(-90 ${sx0 + secW + 24} ${sy0 + secH / 2})`}>
+                        D = {c.D} mm
+                      </text>
+
+                      <text x="115" y="209" fontSize="8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
+                        SECTION ({c.B}×{c.D} mm) · Clear Cover {c.cover} mm
+                      </text>
+                    </svg>
+
+                    <div className="w-[240px] bg-white border border-slate-200 rounded p-2 text-[9px] text-slate-700 space-y-1 shadow-sm">
+                      <div className="font-bold text-[#004A99]">IS 456 Cl. 26.2.1 Lap &amp; Tie Notes</div>
+                      <div><span className="font-semibold">Lap:</span> {c.lapLenMm} mm ({c.lapMult.toFixed(1)}d)</div>
+                      <div className="text-[8px] text-slate-500 break-words">{c.lapSourceText}</div>
+                      <div>
+                        <span className="font-semibold">Confining l₀:</span>{' '}
+                        {c.hasConfiningZone ? `${c.l0Mm} mm @ ${confSpMm} c/c (top & bot)` : `N/A (ref l₀=${c.l0RefMm} mm)`}
+                      </div>
+                      <div><span className="font-semibold">Mid-Height:</span> T{c.tieDia} @ {c.tieSpacing} c/c · 135° seismic hooks</div>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
+
+          {selectedMemberType === 'Beam' && currentBeam && (() => {
+            const b = currentBeam;
+            const beamX0 = 46;
+            const beamX1 = 594;
+            const beamLenPx = beamX1 - beamX0;
+            const beamY0 = 42;
+            const beamHpx = 86;
+            const beamY1 = beamY0 + beamHpx;
+            const zonePx = Math.min(beamLenPx * 0.36, Math.max(58, (b.confZoneMm / Math.max(1, b.L)) * beamLenPx));
+            const confSpMm = b.confStirrupSpacing ?? b.stirrupSpacing;
+
+            const stirrupTicks: { x: number; inConf: boolean }[] = [];
+            if (b.hasConfiningZone) {
+              const confStep = Math.max(6, Math.min(11, zonePx / Math.max(3, Math.ceil(b.confZoneMm / Math.max(50, confSpMm)))));
+              const midLenMm = Math.max(0, b.L - 2 * b.confZoneMm);
+              const midStart = beamX0 + zonePx;
+              const midEnd = beamX1 - zonePx;
+              const midPx = Math.max(0, midEnd - midStart);
+              const midCount = Math.max(2, Math.min(18, Math.floor(midLenMm / Math.max(50, b.stirrupSpacing))));
+              const midStep = Math.max(15, midPx / Math.max(1, midCount + 1));
+              for (let x = beamX0 + 8; x <= beamX0 + zonePx; x += confStep) stirrupTicks.push({ x, inConf: true });
+              for (let x = midStart + midStep; x < midEnd - 4; x += midStep) stirrupTicks.push({ x, inConf: false });
+              for (let x = beamX1 - zonePx; x <= beamX1 - 8; x += confStep) stirrupTicks.push({ x, inConf: true });
+            } else {
+              const nSt = Math.max(5, Math.min(28, Math.floor(b.L / Math.max(50, b.stirrupSpacing))));
+              const step = (beamLenPx - 16) / Math.max(1, nSt - 1);
+              for (let i = 0; i < nSt; i++) stirrupTicks.push({ x: beamX0 + 8 + i * step, inConf: false });
+            }
+
+            const sfYs = b.hasSideFace
+              ? Array.from({ length: b.sfBarsPerFace }).map(
+                (_, i) => beamY0 + 18 + ((i + 1) * (beamHpx - 36)) / (b.sfBarsPerFace + 1)
+              )
+              : [];
+
+            const maxSec = Math.max(b.B, b.D, 1);
+            const secW = Math.max(60, Math.round((b.B / maxSec) * 116));
+            const secH = Math.max(76, Math.round((b.D / maxSec) * 142));
+            const sx0 = Math.round((210 - secW) / 2);
+            const sy0 = Math.round((192 - secH) / 2);
+            const covPx = Math.max(8, Math.min(13, (b.cover / Math.max(150, b.B)) * secW));
+            const stX = sx0 + covPx;
+            const stY = sy0 + covPx;
+            const stW = secW - 2 * covPx;
+            const stH = secH - 2 * covPx;
+            const sfSecYs = b.hasSideFace
+              ? Array.from({ length: b.sfBarsPerFace }).map(
+                (_, i) => stY + 8 + ((i + 1) * (stH - 16)) / (b.sfBarsPerFace + 1)
+              )
+              : [];
+
+            return (
+              <div className="w-full flex flex-col items-center justify-start gap-3 py-1">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <h4 className="font-bold text-[11px] text-[#004A99]">
+                    BEAM {b.id} — LONGITUDINAL &amp; CROSS SECTION (IS 456 / IS 13920 / SP 34)
+                  </h4>
+                  {b.hasConfiningZone && (
+                    <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-300">
+                      2d Confining Zones ({b.confZoneMm} mm)
+                    </span>
+                  )}
+                  {b.hasSideFace && (
+                    <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-teal-50 text-teal-800 border border-teal-300">
+                      Side-Face Rebar (D={b.D}&gt;750 mm · Cl. 26.5.1.3)
+                    </span>
+                  )}
+                </div>
+
+                <div className="w-full max-w-3xl">
+                  <svg width="100%" height="195" viewBox="0 0 640 195" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
+                    {/* Support columns */}
+                    <rect x="20" y="18" width="26" height="134" fill="#e2e8f0" stroke="#64748b" strokeWidth="1.5" />
+                    <rect x="594" y="18" width="26" height="134" fill="#e2e8f0" stroke="#64748b" strokeWidth="1.5" />
+
+                    {/* Confining 2d shading */}
+                    {b.hasConfiningZone && (
+                      <>
+                        <rect x={beamX0} y={beamY0} width={zonePx} height={beamHpx} fill="#fef3c7" opacity="0.9" />
+                        <rect x={beamX1 - zonePx} y={beamY0} width={zonePx} height={beamHpx} fill="#fef3c7" opacity="0.9" />
+                      </>
+                    )}
+
+                    {/* Beam outline */}
+                    <rect x={beamX0} y={beamY0} width={beamLenPx} height={beamHpx} fill={b.hasConfiningZone ? 'none' : '#f8fafc'} stroke="#1e293b" strokeWidth="2" />
+
+                    {/* Stirrups */}
+                    {stirrupTicks.map((st, idx) => (
+                      <line
+                        key={idx}
+                        x1={st.x}
+                        y1={beamY0 + 8}
+                        x2={st.x}
+                        y2={beamY1 - 8}
+                        stroke={st.inConf ? '#b45309' : '#64748b'}
+                        strokeWidth={st.inConf ? '1.3' : '1'}
+                      />
+                    ))}
+
+                    {/* Top continuous + 90° downward anchorage hooks */}
+                    <path d={`M 30 ${beamY0 + 44} L 30 ${beamY0 + 13} L 610 ${beamY0 + 13} L 610 ${beamY0 + 44}`} fill="none" stroke="#1e3a8a" strokeWidth="2.6" />
+                    {/* Top extra @ supports (0.3L) */}
+                    <line x1="34" y1={beamY0 + 18} x2={beamX0 + 0.3 * beamLenPx} y2={beamY0 + 18} stroke="#e11d48" strokeWidth="2" />
+                    <line x1={beamX1 - 0.3 * beamLenPx} y1={beamY0 + 18} x2="606" y2={beamY0 + 18} stroke="#e11d48" strokeWidth="2" />
+
+                    {/* Bottom continuous + 90° upward anchorage hooks */}
+                    <path d={`M 34 ${beamY1 - 44} L 34 ${beamY1 - 13} L 606 ${beamY1 - 13} L 606 ${beamY1 - 44}`} fill="none" stroke="#1e3a8a" strokeWidth="2.8" />
+                    {/* Bottom extra @ mid-span */}
+                    <line x1={beamX0 + 0.15 * beamLenPx} y1={beamY1 - 18} x2={beamX1 - 0.15 * beamLenPx} y2={beamY1 - 18} stroke="#e11d48" strokeWidth="2" />
+
+                    {/* Side-face longitudinal bars (D > 750 mm) */}
+                    {sfYs.map((sy, idx) => (
+                      <line key={`sf-${idx}`} x1={beamX0 + 6} y1={sy} x2={beamX1 - 6} y2={sy} stroke="#0f766e" strokeWidth="1.8" strokeDasharray="7,3" />
+                    ))}
+
+                    {/* Top & bottom bar callouts */}
+                    <text x="320" y="18" fontSize="9" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
+                      {b.topCount}-T{b.topDia} Top Continuous + Extra @ 0.3L Supports
+                    </text>
+                    <text x="320" y="31" fontSize="7.8" fill="#b45309" fontWeight="bold" textAnchor="middle">
+                      {b.hasConfiningZone
+                        ? `Stirrups: T${b.stirrupDia} @ ${confSpMm} c/c (2d=${b.confZoneMm}mm ends) · @ ${b.stirrupSpacing} c/c (mid) · 135° hooks`
+                        : `Stirrups: T${b.stirrupDia} @ ${b.stirrupSpacing} c/c (135° hooks)`}
+                    </text>
+
+                    {/* Anchorage labels */}
+                    <text x="52" y={beamY0 + 36} fontSize="7.2" fill="#1e3a8a" fontWeight="bold">Ld - 2d (90° bend)</text>
+                    <text x="588" y={beamY1 - 28} fontSize="7.2" fill="#1e3a8a" fontWeight="bold" textAnchor="end">Ld - 2d (90° bend)</text>
+
+                    {b.hasSideFace && (
+                      <text x="320" y={beamY0 + beamHpx / 2 + 3} fontSize="8" fill="#0f766e" fontWeight="bold" textAnchor="middle">
+                        SF: {b.sfTotalCount}-T{b.sfDia} ({b.sfBarsPerFace}/face @ {b.sfSpacingMm} c/c)
+                      </text>
+                    )}
+
+                    {/* 2d bracket dimensions */}
+                    {b.hasConfiningZone && (
+                      <>
+                        <line x1={beamX0} y1={beamY1 + 16} x2={beamX0 + zonePx} y2={beamY1 + 16} stroke="#b45309" strokeWidth="1.2" />
+                        <line x1={beamX0} y1={beamY1 + 11} x2={beamX0} y2={beamY1 + 21} stroke="#b45309" strokeWidth="1" />
+                        <line x1={beamX0 + zonePx} y1={beamY1 + 11} x2={beamX0 + zonePx} y2={beamY1 + 21} stroke="#b45309" strokeWidth="1" />
+                        <text x={beamX0 + zonePx / 2} y={beamY1 + 27} fontSize="7.8" fill="#92400e" fontWeight="bold" textAnchor="middle">
+                          2d = {b.confZoneMm} mm
+                        </text>
+
+                        <line x1={beamX1 - zonePx} y1={beamY1 + 16} x2={beamX1} y2={beamY1 + 16} stroke="#b45309" strokeWidth="1.2" />
+                        <line x1={beamX1 - zonePx} y1={beamY1 + 11} x2={beamX1 - zonePx} y2={beamY1 + 21} stroke="#b45309" strokeWidth="1" />
+                        <line x1={beamX1} y1={beamY1 + 11} x2={beamX1} y2={beamY1 + 21} stroke="#b45309" strokeWidth="1" />
+                        <text x={beamX1 - zonePx / 2} y={beamY1 + 27} fontSize="7.8" fill="#92400e" fontWeight="bold" textAnchor="middle">
+                          2d = {b.confZoneMm} mm
+                        </text>
+                      </>
+                    )}
+
+                    <text x="320" y={beamY1 + 40} fontSize="8.8" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
+                      {b.botCount}-T{b.botDia} Bottom Continuous + Extra @ Mid (Span L = {(b.L / 1000).toFixed(2)} m)
+                    </text>
+                    <text x="320" y="187" fontSize="7.4" fill="#475569" textAnchor="middle">
+                      Clear Cover = {b.cover} mm · End Hook: 90° bend deduction 2d (IS 2502 Table II) · Anchorage ≈ {b.ldAnchorMm} mm ({b.ldMult.toFixed(1)}d - 2d)
+                    </text>
+                  </svg>
+                </div>
+
+                <div className="flex gap-6 items-start justify-center flex-wrap">
+                  <svg width="215" height="225" viewBox="0 0 210 220" className="bg-white border border-slate-300 shadow-sm shrink-0">
+                    <rect x={sx0} y={sy0} width={secW} height={secH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+                    <rect x={stX} y={stY} width={stW} height={stH} rx="3" fill="none" stroke="#b45309" strokeWidth="1.8" />
+                    {/* 135° stirrup hooks */}
+                    <line x1={stX + 1} y1={stY + 3} x2={stX + 13} y2={stY + 15} stroke="#b45309" strokeWidth="1.8" />
+                    <line x1={stX + 3} y1={stY + 1} x2={stX + 15} y2={stY + 13} stroke="#b45309" strokeWidth="1.8" />
+                    <text x={stX + 18} y={stY + 18} fontSize="6.8" fill="#92400e" fontWeight="bold">135° hooks</text>
+
+                    {renderSectionBarsX(b.topCount, stX + 5, stX + stW - 5, stY + 5, 3.8)}
+                    {renderSectionBarsX(b.botCount, stX + 5, stX + stW - 5, stY + stH - 5, 4.4)}
+
+                    {/* Side-face bars on both web faces */}
+                    {sfSecYs.map((sy, idx) => (
+                      <g key={`sec-sf-${idx}`}>
+                        <circle cx={stX + 5} cy={sy} r="3.4" fill="#0f766e" stroke="#fff" strokeWidth="0.6" />
+                        <circle cx={stX + stW - 5} cy={sy} r="3.4" fill="#0f766e" stroke="#fff" strokeWidth="0.6" />
+                      </g>
+                    ))}
+
+                    <text x={sx0 + secW / 2} y={sy0 - 6} fontSize="7.5" fill="#475569" fontWeight="bold" textAnchor="middle">
+                      B = {b.B} mm (c={b.cover}mm)
+                    </text>
+                    <text x={sx0 + secW + 12} y={sy0 + secH / 2} fontSize="8" fill="#334155" fontWeight="bold" textAnchor="middle" transform={`rotate(-90 ${sx0 + secW + 12} ${sy0 + secH / 2})`}>
+                      D = {b.D} mm
+                    </text>
+                    <text x="105" y="210" fontSize="7.8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
+                      SECTION ({b.B}×{b.D} mm){b.hasSideFace ? ' · Side-Face Shown' : ''}
+                    </text>
+                  </svg>
+
+                  <div className="w-[290px] bg-white border border-slate-200 rounded p-2.5 text-[9px] text-slate-700 space-y-1.5 shadow-sm">
+                    <div className="font-bold text-[#004A99]">IS 456 / IS 13920 / IS 2502 Detailing Notes</div>
+                    <div>
+                      <span className="font-semibold">Anchorage:</span> Ld - 2d (90° bend) ≈ {b.ldAnchorMm} mm each end
+                      {(b.topLdFormula || b.botLdFormula) && (
+                        <div className="text-[8px] text-slate-500 mt-0.5 break-words">{b.topLdFormula || b.botLdFormula}</div>
+                      )}
+                    </div>
+                    <div>
+                      <span className="font-semibold">Stirrups (135° hooks, 10d ≥ 75 mm):</span>{' '}
+                      {b.hasConfiningZone
+                        ? `T${b.stirrupDia} @ ${confSpMm} c/c (2d=${b.confZoneMm} mm ends), @ ${b.stirrupSpacing} c/c (mid)`
+                        : `T${b.stirrupDia} @ ${b.stirrupSpacing} c/c (uniform)`}
+                    </div>
+                    {b.hasSideFace && (
+                      <div className="text-teal-800 bg-teal-50 border border-teal-200 rounded px-2 py-1">
+                        <span className="font-bold">Side-Face (IS 456 Cl. 26.5.1.3):</span> {b.sfTotalCount}-T{b.sfDia} ({b.sfBarsPerFace}/face @ {b.sfSpacingMm} mm c/c ≤ 300 mm; 0.1% b·D).
+                      </div>
+                    )}
+                    <div><span className="font-semibold">Effective Depth d:</span> {b.dEffMm} mm · Cover: {b.cover} mm</div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {selectedMemberType === 'Steel' && currentSteel && (
             <div className="h-full flex flex-col items-center justify-start w-full gap-4 overflow-auto py-2">
@@ -973,123 +1517,433 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             </div>
           )}
 
-          {selectedMemberType === 'Slab' && (
-            <div className="h-full flex flex-col items-center justify-center w-full gap-8 overflow-auto py-4">
-              <h4 className="font-bold text-[11px] text-[#004A99]">TYPICAL SLAB PANEL DETAILING (IS 456 & SP 34)</h4>
-              <div className="w-full flex flex-col items-center">
-                <h5 className="font-bold text-[10px] mb-2 text-slate-700">SECTION ALONG SHORT SPAN (Lx = {Math.min(slabLx, slabLy)}m, D = {slabThickness}mm)</h5>
-                <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
-                  <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                  <line x1="20" y1="50" x2="20" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
-                  <line x1="580" y1="50" x2="580" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
-                  <line x1="25" y1="80" x2="575" y2="80" stroke="#1e3a8a" strokeWidth="2" />
-                  <path d="M 25 60 L 100 60 L 120 80 L 480 80 L 500 60 L 575 60" fill="none" stroke="#e11d48" strokeWidth="2" />
-                  {Array.from({ length: 25 }).map((_, i) => (
-                    <circle key={i} cx={50 + i * (500 / 24)} cy="76" r="3" fill="#166534" />
-                  ))}
-                  <text x="250" y="40" fontSize="10" fill="#333" fontWeight="bold">Main Bars (Straight & Cranked Alternately)</text>
-                  <text x="250" y="115" fontSize="10" fill="#166534" fontWeight="bold">Distribution Bars (Transverse)</text>
-                </svg>
-              </div>
+          {selectedMemberType === 'Slab' && (() => {
+            const shortS = Math.min(slabLx, slabLy);
+            const longS = Math.max(slabLx, slabLy);
+            const isTwoWay = longS / Math.max(0.5, shortS) <= 2;
+            const slabCoverMm = 20;
+            const slabBarRow = bbsRows.find((r) => r.member.startsWith('Slab Panels'));
+            const torsRow = bbsRows.find((r) => r.member.toLowerCase().includes('torsion'));
+            const slabBarDia = slabBarRow?.dia || 10;
+            const crankHeightMm = Math.max(40, slabThickness - 2 * slabCoverMm - slabBarDia);
+            const crankExtraMm = 0.42 * crankHeightMm;
+            const lTorsM = Math.max(0.3, 0.2 * shortS);
+            const torsLabel = torsRow ? `T${torsRow.dia} ${torsRow.spacingOrCount}` : `0.75·Ast_x over ${(lTorsM * 1000).toFixed(0)}×${(lTorsM * 1000).toFixed(0)} mm`;
 
-              <div className="w-full flex flex-col items-center">
-                <h5 className="font-bold text-[10px] mb-2 text-slate-700">
-                  SECTION ALONG LONG SPAN (Ly = {Math.max(slabLx, slabLy)}m) {Math.max(slabLx, slabLy) / Math.max(0.5, Math.min(slabLx, slabLy)) <= 2 ? '(Two-Way)' : '(One-Way)'}
-                </h5>
-                <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
-                  <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                  <line x1="20" y1="50" x2="20" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
-                  <line x1="580" y1="50" x2="580" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
-                  {Math.max(slabLx, slabLy) / Math.max(0.5, Math.min(slabLx, slabLy)) <= 2 ? (
-                    <>
-                      <line x1="25" y1="76" x2="575" y2="76" stroke="#166534" strokeWidth="2" />
-                      <path d="M 25 60 L 100 60 L 120 76 L 480 76 L 500 60 L 575 60" fill="none" stroke="#059669" strokeWidth="2" />
-                      {Array.from({ length: 25 }).map((_, i) => (
-                        <circle key={i} cx={50 + i * (500 / 24)} cy="80" r="3" fill="#1e3a8a" />
-                      ))}
-                      <text x="250" y="40" fontSize="10" fill="#166534" fontWeight="bold">Main Bars Ly (Straight & Cranked)</text>
-                      <text x="250" y="115" fontSize="10" fill="#1e3a8a" fontWeight="bold">Main Bars Lx (Transverse)</text>
-                    </>
-                  ) : (
-                    <>
-                      <line x1="25" y1="80" x2="575" y2="80" stroke="#166534" strokeWidth="2" />
-                      {Array.from({ length: 25 }).map((_, i) => (
-                        <circle key={i} cx={50 + i * (500 / 24)} cy="76" r="3" fill="#1e3a8a" />
-                      ))}
-                      <text x="250" y="40" fontSize="10" fill="#166534" fontWeight="bold">Distribution Bars (Straight)</text>
-                      <text x="250" y="115" fontSize="10" fill="#1e3a8a" fontWeight="bold">Main Bars Lx (Transverse)</text>
-                    </>
-                  )}
-                </svg>
-              </div>
-            </div>
-          )}
+            const planMax = Math.max(shortS, longS, 0.5);
+            const pW = Math.max(120, Math.round((longS / planMax) * 240));
+            const pH = Math.max(100, Math.round((shortS / planMax) * 180));
+            const px0 = Math.round((380 - pW) / 2);
+            const py0 = Math.round((230 - pH) / 2);
+            const matW = Math.min(pW * 0.34, Math.max(28, (lTorsM / Math.max(0.5, longS)) * pW));
+            const matH = Math.min(pH * 0.34, Math.max(28, (lTorsM / Math.max(0.5, shortS)) * pH));
+            const corners = [
+              { x: px0, y: py0 },
+              { x: px0 + pW - matW, y: py0 },
+              { x: px0, y: py0 + pH - matH },
+              { x: px0 + pW - matW, y: py0 + pH - matH },
+            ];
 
-          {selectedMemberType === 'Foundation' && (
-            <div className="h-full flex flex-col items-center justify-center w-full gap-8 overflow-auto py-4">
-              <h4 className="font-bold text-[11px] text-[#004A99]">
-                {fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (SP 34) — {(footingLenM * 1000).toFixed(0)}mm × {(footingWidM * 1000).toFixed(0)}mm × {(footingDepthM * 1000).toFixed(0)}mm
-              </h4>
+            return (
+              <div className="w-full flex flex-col items-center justify-start gap-5 py-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <h4 className="font-bold text-[11px] text-[#004A99]">
+                    TYPICAL SLAB PANEL DETAILING (IS 456:2000 &amp; SP 34)
+                  </h4>
+                  <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                    Crank Allowance: 0.42·(D - 2c - Ø) = {crankExtraMm.toFixed(1)} mm/crank
+                  </span>
+                </div>
 
-              <div className="flex gap-8 items-center justify-center flex-wrap">
-                <div className="flex flex-col items-center">
-                  <h5 className="font-bold text-[10px] mb-2 text-slate-700">ELEVATION (CROSS SECTION)</h5>
-                  <svg width="350" height="250" viewBox="0 0 400 250" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
-                    <line x1="20" y1="30" x2="380" y2="30" stroke="#8b5cf6" strokeWidth="1" strokeDasharray="8,8" />
-                    <text x="25" y="25" fontSize="10" fill="#8b5cf6">GL (Ground Level)</text>
-                    <path d="M 50 200 L 350 200 L 350 170 L 250 120 L 250 30 L 150 30 L 150 120 L 50 170 Z" fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                    <line x1="65" y1="185" x2="335" y2="185" stroke="#1e3a8a" strokeWidth="3" />
-                    <line x1="65" y1="185" x2="65" y2="165" stroke="#1e3a8a" strokeWidth="3" />
-                    <line x1="335" y1="185" x2="335" y2="165" stroke="#1e3a8a" strokeWidth="3" />
-                    {Array.from({ length: 15 }).map((_, i) => (
-                      <circle key={i} cx={85 + i * 16.4} cy="180" r="3" fill="#1e3a8a" />
+                <div className="w-full flex flex-col items-center">
+                  <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
+                    SECTION ALONG SHORT SPAN (Lx = {shortS.toFixed(2)} m, D = {slabThickness} mm, c = {slabCoverMm} mm)
+                  </h5>
+                  <svg width="100%" height="155" viewBox="0 0 600 155" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
+                    <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
+                    <line x1="20" y1="50" x2="20" y2="112" stroke="#333" strokeWidth="3" strokeDasharray="5" />
+                    <line x1="580" y1="50" x2="580" y2="112" stroke="#333" strokeWidth="3" strokeDasharray="5" />
+                    <line x1="25" y1="80" x2="575" y2="80" stroke="#1e3a8a" strokeWidth="2" />
+                    <path d="M 25 60 L 110 60 L 130 80 L 470 80 L 490 60 L 575 60" fill="none" stroke="#e11d48" strokeWidth="2.2" />
+                    {Array.from({ length: 25 }).map((_, i) => (
+                      <circle key={i} cx={50 + i * (500 / 24)} cy="75" r="2.8" fill="#166534" />
                     ))}
-                    <path d="M 170 180 L 190 180 L 190 20" fill="none" stroke="#e11d48" strokeWidth="3" />
-                    <path d="M 230 180 L 210 180 L 210 20" fill="none" stroke="#e11d48" strokeWidth="3" />
-                    <text x="260" y="80" fontSize="10" fill="#e11d48" fontWeight="bold">Column Starter</text>
-                    <text x="210" y="225" fontSize="10" fill="#1e3a8a" fontWeight="bold">T{footingRebarDia} @ {footingSpacingMm} c/c (Both ways)</text>
+                    <text x="300" y="25" fontSize="9.5" fill="#1e293b" fontWeight="bold" textAnchor="middle">
+                      Main Bars (Straight &amp; 45° Cranked Alternately — SP 34)
+                    </text>
+                    <text x="300" y="40" fontSize="8.5" fill="#be123c" fontWeight="bold" textAnchor="middle">
+                      0.42·(D - 2c - Ø) = 0.42×({slabThickness} - {2 * slabCoverMm} - {slabBarDia}) = {crankExtraMm.toFixed(1)} mm/bend (2× = {(2 * crankExtraMm).toFixed(1)} mm)
+                    </text>
+                    <text x="120" y="106" fontSize="8" fill="#be123c" fontWeight="bold" textAnchor="middle">45° crank</text>
+                    <text x="300" y="122" fontSize="9" fill="#166534" fontWeight="bold" textAnchor="middle">
+                      Distribution / Transverse Bars
+                    </text>
                   </svg>
                 </div>
 
-                <div className="flex flex-col items-center">
-                  <h5 className="font-bold text-[10px] mb-2 text-slate-700">PLAN VIEW</h5>
-                  {(() => {
-                    const maxDim = Math.max(footingLenM, footingWidM, 0.1);
-                    const rectW = Math.max(60, Math.round((footingLenM / maxDim) * 200));
-                    const rectH = Math.max(60, Math.round((footingWidM / maxDim) * 200));
-                    const x0 = Math.round((250 - rectW) / 2);
-                    const y0 = Math.round((250 - rectH) / 2);
-                    const meshCount = 10;
-                    return (
-                      <svg width="250" height="250" viewBox="0 0 250 250" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
-                        <rect x={x0} y={y0} width={rectW} height={rectH} fill="#f8fafc" stroke="#333" strokeWidth="2" />
-                        {Array.from({ length: meshCount + 1 }).map((_, i) => (
-                          <line key={`x-${i}`} x1={x0 + 8} y1={y0 + 8 + (i * (rectH - 16)) / meshCount} x2={x0 + rectW - 8} y2={y0 + 8 + (i * (rectH - 16)) / meshCount} stroke="#1e3a8a" strokeWidth="1.5" opacity="0.6" />
+                <div className="w-full flex flex-col items-center">
+                  <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
+                    SECTION ALONG LONG SPAN (Ly = {longS.toFixed(2)} m) {isTwoWay ? '(Two-Way Slab)' : '(One-Way Slab)'}
+                  </h5>
+                  <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
+                    <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
+                    <line x1="20" y1="50" x2="20" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
+                    <line x1="580" y1="50" x2="580" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
+                    {isTwoWay ? (
+                      <>
+                        <line x1="25" y1="76" x2="575" y2="76" stroke="#166534" strokeWidth="2" />
+                        <path d="M 25 60 L 110 60 L 130 76 L 470 76 L 490 60 L 575 60" fill="none" stroke="#059669" strokeWidth="2" />
+                        {Array.from({ length: 25 }).map((_, i) => (
+                          <circle key={i} cx={50 + i * (500 / 24)} cy="80" r="2.8" fill="#1e3a8a" />
                         ))}
-                        {Array.from({ length: meshCount + 1 }).map((_, i) => (
-                          <line key={`y-${i}`} x1={x0 + 8 + (i * (rectW - 16)) / meshCount} y1={y0 + 8} x2={x0 + 8 + (i * (rectW - 16)) / meshCount} y2={y0 + rectH - 8} stroke="#1e3a8a" strokeWidth="1.5" opacity="0.6" />
+                        <text x="300" y="32" fontSize="9.2" fill="#166534" fontWeight="bold" textAnchor="middle">
+                          Main Bars Ly (Straight &amp; Cranked, +0.42·(D-2c-Ø) per bend)
+                        </text>
+                        <text x="300" y="118" fontSize="9" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
+                          Main Bars Lx (Transverse Bottom Layer)
+                        </text>
+                      </>
+                    ) : (
+                      <>
+                        <line x1="25" y1="80" x2="575" y2="80" stroke="#166534" strokeWidth="2" />
+                        {Array.from({ length: 25 }).map((_, i) => (
+                          <circle key={i} cx={50 + i * (500 / 24)} cy="76" r="2.8" fill="#1e3a8a" />
                         ))}
-                        <rect x="105" y="105" width="40" height="40" fill="#e2e8f0" stroke="#333" strokeWidth="2" />
-                        <circle cx="111" cy="111" r="2.8" fill="#e11d48" />
-                        <circle cx="139" cy="111" r="2.8" fill="#e11d48" />
-                        <circle cx="111" cy="139" r="2.8" fill="#e11d48" />
-                        <circle cx="139" cy="139" r="2.8" fill="#e11d48" />
-                        <text x="125" y="128" fontSize="9" fill="#333" fontWeight="bold" textAnchor="middle">COL</text>
-                        <line x1={x0} y1={y0 - 10} x2={x0 + rectW} y2={y0 - 10} stroke="#555" strokeWidth="1" />
-                        <line x1={x0} y1={y0 - 15} x2={x0} y2={y0 - 5} stroke="#555" strokeWidth="1" />
-                        <line x1={x0 + rectW} y1={y0 - 15} x2={x0 + rectW} y2={y0 - 5} stroke="#555" strokeWidth="1" />
-                        <text x="125" y={y0 - 15} fontSize="8" fill="#555" textAnchor="middle">{footingLenM.toFixed(2)} m</text>
-                        <line x1={x0 - 10} y1={y0} x2={x0 - 10} y2={y0 + rectH} stroke="#555" strokeWidth="1" />
-                        <line x1={x0 - 15} y1={y0} x2={x0 - 5} y2={y0} stroke="#555" strokeWidth="1" />
-                        <line x1={x0 - 15} y1={y0 + rectH} x2={x0 - 5} y2={y0 + rectH} stroke="#555" strokeWidth="1" />
-                        <text x={Math.max(8, x0 - 18)} y="125" fontSize="8" fill="#555" transform={`rotate(-90 ${Math.max(8, x0 - 18)} 125)`} textAnchor="middle">{footingWidM.toFixed(2)} m</text>
-                      </svg>
-                    );
-                  })()}
+                        <text x="300" y="36" fontSize="9.5" fill="#166534" fontWeight="bold" textAnchor="middle">
+                          Distribution Bars (Straight)
+                        </text>
+                        <text x="300" y="118" fontSize="9" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
+                          Main Bars Lx (Transverse)
+                        </text>
+                      </>
+                    )}
+                  </svg>
+                </div>
+
+                {isTwoWay && (
+                  <div className="w-full flex flex-col items-center">
+                    <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
+                      PLAN — CORNER TORSION MESH (IS 456:2000 ANNEX D-1.8)
+                    </h5>
+                    <svg width="380" height="255" viewBox="0 0 380 255" className="bg-white border border-slate-300 shadow-sm">
+                      <rect x={px0} y={py0} width={pW} height={pH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+                      {/* Centerlines */}
+                      <line x1={px0} y1={py0 + pH / 2} x2={px0 + pW} y2={py0 + pH / 2} stroke="#94a3b8" strokeWidth="1" strokeDasharray="4,4" />
+                      <line x1={px0 + pW / 2} y1={py0} x2={px0 + pW / 2} y2={py0 + pH} stroke="#94a3b8" strokeWidth="1" strokeDasharray="4,4" />
+
+                      {/* 4 corner torsion mats */}
+                      {corners.map((c, idx) => (
+                        <g key={idx}>
+                          <rect x={c.x} y={c.y} width={matW} height={matH} fill="#ffe4e6" fillOpacity="0.85" stroke="#be123c" strokeWidth="1.4" />
+                          {Array.from({ length: 4 }).map((_, k) => {
+                            const frac = (k + 1) / 5;
+                            return (
+                              <g key={k}>
+                                <line x1={c.x + 2} y1={c.y + frac * matH} x2={c.x + matW - 2} y2={c.y + frac * matH} stroke="#be123c" strokeWidth="0.9" />
+                                <line x1={c.x + frac * matW} y1={c.y + 2} x2={c.x + frac * matW} y2={c.y + matH - 2} stroke="#be123c" strokeWidth="0.9" />
+                              </g>
+                            );
+                          })}
+                        </g>
+                      ))}
+
+                      {/* Corner mat dimensions (top-left mat) */}
+                      <line x1={px0} y1={py0 - 10} x2={px0 + matW} y2={py0 - 10} stroke="#be123c" strokeWidth="1.1" />
+                      <line x1={px0} y1={py0 - 14} x2={px0} y2={py0 - 6} stroke="#be123c" strokeWidth="1" />
+                      <line x1={px0 + matW} y1={py0 - 14} x2={px0 + matW} y2={py0 - 6} stroke="#be123c" strokeWidth="1" />
+                      <text x={px0 + matW / 2} y={py0 - 14} fontSize="7.4" fill="#be123c" fontWeight="bold" textAnchor="middle">
+                        0.2·Lx ({(lTorsM * 1000).toFixed(0)})
+                      </text>
+
+                      {/* Panel dimensions */}
+                      <text x={px0 + pW / 2} y={py0 + pH + 14} fontSize="8.5" fill="#334155" fontWeight="bold" textAnchor="middle">
+                        Ly = {longS.toFixed(2)} m
+                      </text>
+                      <text x={px0 - 12} y={py0 + pH / 2} fontSize="8.5" fill="#334155" fontWeight="bold" textAnchor="middle" transform={`rotate(-90 ${px0 - 12} ${py0 + pH / 2})`}>
+                        Lx = {shortS.toFixed(2)} m
+                      </text>
+                      <text x={px0 + pW / 2} y={py0 + pH / 2 + 3} fontSize="8" fill="#475569" fontWeight="bold" textAnchor="middle">
+                        4 Corners · Top &amp; Bot Mat
+                      </text>
+                      <text x="190" y="242" fontSize="8" fill="#be123c" fontWeight="bold" textAnchor="middle">
+                        IS 456 Annex D-1.8: 0.75·Ast_x ({torsLabel})
+                      </text>
+                    </svg>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {selectedMemberType === 'Foundation' && (() => {
+            const pccMarginM = 0.15;
+            const totalPlanLenM = footingLenM + 2 * pccMarginM;
+            const totalPlanWidM = footingWidM + 2 * pccMarginM;
+            const planScale = Math.min(186 / Math.max(0.5, totalPlanLenM), 186 / Math.max(0.5, totalPlanWidM));
+            const rectW = Math.max(70, Math.round(footingLenM * planScale));
+            const rectH = Math.max(70, Math.round(footingWidM * planScale));
+            const pccPx = Math.max(7, Math.round(pccMarginM * planScale));
+            const x0 = Math.round((280 - rectW) / 2);
+            const y0 = Math.round((265 - rectH) / 2);
+
+            const colPxW = Math.max(12, Math.min(rectW * 0.45, Math.round(fdnColDepM * planScale)));
+            const colPxH = Math.max(12, Math.min(rectH * 0.45, Math.round(fdnColWidM * planScale)));
+            const cx0 = Math.round(x0 + (rectW - colPxW) / 2);
+            const cy0 = Math.round(y0 + (rectH - colPxH) / 2);
+
+            const drawMeshLinesY = Math.min(20, fdnBarsAlongL); // lines parallel to L (spaced across B)
+            const drawMeshLinesX = Math.min(20, fdnBarsAlongB); // lines parallel to B (spaced across L)
+            const elevDots = Math.min(22, fdnBarsAlongB);
+
+            const elevScaleW = 280 / Math.max(0.5, totalPlanLenM);
+            const eFootingW = Math.max(150, Math.min(270, footingLenM * elevScaleW));
+            const ePccPad = Math.max(14, Math.min(24, pccMarginM * elevScaleW));
+            const eX0 = Math.round((430 - eFootingW) / 2);
+            const eX1 = eX0 + eFootingW;
+            const eColW = Math.max(24, Math.min(eFootingW * 0.36, fdnColDepM * elevScaleW));
+            const eColX0 = 215 - eColW / 2;
+            const eColX1 = 215 + eColW / 2;
+            const eBaseY = 200;
+            const eEdgeH = fdnDepthMm >= 300 ? 28 : 48;
+            const eTopY = fdnDepthMm >= 300 ? 124 : eBaseY - eEdgeH;
+
+            // Central band geometry (Cl. 34.3.1)
+            const bandHorizontal = footingWidM > footingLenM;
+            const bandSizePx = bandHorizontal
+              ? Math.min(rectH, Math.round(footingLenM * planScale))
+              : Math.min(rectW, Math.round(footingWidM * planScale));
+            const bandStartPx = bandHorizontal
+              ? y0 + (rectH - bandSizePx) / 2
+              : x0 + (rectW - bandSizePx) / 2;
+
+            const dowelDots: { x: number; y: number }[] = [
+              { x: cx0 + 4, y: cy0 + 4 },
+              { x: cx0 + colPxW - 4, y: cy0 + 4 },
+              { x: cx0 + 4, y: cy0 + colPxH - 4 },
+              { x: cx0 + colPxW - 4, y: cy0 + colPxH - 4 },
+            ];
+            if (fdnStarterCount > 4) {
+              const halfExtra = Math.ceil((fdnStarterCount - 4) / 2);
+              for (let i = 1; i <= halfExtra; i++) {
+                const dx = cx0 + 4 + (i * Math.max(4, colPxW - 8)) / (halfExtra + 1);
+                dowelDots.push({ x: dx, y: cy0 + 4 });
+                if (dowelDots.length < fdnStarterCount) dowelDots.push({ x: dx, y: cy0 + colPxH - 4 });
+              }
+            }
+
+            return (
+              <div className="w-full flex flex-col items-center justify-start gap-4 py-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <h4 className="font-bold text-[11px] text-[#004A99]">
+                    {fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (IS 456 / SP 34) — {(footingLenM * 1000).toFixed(0)} × {(footingWidM * 1000).toFixed(0)} × {fdnDepthMm} mm
+                  </h4>
+                  <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${fdnEdgeCheckPass ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-red-50 text-red-700 border-red-300'}`}>
+                    Edge D={fdnEdgeMm} mm {fdnEdgeCheckPass ? '≥ 150 mm ✓' : '< 150 mm ✕'} (Cl. 34.1.2)
+                  </span>
+                </div>
+
+                {foundationOverrideSummary && (
+                  <div className="w-full max-w-3xl bg-blue-50 border border-blue-200 rounded px-3 py-2 text-[9.5px] text-slate-800 shadow-sm">
+                    <div className="font-bold text-[#004A99] uppercase tracking-wide">
+                      Foundation Studio Active Design: {foundationOverrideSummary.label}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5">
+                      <span><span className="font-semibold">Dims:</span> {foundationOverrideSummary.dimensionsText}</span>
+                      <span><span className="font-semibold">Steel:</span> {foundationOverrideSummary.steelText}</span>
+                    </div>
+                    {foundationOverrideSummary.notes && (
+                      <div className="text-[8.5px] text-slate-600 mt-0.5">{foundationOverrideSummary.notes}</div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex gap-6 items-start justify-center flex-wrap w-full">
+                  <div className="flex flex-col items-center">
+                    <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">ELEVATION (CROSS SECTION)</h5>
+                    <svg width="430" height="270" viewBox="0 0 430 270" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
+                      <defs>
+                        <pattern id="pcc-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                          <rect width="8" height="8" fill="#e2e8f0" />
+                          <line x1="0" y1="0" x2="0" y2="8" stroke="#64748b" strokeWidth="1.2" />
+                        </pattern>
+                      </defs>
+
+                      {/* Ground level */}
+                      <line x1="20" y1="30" x2="410" y2="30" stroke="#7c3aed" strokeWidth="1.2" strokeDasharray="7,6" />
+                      <text x="24" y="24" fontSize="8.5" fill="#7c3aed" fontWeight="bold">GL (Ground Level)</text>
+
+                      {/* PCC Blinding: 100 mm M10 (1:4:8), +150 mm each side */}
+                      <rect x={eX0 - ePccPad} y={eBaseY} width={eFootingW + 2 * ePccPad} height="16" fill="url(#pcc-hatch)" stroke="#475569" strokeWidth="1.4" />
+                      <text x="215" y={eBaseY + 28} fontSize="7.8" fill="#334155" fontWeight="bold" textAnchor="middle">
+                        100 mm M10 (1:4:8) PCC Blinding (+150 mm projection each side)
+                      </text>
+
+                      {/* Footing & column pedestal */}
+                      {fdnDepthMm >= 300 ? (
+                        <path
+                          d={`M ${eX0} ${eBaseY} L ${eX1} ${eBaseY} L ${eX1} ${eBaseY - eEdgeH} L ${eColX1} ${eTopY} L ${eColX1} 30 L ${eColX0} 30 L ${eColX0} ${eTopY} L ${eX0} ${eBaseY - eEdgeH} Z`}
+                          fill="#f8fafc"
+                          stroke="#1e293b"
+                          strokeWidth="2"
+                        />
+                      ) : (
+                        <path
+                          d={`M ${eX0} ${eBaseY} L ${eX1} ${eBaseY} L ${eX1} ${eTopY} L ${eColX1} ${eTopY} L ${eColX1} 30 L ${eColX0} 30 L ${eColX0} ${eTopY} L ${eX0} ${eTopY} Z`}
+                          fill="#f8fafc"
+                          stroke="#1e293b"
+                          strokeWidth="2"
+                        />
+                      )}
+
+                      {/* Bottom footing main bar with end hooks (50 mm cover) */}
+                      <line x1={eX0 + 11} y1={eBaseY - 12} x2={eX1 - 11} y2={eBaseY - 12} stroke="#1e3a8a" strokeWidth="2.8" />
+                      <line x1={eX0 + 11} y1={eBaseY - 12} x2={eX0 + 11} y2={eBaseY - 26} stroke="#1e3a8a" strokeWidth="2.5" />
+                      <line x1={eX1 - 11} y1={eBaseY - 12} x2={eX1 - 11} y2={eBaseY - 26} stroke="#1e3a8a" strokeWidth="2.5" />
+
+                      {/* Dynamically computed transverse bar dots */}
+                      {Array.from({ length: elevDots }).map((_, i) => (
+                        <circle
+                          key={i}
+                          cx={eX0 + 18 + (i * (eFootingW - 36)) / Math.max(1, elevDots - 1)}
+                          cy={eBaseY - 17}
+                          r="2.4"
+                          fill="#1e3a8a"
+                        />
+                      ))}
+
+                      {/* Column starter dowels anchored onto mesh + Ld lap */}
+                      <path d={`M ${eColX0 - 22} ${eBaseY - 18} L ${eColX0 + 7} ${eBaseY - 18} L ${eColX0 + 7} 16`} fill="none" stroke="#dc2626" strokeWidth="2.4" />
+                      <path d={`M ${eColX1 + 22} ${eBaseY - 18} L ${eColX1 - 7} ${eBaseY - 18} L ${eColX1 - 7} 16`} fill="none" stroke="#dc2626" strokeWidth="2.4" />
+                      {/* Dowel lap bracket */}
+                      <line x1={eColX1 + 14} y1={30} x2={eColX1 + 14} y2={92} stroke="#dc2626" strokeWidth="1.2" />
+                      <line x1={eColX1 + 10} y1={30} x2={eColX1 + 18} y2={30} stroke="#dc2626" strokeWidth="1" />
+                      <line x1={eColX1 + 10} y1={92} x2={eColX1 + 18} y2={92} stroke="#dc2626" strokeWidth="1" />
+                      <text x={eColX1 + 22} y="54" fontSize="8" fill="#dc2626" fontWeight="bold">
+                        Starter Dowels ({fdnStarterCount}-T{fdnStarterDia})
+                      </text>
+                      <text x={eColX1 + 22} y="65" fontSize="7.5" fill="#991b1b">
+                        Ld = {fdnStarterLdMm} mm lap ({fdnStarterLdMult.toFixed(1)}d)
+                      </text>
+                      <text x={eColX1 + 22} y="75" fontSize="7" fill="#64748b">
+                        IS 456 Cl. 34.4 · L-bend 300 mm
+                      </text>
+
+                      {/* 50 mm clear cover callout */}
+                      <line x1={eX0 - 8} y1={eBaseY - 12} x2={eX0 - 8} y2={eBaseY} stroke="#0f766e" strokeWidth="1.2" />
+                      <line x1={eX0 - 12} y1={eBaseY - 12} x2={eX0 - 4} y2={eBaseY - 12} stroke="#0f766e" strokeWidth="1" />
+                      <line x1={eX0 - 12} y1={eBaseY} x2={eX0 - 4} y2={eBaseY} stroke="#0f766e" strokeWidth="1" />
+                      <text x={eX0 - 14} y={eBaseY - 4} fontSize="7" fill="#0f766e" fontWeight="bold" textAnchor="end">c=50</text>
+                      <text x={eX0 - 14} y={eBaseY + 6} fontSize="6.5" fill="#0f766e" textAnchor="end">Cl.26.4.2.2</text>
+
+                      {/* Depth dimension */}
+                      <line x1={eX1 + 28} y1={eTopY} x2={eX1 + 28} y2={eBaseY} stroke="#475569" strokeWidth="1" />
+                      <line x1={eX1 + 24} y1={eTopY} x2={eX1 + 32} y2={eTopY} stroke="#475569" strokeWidth="1" />
+                      <line x1={eX1 + 24} y1={eBaseY} x2={eX1 + 32} y2={eBaseY} stroke="#475569" strokeWidth="1" />
+                      <text x={eX1 + 36} y={(eTopY + eBaseY) / 2 + 3} fontSize="7.8" fill="#334155" fontWeight="bold">D={fdnDepthMm}</text>
+
+                      {/* Bottom mesh exact bar count callouts */}
+                      <text x="215" y="244" fontSize="8.5" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
+                        X: {fdnBarsAlongB}-T{footingRebarDia} @ {footingSpacingMm} c/c · Y: {fdnBarsAlongL}-T{footingRebarDia} @ {footingSpacingMm} c/c
+                      </text>
+                      <text x="215" y="256" fontSize="7.2" fill="#475569" textAnchor="middle">
+                        Clear Cover = 50 mm (IS 456 Cl. 26.4.2.2) · Col {Math.round(fdnColDepM * 1000)}×{Math.round(fdnColWidM * 1000)} mm
+                      </text>
+                    </svg>
+                  </div>
+
+                  <div className="flex flex-col items-center">
+                    <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">PLAN VIEW (TRUE-SCALE COLUMN &amp; MESH)</h5>
+                    <svg width="280" height="270" viewBox="0 0 280 270" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
+                      {/* PCC blinding outline (+150 mm projection) */}
+                      <rect
+                        x={x0 - pccPx}
+                        y={y0 - pccPx}
+                        width={rectW + 2 * pccPx}
+                        height={rectH + 2 * pccPx}
+                        fill="#e2e8f0"
+                        fillOpacity="0.45"
+                        stroke="#64748b"
+                        strokeWidth="1"
+                        strokeDasharray="4,3"
+                      />
+
+                      {/* Footing outline */}
+                      <rect x={x0} y={y0} width={rectW} height={rectH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+
+                      {/* Central band reinforcement zone (IS 456 Cl. 34.3.1) when L != B */}
+                      {fdnIsRect && (
+                        bandHorizontal ? (
+                          <rect x={x0 + 1} y={bandStartPx} width={rectW - 2} height={bandSizePx} fill="#ddd6fe" fillOpacity="0.4" stroke="#7c3aed" strokeWidth="1.2" strokeDasharray="5,3" />
+                        ) : (
+                          <rect x={bandStartPx} y={y0 + 1} width={bandSizePx} height={rectH - 2} fill="#ddd6fe" fillOpacity="0.4" stroke="#7c3aed" strokeWidth="1.2" strokeDasharray="5,3" />
+                        )
+                      )}
+
+                      {/* Dynamic bottom mesh lines */}
+                      {Array.from({ length: drawMeshLinesY }).map((_, i) => (
+                        <line
+                          key={`x-${i}`}
+                          x1={x0 + 7}
+                          y1={y0 + 7 + (i * (rectH - 14)) / Math.max(1, drawMeshLinesY - 1)}
+                          x2={x0 + rectW - 7}
+                          y2={y0 + 7 + (i * (rectH - 14)) / Math.max(1, drawMeshLinesY - 1)}
+                          stroke="#1e3a8a"
+                          strokeWidth="1.1"
+                          opacity="0.6"
+                        />
+                      ))}
+                      {Array.from({ length: drawMeshLinesX }).map((_, i) => (
+                        <line
+                          key={`y-${i}`}
+                          x1={x0 + 7 + (i * (rectW - 14)) / Math.max(1, drawMeshLinesX - 1)}
+                          y1={y0 + 7}
+                          x2={x0 + 7 + (i * (rectW - 14)) / Math.max(1, drawMeshLinesX - 1)}
+                          y2={y0 + rectH - 7}
+                          stroke="#1e3a8a"
+                          strokeWidth="1.1"
+                          opacity="0.6"
+                        />
+                      ))}
+
+                      {/* True-scale column box */}
+                      <rect x={cx0} y={cy0} width={colPxW} height={colPxH} fill="#e2e8f0" stroke="#1e293b" strokeWidth="2" />
+                      {dowelDots.map((dot, idx) => (
+                        <circle key={idx} cx={dot.x} cy={dot.y} r="2.1" fill="#dc2626" />
+                      ))}
+
+                      {/* Dimensions */}
+                      <line x1={x0} y1={y0 - pccPx - 8} x2={x0 + rectW} y2={y0 - pccPx - 8} stroke="#475569" strokeWidth="1" />
+                      <line x1={x0} y1={y0 - pccPx - 12} x2={x0} y2={y0 - pccPx - 4} stroke="#475569" strokeWidth="1" />
+                      <line x1={x0 + rectW} y1={y0 - pccPx - 12} x2={x0 + rectW} y2={y0 - pccPx - 4} stroke="#475569" strokeWidth="1" />
+                      <text x="140" y={Math.max(10, y0 - pccPx - 13)} fontSize="8" fill="#334155" fontWeight="bold" textAnchor="middle">
+                        L = {footingLenM.toFixed(2)} m (PCC +0.15m ea.)
+                      </text>
+
+                      <line x1={x0 - pccPx - 8} y1={y0} x2={x0 - pccPx - 8} y2={y0 + rectH} stroke="#475569" strokeWidth="1" />
+                      <line x1={x0 - pccPx - 12} y1={y0} x2={x0 - pccPx - 4} y2={y0} stroke="#475569" strokeWidth="1" />
+                      <line x1={x0 - pccPx - 12} y1={y0 + rectH} x2={x0 - pccPx - 4} y2={y0 + rectH} stroke="#475569" strokeWidth="1" />
+                      <text x={Math.max(10, x0 - pccPx - 14)} y="132" fontSize="8" fill="#334155" fontWeight="bold" transform={`rotate(-90 ${Math.max(10, x0 - pccPx - 14)} 132)`} textAnchor="middle">
+                        B = {footingWidM.toFixed(2)} m
+                      </text>
+
+                      <text x="140" y="246" fontSize="7.6" fill="#1e293b" fontWeight="bold" textAnchor="middle">
+                        Col {Math.round(fdnColDepM * 1000)}×{Math.round(fdnColWidM * 1000)} mm · c=50 mm (Cl. 26.4.2.2)
+                      </text>
+                      {fdnIsRect ? (
+                        <text x="140" y="259" fontSize="7.2" fill="#6d28d9" fontWeight="bold" textAnchor="middle">
+                          Central Band (Cl. 34.3.1): 2/(β+1) = {(fdnCentralBandFrac * 100).toFixed(1)}% (β={fdnBeta.toFixed(2)})
+                        </text>
+                      ) : (
+                        <text x="140" y="259" fontSize="7.2" fill="#475569" textAnchor="middle">
+                          Square Footing (β=1.00) · Uniform {fdnBarsAlongB}-T{footingRebarDia} @ {footingSpacingMm} c/c
+                        </text>
+                      )}
+                    </svg>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

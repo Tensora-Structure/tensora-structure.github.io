@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
   Anchor,
+  ArrowLeft,
+  CheckCircle2,
   Columns2,
   Grid2x2,
   Layers,
+  Mountain,
+  Network,
   Square,
-  ArrowLeft,
+  X,
 } from 'lucide-react';
 import type {
   AnalysisResults,
@@ -15,19 +19,46 @@ import type {
   SingleCaseResult,
 } from '../types';
 import type {
+  BbsRow,
   RaftColumnLoad,
   SoilProfileParams,
 } from '../lib/foundationStudioEngine';
+import type { BBSRecord } from '../lib/projectReportEngine';
+import type { FoundationBbsRow } from '../lib/foundationReportExporter';
 import {
   CombinedStrapView,
   IsolatedPadView,
   RaftMatView,
   SoilCodeView,
+  type FoundationTakeoffPayload as ShallowTakeoffPayload,
   type SupportJointOption,
 } from './FoundationShallowViews';
-import { PilePlanStudioView } from './PilePlanStudioView';
+import {
+  PiledRaftView,
+  SlopedRetainingView,
+  type FoundationTakeoffPayload as AdvancedTakeoffPayload,
+} from './FoundationAdvancedViews';
+import {
+  PilePlanStudioView,
+  type PilePlanTakeoffPayload,
+} from './PilePlanStudioView';
 
-type StudioTab = 'Isolated' | 'CombinedStrap' | 'Raft' | 'Pile' | 'Soil';
+type StudioTab = 'Isolated' | 'CombinedStrap' | 'SlopedRetaining' | 'Raft' | 'PiledRaft' | 'Pile' | 'Soil';
+
+export interface SyncedFoundationOverride {
+  bbsRows: BBSRecord[];
+  concreteVolM3: number;
+  excavationVolM3: number;
+  formworkAreaM2: number;
+  pccVolM3?: number;
+  label: string;
+  detailingSummary: {
+    label: string;
+    dimensionsText: string;
+    steelText: string;
+    notes?: string;
+  };
+}
 
 export interface FoundationWorkspaceProps {
   joints: Joint[];
@@ -41,6 +72,7 @@ export interface FoundationWorkspaceProps {
   footingDepth: number;
   rcSteelGrade: number;
   foundationType: string;
+  activeOverrideLabel?: string | null;
   onSyncToApp?: (vals: {
     sbc?: number;
     depthMm?: number;
@@ -48,6 +80,7 @@ export interface FoundationWorkspaceProps {
     rebarDia?: number;
     foundationType?: string;
   }) => void;
+  onSyncFoundationTakeoff?: (override: SyncedFoundationOverride | null) => void;
   onBackToModel?: () => void;
 }
 
@@ -64,6 +97,63 @@ function getColumnDimsMm(jointId: string, frames: Frame[], sections: Section[]):
   };
 }
 
+function shapeCodeFromBbs(shape?: string): { shapeCode: string; is2502: number } {
+  const s = (shape || '').toLowerCase();
+  if (s.includes('stirrup') || s.includes('61')) return { shapeCode: 'Shape Code 61', is2502: 61 };
+  if (s.includes('l-bar') || s.includes('41')) return { shapeCode: 'Shape Code 41', is2502: 41 };
+  if (s.includes('u-bar') || s.includes('37')) return { shapeCode: 'Shape Code 37', is2502: 37 };
+  if (s.includes('dowel') || s.includes('24')) return { shapeCode: 'Shape Code 24', is2502: 24 };
+  return { shapeCode: 'Shape Code 20', is2502: 20 };
+}
+
+function unitWtIS1786(diaMm: number): number {
+  return (Math.PI * diaMm * diaMm * 7850) / 4e6;
+}
+
+function convertStudioBbsRows(rows: BbsRow[], prefix: string): BBSRecord[] {
+  return rows.map((r) => {
+    const sc = shapeCodeFromBbs(r.shape);
+    const uw = unitWtIS1786(r.diaMm);
+    const cutM = r.cuttingLengthMm / 1000;
+    return {
+      member: `${prefix} ${r.mark}: ${r.description}`,
+      shapeCode: sc.shapeCode,
+      shapeName: r.shape,
+      dia: r.diaMm,
+      spacingOrCount: r.spacingMm ? `@ ${Math.round(r.spacingMm)} mm C/C` : `${r.count} Nos`,
+      cutLength: cutM,
+      membersCount: 1,
+      barsPerMember: r.count,
+      totalLength: r.totalLengthM,
+      unitWeight: uw,
+      totalWeight: r.weightKg,
+      is2502ShapeCode: sc.is2502,
+      bendingFormula: `IS 2502 ${sc.shapeCode}`,
+    };
+  });
+}
+
+function convertExporterBbsRows(rows: FoundationBbsRow[], prefix: string): BBSRecord[] {
+  return rows.map((r) => {
+    const sc = shapeCodeFromBbs(r.shapeCode);
+    return {
+      member: `${prefix} ${r.mark}: ${r.member}`,
+      shapeCode: r.shapeCode || sc.shapeCode,
+      shapeName: r.member,
+      dia: r.diaMm,
+      spacingOrCount: r.spacingOrCount,
+      cutLength: r.cutLengthM,
+      membersCount: 1,
+      barsPerMember: r.totalCount,
+      totalLength: r.totalLengthM,
+      unitWeight: r.unitWtKgM || unitWtIS1786(r.diaMm),
+      totalWeight: r.totalWeightKg,
+      is2502ShapeCode: sc.is2502,
+      bendingFormula: r.formula || `IS 2502 ${sc.shapeCode}`,
+    };
+  });
+}
+
 export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
   joints,
   frames,
@@ -76,7 +166,9 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
   footingDepth,
   rcSteelGrade,
   foundationType,
+  activeOverrideLabel,
   onSyncToApp,
+  onSyncFoundationTakeoff,
   onBackToModel,
 }) => {
   const initialTab: StudioTab =
@@ -89,6 +181,12 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
           : 'Isolated';
 
   const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [syncFlash, setSyncFlash] = useState<string | null>(null);
+
+  const triggerSyncFlash = (msg: string) => {
+    setSyncFlash(msg);
+    setTimeout(() => setSyncFlash(null), 2800);
+  };
 
   // Shared geotechnical soil profile initialized from App SBC
   const [soil, setSoil] = useState<SoilProfileParams>(() => ({
@@ -193,7 +291,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     );
   }, [supportOptions, selectedJointId]);
 
-  // Convert structural support joints into centered RaftColumnLoad[] for SAFE Winkler FEM
+  // Convert structural support joints into centered RaftColumnLoad[] for Winkler FEM & Piled-Raft
   const raftColumns: RaftColumnLoad[] = useMemo(() => {
     if (supportJoints.length === 0) {
       return [
@@ -223,18 +321,132 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     });
   }, [supportJoints, supportOptions, colDimsById, footingP]);
 
+  const handleShallowTakeoff = (p: ShallowTakeoffPayload) => {
+    if (!onSyncFoundationTakeoff) return;
+    const bbsRows = p.bbsRows && p.bbsRows.length > 0
+      ? convertExporterBbsRows(p.bbsRows, p.module)
+      : [
+          {
+            member: `${p.module} Reinforcement`,
+            shapeCode: 'Shape Code 41',
+            shapeName: 'Foundation Steel',
+            dia: footingRebarDia,
+            spacingOrCount: 'Per Studio Schedule',
+            cutLength: 2.0,
+            membersCount: 1,
+            barsPerMember: 1,
+            totalLength: p.rebarWeightKg / Math.max(0.1, unitWtIS1786(footingRebarDia)),
+            unitWeight: unitWtIS1786(footingRebarDia),
+            totalWeight: p.rebarWeightKg,
+            is2502ShapeCode: 41,
+            bendingFormula: 'Synced from Foundation Studio',
+          },
+        ];
+    const modLower = p.module.toLowerCase();
+    const mappedType = modLower.includes('raft')
+      ? 'Raft'
+      : modLower.includes('combined') || modLower.includes('strap')
+        ? 'Strip'
+        : 'Isolated';
+    onSyncToApp?.({ foundationType: mappedType });
+    onSyncFoundationTakeoff({
+      bbsRows,
+      concreteVolM3: p.concreteVol_m3,
+      excavationVolM3: p.excavationVol_m3,
+      formworkAreaM2: p.formworkArea_m2 ?? 0,
+      pccVolM3: p.pccVol_m3 ?? 0,
+      label: p.module,
+      detailingSummary: {
+        label: p.module,
+        dimensionsText: `Conc=${p.concreteVol_m3.toFixed(2)} m³, Exc=${p.excavationVol_m3.toFixed(2)} m³${p.pccVol_m3 ? `, PCC=${p.pccVol_m3.toFixed(2)} m³` : ''}`,
+        steelText: `Total Rebar = ${p.rebarWeightKg.toFixed(1)} kg (${bbsRows.length} BBS line items)`,
+        notes: p.summary,
+      },
+    });
+    triggerSyncFlash(`Synced ${p.module} BOQ, BBS & BIM type`);
+  };
+
+  const handleAdvancedTakeoff = (p: AdvancedTakeoffPayload) => {
+    if (!onSyncFoundationTakeoff) return;
+    const totalConc = p.concreteVolM3 + (p.pileConcreteVolM3 ?? 0);
+    const bbsRows = p.bbsRows && p.bbsRows.length > 0
+      ? convertStudioBbsRows(p.bbsRows, p.source)
+      : [
+          {
+            member: `${p.source} Reinforcement`,
+            shapeCode: 'Shape Code 20',
+            shapeName: 'Foundation Steel',
+            dia: 16,
+            spacingOrCount: 'Per Studio Schedule',
+            cutLength: 3.0,
+            membersCount: 1,
+            barsPerMember: 1,
+            totalLength: p.rebarWeightKg / Math.max(0.1, unitWtIS1786(16)),
+            unitWeight: unitWtIS1786(16),
+            totalWeight: p.rebarWeightKg,
+            is2502ShapeCode: 20,
+            bendingFormula: 'Synced from Foundation Studio',
+          },
+        ];
+    if (p.source === 'PiledRaftFEM') {
+      onSyncToApp?.({ foundationType: 'Raft' });
+    } else if (p.source === 'SlopedFooting') {
+      onSyncToApp?.({ foundationType: 'Isolated' });
+    }
+    onSyncFoundationTakeoff({
+      bbsRows,
+      concreteVolM3: totalConc,
+      excavationVolM3: totalConc * 1.35,
+      formworkAreaM2: p.concreteVolM3 * 1.8,
+      pccVolM3: p.concreteVolM3 * 0.14,
+      label: `${p.source}: ${p.label}`,
+      detailingSummary: {
+        label: p.source,
+        dimensionsText: `${p.label} — Total Conc=${totalConc.toFixed(2)} m³${p.pileConcreteVolM3 ? ` (incl. ${p.pileConcreteVolM3.toFixed(2)} m³ piles)` : ''}`,
+        steelText: `Total Rebar = ${p.rebarWeightKg.toFixed(1)} kg (${bbsRows.length} BBS line items)`,
+        notes: 'Synced directly from Foundation Studio IS-code solver.',
+      },
+    });
+    triggerSyncFlash(`Synced ${p.source} BOQ & BBS to Master Report`);
+  };
+
+  const handlePileTakeoff = (p: PilePlanTakeoffPayload) => {
+    if (!onSyncFoundationTakeoff) return;
+    const bbsRows = p.bbsRows && p.bbsRows.length > 0
+      ? convertExporterBbsRows(p.bbsRows, 'Pile Plan')
+      : [];
+    onSyncToApp?.({ foundationType: 'Pile' });
+    onSyncFoundationTakeoff({
+      bbsRows,
+      concreteVolM3: p.concreteVol_m3,
+      excavationVolM3: p.excavationVol_m3,
+      formworkAreaM2: p.capConcreteVol_m3 * 2.2,
+      pccVolM3: p.capConcreteVol_m3 * 0.14,
+      label: `Pile Plan (${p.capCount} Caps, ${p.totalPiles} Piles)`,
+      detailingSummary: {
+        label: 'IS 2911 Pile Plan Studio',
+        dimensionsText: `${p.capCount} Caps, ${p.totalPiles} Piles · Piles=${p.pileConcreteVol_m3.toFixed(2)} m³, Caps=${p.capConcreteVol_m3.toFixed(2)} m³`,
+        steelText: `Total Rebar = ${p.rebarWeightKg.toFixed(1)} kg (${bbsRows.length} BBS rows) · Est. ₹${Math.round(p.totalCostINR).toLocaleString('en-IN')}`,
+        notes: p.summary,
+      },
+    });
+    triggerSyncFlash(`Synced Pile Plan (${p.totalPiles} piles, ${bbsRows.length} BBS rows)`);
+  };
+
   const tabs: Array<{ id: StudioTab; label: string; code: string; icon: React.ReactNode }> = [
-    { id: 'Isolated', label: 'Isolated Pad', code: 'IS 456 Cl. 34', icon: <Square className="w-3.5 h-3.5" /> },
-    { id: 'CombinedStrap', label: 'Combined & Strap', code: 'IS 456 / SP 34', icon: <Columns2 className="w-3.5 h-3.5" /> },
-    { id: 'Raft', label: 'Raft / Mat (FEM)', code: 'IS 2950 Pt 1', icon: <Grid2x2 className="w-3.5 h-3.5" /> },
-    { id: 'Pile', label: 'Pile Plan Studio', code: 'IS 2911 Pt 1–4', icon: <Anchor className="w-3.5 h-3.5" /> },
-    { id: 'Soil', label: 'Soil & IS Codes', code: 'IS 6403 / 8009', icon: <Layers className="w-3.5 h-3.5" /> },
+    { id: 'Isolated', label: 'Isolated Pad', code: 'IS 456', icon: <Square className="w-3.5 h-3.5" /> },
+    { id: 'CombinedStrap', label: 'Combined & Strap', code: 'SP 34', icon: <Columns2 className="w-3.5 h-3.5" /> },
+    { id: 'SlopedRetaining', label: 'Sloped & Wall', code: 'IS 14458', icon: <Mountain className="w-3.5 h-3.5" /> },
+    { id: 'Raft', label: 'Raft / Mat', code: 'IS 2950', icon: <Grid2x2 className="w-3.5 h-3.5" /> },
+    { id: 'PiledRaft', label: 'Piled-Raft', code: 'FEM+Cut', icon: <Network className="w-3.5 h-3.5" /> },
+    { id: 'Pile', label: 'Pile Studio', code: 'IS 2911', icon: <Anchor className="w-3.5 h-3.5" /> },
+    { id: 'Soil', label: 'Soil & Codes', code: 'IS 6403', icon: <Layers className="w-3.5 h-3.5" /> },
   ];
 
   return (
     <div id="foundation-studio-workspace" className="flex-1 flex flex-col min-h-0 min-w-0 bg-[#F3F3F3] text-slate-900 select-none">
       {/* Studio Top Navigation Bar */}
-      <div className="flex items-center justify-between gap-3 px-3 py-1.5 bg-white border-b border-[#D1D1D1] shrink-0 overflow-x-auto">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-white border-b border-[#D1D1D1] shrink-0 overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
           {onBackToModel && (
             <button
@@ -249,19 +461,19 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             <span className="text-[11px] font-extrabold text-[#004A99] tracking-tight">
               Foundation Studio
             </span>
-            <span className="text-[9px] text-slate-500 font-semibold">
-              IS 456 · IS 1904 · IS 2950 · IS 6403 · IS 8009 · IS 2911
+            <span className="text-[8.5px] text-slate-500 font-semibold">
+              IS 456 · 1904 · 2950 · 6403 · 8009 · 2911 · 14458
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 bg-[#F3F3F3] p-0.5 rounded border border-[#D1D1D1]">
+        <div className="flex items-center gap-0.5 bg-[#F3F3F3] p-0.5 rounded border border-[#D1D1D1]">
           {tabs.map((t) => (
             <button
               key={t.id}
               id={`fdn-studio-tab-${t.id}`}
               onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-[10px] font-bold cursor-pointer transition whitespace-nowrap ${
+              className={`flex items-center gap-1 px-2 py-1 rounded-sm text-[9.5px] font-bold cursor-pointer transition whitespace-nowrap ${
                 tab === t.id
                   ? 'bg-[#004A99] text-white shadow-xs'
                   : 'text-slate-700 hover:bg-white'
@@ -270,7 +482,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
               {t.icon}
               <span>{t.label}</span>
               <span
-                className={`text-[8.5px] font-mono px-1 rounded hidden xl:inline ${
+                className={`text-[8px] font-mono px-1 rounded hidden 2xl:inline ${
                   tab === t.id ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
                 }`}
               >
@@ -280,15 +492,34 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-2 text-[10px] font-mono shrink-0 text-slate-600">
+        <div className="flex items-center gap-1.5 text-[9.5px] font-mono shrink-0 text-slate-600">
+          {syncFlash && (
+            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-sans font-bold">
+              <CheckCircle2 className="w-3 h-3" /> {syncFlash}
+            </span>
+          )}
+          {activeOverrideLabel && !syncFlash && (
+            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+              BOQ: <b>{activeOverrideLabel.slice(0, 22)}</b>
+              {onSyncFoundationTakeoff && (
+                <button
+                  onClick={() => onSyncFoundationTakeoff(null)}
+                  className="hover:text-rose-700 cursor-pointer"
+                  title="Clear synced Foundation Studio override from Master BOQ"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </span>
+          )}
           <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200">
-            Supports: <b>{supportJoints.length}</b>
+            Sup: <b>{supportJoints.length}</b>
           </span>
           <span className="px-1.5 py-0.5 rounded bg-[#E8F0FE] text-[#004A99] border border-[#B8D1F3]">
-            SBC: <b>{soil.presumedSbc_kPa ?? footingSbc}</b> kPa
+            SBC: <b>{soil.presumedSbc_kPa ?? footingSbc}</b>
           </span>
           <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200">
-            M{footingConcreteGrade} / Fe{rcSteelGrade}
+            M{footingConcreteGrade}/Fe{rcSteelGrade}
           </span>
         </div>
       </div>
@@ -314,6 +545,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             supportOptions={supportOptions}
             selectedJointId={activeSupport?.id}
             onSelectJoint={setSelectedJointId}
+            onExportTakeoff={handleShallowTakeoff}
             onSyncToApp={(v) =>
               onSyncToApp?.({
                 sbc: v.sbc_kPa,
@@ -332,6 +564,21 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             fy={rcSteelGrade}
             soil={soil}
             onSoilChange={setSoil}
+            supportOptions={supportOptions}
+            onExportTakeoff={handleShallowTakeoff}
+          />
+        )}
+
+        {tab === 'SlopedRetaining' && (
+          <SlopedRetainingView
+            fck={footingConcreteGrade}
+            fy={rcSteelGrade}
+            soil={soil}
+            onSoilChange={setSoil}
+            initialP={activeSupport?.P_kN ?? footingP}
+            initialColBmm={(activeSupport && colDimsById[activeSupport.id]?.b) || 400}
+            initialColHmm={(activeSupport && colDimsById[activeSupport.id]?.h) || 400}
+            onExportTakeoff={handleAdvancedTakeoff}
           />
         )}
 
@@ -343,6 +590,19 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             depthMm={Math.max(450, footingDepth + 100)}
             soil={soil}
             onSoilChange={setSoil}
+            onExportTakeoff={handleShallowTakeoff}
+          />
+        )}
+
+        {tab === 'PiledRaft' && (
+          <PiledRaftView
+            initialColumns={raftColumns}
+            fck={footingConcreteGrade}
+            fy={rcSteelGrade}
+            depthMm={Math.max(600, footingDepth + 250)}
+            soil={soil}
+            onSoilChange={setSoil}
+            onExportTakeoff={handleAdvancedTakeoff}
           />
         )}
 
@@ -355,6 +615,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             fallbackLoadKN={footingP}
             defaultConcreteGrade={Math.max(25, footingConcreteGrade)}
             defaultSteelGrade={rcSteelGrade}
+            onExportTakeoff={handlePileTakeoff}
           />
         )}
 

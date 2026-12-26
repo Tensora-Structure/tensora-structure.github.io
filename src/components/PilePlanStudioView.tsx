@@ -2,17 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Anchor,
+  Box,
   CheckCircle2,
   ClipboardCheck,
   Compass,
   Download,
   FileSpreadsheet,
+  FileText,
   GitBranch,
   Hash,
   Layers,
   Lock,
   Maximize2,
   Minus,
+  PackageCheck,
   Plus,
   RefreshCw,
   RotateCw,
@@ -25,6 +28,13 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { AnalysisResults, Frame, Joint, Section } from '../types';
+import { FoundationViewport3D } from './FoundationViewport3D';
+import {
+  openPrintableFoundationReport,
+  type FoundationBbsRow,
+  type FoundationBoqRow,
+  type FoundationCheckRow,
+} from '../lib/foundationReportExporter';
 import {
   Borehole,
   CheckStatus,
@@ -56,6 +66,21 @@ import {
   optimizePilePlan,
 } from '../lib/pilePlanEngine';
 
+export interface PilePlanTakeoffPayload {
+  module: 'Pile Plan Studio';
+  capCount: number;
+  totalPiles: number;
+  concreteVol_m3: number;
+  pileConcreteVol_m3: number;
+  capConcreteVol_m3: number;
+  excavationVol_m3: number;
+  rebarWeightKg: number;
+  totalCostINR: number;
+  summary: string;
+  boqRows: FoundationBoqRow[];
+  bbsRows: FoundationBbsRow[];
+}
+
 export interface PilePlanStudioViewProps {
   joints: Joint[];
   frames: Frame[];
@@ -64,6 +89,7 @@ export interface PilePlanStudioViewProps {
   fallbackLoadKN?: number;
   defaultConcreteGrade?: number;
   defaultSteelGrade?: number;
+  onExportTakeoff?: (payload: PilePlanTakeoffPayload) => void;
 }
 
 type RightTab = 'Inspect' | 'Boreholes' | 'Optimize' | 'Numbering' | 'DrivingQC';
@@ -403,6 +429,7 @@ export function PilePlanStudioView({
   fallbackLoadKN = 500,
   defaultConcreteGrade = 30,
   defaultSteelGrade = 500,
+  onExportTakeoff,
 }: PilePlanStudioViewProps) {
   const modelPoints = useMemo(() => {
     try {
@@ -478,6 +505,8 @@ export function PilePlanStudioView({
   const [showMarks, setShowMarks] = useState(true);
   const [showQcHalos, setShowQcHalos] = useState(false);
   const [direction, setDirection] = useState<DirectionFilter>('Compression');
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const planSvgRef = useRef<SVGSVGElement | null>(null);
 
   // Status toast
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -764,6 +793,358 @@ export function PilePlanStudioView({
     downloadTextFile('tensora-pile-plan.dxf', dxf, 'application/dxf;charset=utf-8');
     notify('Exported tensora-pile-plan.dxf (AutoCAD R12)');
   }, [evaluatedGroups, boreholes, pileMarks, notify]);
+
+  const buildPileAggregates = useCallback(() => {
+    let pileConcreteVol = 0;
+    let pileRebarKg = 0;
+    let capConcreteVol = 0;
+    let capRebarKg = 0;
+    let excavationVol = 0;
+    let pileConcreteINR = 0;
+    let pileDrillingINR = 0;
+    let pileRebarINR = 0;
+    let capConcreteINR = 0;
+    let capRebarINR = 0;
+    let excavationINR = 0;
+    let totalDrillM = 0;
+
+    for (const g of evaluatedGroups) {
+      pileConcreteVol += g.cost.pileConcreteVolM3;
+      pileRebarKg += g.cost.pileRebarKg;
+      capConcreteVol += g.cost.capConcreteVolM3;
+      capRebarKg += g.cost.capRebarKg;
+      excavationVol += g.cost.excavationM3;
+      pileConcreteINR += g.cost.pileConcreteINR;
+      pileDrillingINR += g.cost.pileDrillingINR;
+      pileRebarINR += g.cost.pileRebarINR;
+      capConcreteINR += g.cost.capConcreteINR;
+      capRebarINR += g.cost.capRebarINR;
+      excavationINR += g.cost.excavationINR;
+      totalDrillM +=
+        g.piles.length * Math.max(0.5, g.proposal.tipDepthM - settings.cutOffLevelM);
+    }
+
+    const boqRows: FoundationBoqRow[] = [
+      {
+        item: 'Pile Boring / Driving',
+        spec: `${kpis.totalPiles} piles (IS 2911 Pt 1)`,
+        quantity: Number(totalDrillM.toFixed(1)),
+        unit: 'm',
+        rateINR: totalDrillM > 0 ? Math.round(pileDrillingINR / totalDrillM) : 0,
+        amountINR: Math.round(pileDrillingINR),
+      },
+      {
+        item: 'Pile Shaft Concrete',
+        spec: `Tremie / cast-in-situ concrete`,
+        quantity: Number(pileConcreteVol.toFixed(2)),
+        unit: 'm³',
+        rateINR: pileConcreteVol > 0 ? Math.round(pileConcreteINR / pileConcreteVol) : 0,
+        amountINR: Math.round(pileConcreteINR),
+      },
+      {
+        item: `Pile Reinforcement (Fe${settings.steelGrade})`,
+        spec: 'Main cage + helical/lateral ties',
+        quantity: Number(pileRebarKg.toFixed(1)),
+        unit: 'kg',
+        rateINR: pileRebarKg > 0 ? Math.round(pileRebarINR / pileRebarKg) : 0,
+        amountINR: Math.round(pileRebarINR),
+      },
+      {
+        item: 'Pile Cap Excavation',
+        spec: 'Pit excavation incl. cut-off dressing',
+        quantity: Number(excavationVol.toFixed(2)),
+        unit: 'm³',
+        rateINR: excavationVol > 0 ? Math.round(excavationINR / excavationVol) : 0,
+        amountINR: Math.round(excavationINR),
+      },
+      {
+        item: `Pile Cap Concrete (M${settings.capConcreteGrade})`,
+        spec: `${kpis.capCount} caps per IS 456:2000`,
+        quantity: Number(capConcreteVol.toFixed(2)),
+        unit: 'm³',
+        rateINR: capConcreteVol > 0 ? Math.round(capConcreteINR / capConcreteVol) : 0,
+        amountINR: Math.round(capConcreteINR),
+      },
+      {
+        item: `Pile Cap Reinforcement (Fe${settings.steelGrade})`,
+        spec: 'Bottom main mats, top dist. & hangers',
+        quantity: Number(capRebarKg.toFixed(1)),
+        unit: 'kg',
+        rateINR: capRebarKg > 0 ? Math.round(capRebarINR / capRebarKg) : 0,
+        amountINR: Math.round(capRebarINR),
+      },
+    ];
+
+    return {
+      pileConcreteVol,
+      capConcreteVol,
+      concreteVol: pileConcreteVol + capConcreteVol,
+      excavationVol,
+      rebarWeightKg: pileRebarKg + capRebarKg,
+      boqRows,
+    };
+  }, [evaluatedGroups, kpis.capCount, kpis.totalPiles, settings.capConcreteGrade, settings.cutOffLevelM, settings.steelGrade]);
+
+  const handleExportReportPdf = useCallback(() => {
+    if (evaluatedGroups.length === 0) {
+      notify('No evaluated pile caps to include in report.');
+      return;
+    }
+    const agg = buildPileAggregates();
+    const checks: FoundationCheckRow[] = [];
+    const bbsRows: FoundationBbsRow[] = [];
+    const notes: string[] = [];
+
+    for (const g of evaluatedGroups) {
+      const cd = g.capDesign;
+      const shapeSym = g.proposal.shape === 'Square' ? '□' : 'Ø';
+      notes.push(
+        `Cap ${g.proposal.id}: ${g.proposal.pileCount}×${shapeSym}${g.proposal.sizeMm} ${PILE_TYPE_LABELS[g.proposal.pileType]} | Tip ${g.proposal.tipDepthM.toFixed(1)}m | Cap ${cd.capLengthX_m.toFixed(2)}×${cd.capWidthZ_m.toFixed(2)}×${(cd.capDepthMm / 1000).toFixed(2)}m | Gov BH ${g.governingCapacity.boreholeName} | Qa,comp=${g.governingCapacity.allowableCompressionKN.toFixed(0)} kN, Qa,tens=${g.governingCapacity.allowableTensionKN.toFixed(0)} kN, Qa,lat=${g.governingCapacity.allowableLateralKN.toFixed(1)} kN | MaxU: C=${(g.maxCompUtilization * 100).toFixed(0)}%, T=${(g.maxTensUtilization * 100).toFixed(0)}%, L=${(g.maxLatUtilization * 100).toFixed(0)}% | ${g.status}.`
+      );
+
+      for (const ck of g.checks) {
+        checks.push({
+          category: g.proposal.id,
+          name: `${g.proposal.id} — ${ck.label}`,
+          clause: ck.code,
+          demand: `${ck.demand.toFixed(ck.unit === 'MPa' || ck.unit === 'm' ? 2 : 1)} ${ck.unit}`,
+          capacity: `${ck.capacity.toFixed(ck.unit === 'MPa' || ck.unit === 'm' ? 2 : 1)} ${ck.unit}`,
+          ratio: Number.isFinite(ck.ratio) ? ck.ratio : 0,
+          status: ck.status,
+          note: ck.note,
+        });
+      }
+
+      const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
+      const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
+      const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
+      const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
+      const cutX = Math.max(0.5, cd.capLengthX_m + 0.5);
+      const cutZ = Math.max(0.5, cd.capWidthZ_m + 0.5);
+      bbsRows.push({
+        mark: `${g.proposal.id}-BX`,
+        member: `Cap ${g.proposal.id} Bottom X`,
+        shapeCode: 'IS-2502: 21',
+        diaMm: cd.barDiaX_mm,
+        spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
+        cutLengthM: cutX,
+        totalCount: cntX,
+        totalLengthM: cntX * cutX,
+        unitWtKgM: unitWtX,
+        totalWeightKg: cntX * cutX * unitWtX,
+      });
+      bbsRows.push({
+        mark: `${g.proposal.id}-BZ`,
+        member: `Cap ${g.proposal.id} Bottom Z`,
+        shapeCode: 'IS-2502: 21',
+        diaMm: cd.barDiaZ_mm,
+        spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
+        cutLengthM: cutZ,
+        totalCount: cntZ,
+        totalLengthM: cntZ * cutZ,
+        unitWtKgM: unitWtZ,
+        totalWeightKg: cntZ * cutZ * unitWtZ,
+      });
+    }
+
+    const schedulePreviewLimit = 60;
+    const pileScheduleLines = allPilesFlat.slice(0, schedulePreviewLimit).map(
+      ({ pile, group, mark }) =>
+        `${mark} (${group.proposal.id}, ${group.proposal.shape === 'Square' ? '□' : 'Ø'}${group.proposal.sizeMm}, L=${(group.proposal.tipDepthM - settings.cutOffLevelM).toFixed(1)}m) @ (${pile.x_m.toFixed(2)}, ${pile.z_m.toFixed(2)})m — Pc=${pile.compressionDemandKN.toFixed(0)}kN (${(pile.compUtilization * 100).toFixed(0)}%), Pt=${pile.tensionDemandKN.toFixed(0)}kN (${(pile.tensUtilization * 100).toFixed(0)}%), H=${pile.lateralDemandKN.toFixed(1)}kN`
+    );
+    if (pileScheduleLines.length > 0) {
+      notes.push(
+        `Pile Schedule (${pileScheduleLines.length}${allPilesFlat.length > schedulePreviewLimit ? ` of ${allPilesFlat.length}` : ''} piles): ${pileScheduleLines.join(' | ')}`
+      );
+    }
+
+    const overallStatus: 'PASS' | 'FAIL' | 'WARN' =
+      kpis.failing > 0 ? 'FAIL' : evaluatedGroups.some((g) => g.status === 'WARN') ? 'WARN' : 'PASS';
+
+    openPrintableFoundationReport({
+      title: 'Pile Foundation Plan & IS 2911 Design Report',
+      projectCode: 'IS2911-PILE-PLAN',
+      preparedBy: 'Tensora Foundation Studio',
+      dateStr: new Date().toISOString().slice(0, 10),
+      moduleType: 'Pile Plan Studio',
+      codesApplied: ['IS 2911 (Pt 1 / Sec 1–4):2010', 'IS 2911 (Pt 4):2013', 'IS 456:2000', 'IS 2502:1963', 'SP 34:1987'],
+      geometrySummary: [
+        { label: 'Pile Caps', value: String(kpis.capCount) },
+        { label: 'Total Piles', value: String(kpis.totalPiles) },
+        { label: 'Distinct Sizes', value: `${kpis.distinctSizes} (${Array.from(new Set(evaluatedGroups.map((g) => g.proposal.sizeMm))).join(', ')} mm)` },
+        { label: 'Distinct Tip Depths', value: `${kpis.distinctTips}` },
+        { label: 'Cut-Off Level (COL)', value: `${settings.cutOffLevelM.toFixed(2)} m` },
+        { label: 'Boreholes / Sounding', value: `${boreholes.length} BH (${settings.soundingAlgo})` },
+      ],
+      inputsTable: [
+        { param: 'Cap Concrete / Steel Grade', value: `M${settings.capConcreteGrade} / Fe${settings.steelGrade}` },
+        { param: 'Spacing Factor', value: settings.spacingFactor.toFixed(2), unit: '× D' },
+        { param: 'FOS (Compression / Tension)', value: `${settings.fosCompression} / ${settings.fosTension}` },
+        { param: 'Lateral Head Condition', value: settings.lateralHeadCondition },
+        { param: 'Max Lateral Deflection', value: String(settings.maxLateralDeflMm), unit: 'mm' },
+        { param: 'Tension / NSF Enabled', value: `${settings.includeTension ? 'Yes' : 'No'} / ${settings.includeNegativeSkinFriction ? 'Yes' : 'No'}` },
+      ],
+      kpis: [
+        { label: 'Overall Status', value: overallStatus, status: overallStatus },
+        { label: 'Caps / Piles', value: `${kpis.capCount} / ${kpis.totalPiles}` },
+        { label: 'Failing Caps', value: String(kpis.failing), status: kpis.failing > 0 ? 'FAIL' : 'PASS' },
+        { label: 'Total Concrete', value: `${agg.concreteVol.toFixed(2)} m³` },
+        { label: 'Total Steel', value: `${Math.round(agg.rebarWeightKg)} kg` },
+        { label: 'Estimated Cost', value: formatINR(kpis.totalCostINR) },
+      ],
+      checks,
+      bbsRows,
+      boqRows: agg.boqRows,
+      notes,
+      svgHtml: planSvgRef.current?.outerHTML,
+    });
+    notify('Opened printable pile foundation calculation report');
+  }, [allPilesFlat, boreholes.length, buildPileAggregates, evaluatedGroups, kpis, notify, settings]);
+
+  const handleExportTakeoff = useCallback(() => {
+    if (!onExportTakeoff) return;
+    const agg = buildPileAggregates();
+    const bbsRows: FoundationBbsRow[] = [];
+    for (const g of evaluatedGroups) {
+      const cd = g.capDesign;
+      const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
+      const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
+      const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
+      const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
+      const cutX = Math.max(0.5, cd.capLengthX_m + 0.5);
+      const cutZ = Math.max(0.5, cd.capWidthZ_m + 0.5);
+      bbsRows.push({
+        mark: `${g.proposal.id}-BX`,
+        member: `Cap ${g.proposal.id} Bottom X`,
+        shapeCode: 'IS-2502: 41',
+        diaMm: cd.barDiaX_mm,
+        spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
+        cutLengthM: cutX,
+        totalCount: cntX,
+        totalLengthM: cntX * cutX,
+        unitWtKgM: unitWtX,
+        totalWeightKg: cntX * cutX * unitWtX,
+      });
+      bbsRows.push({
+        mark: `${g.proposal.id}-BZ`,
+        member: `Cap ${g.proposal.id} Bottom Z`,
+        shapeCode: 'IS-2502: 41',
+        diaMm: cd.barDiaZ_mm,
+        spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
+        cutLengthM: cutZ,
+        totalCount: cntZ,
+        totalLengthM: cntZ * cutZ,
+        unitWtKgM: unitWtZ,
+        totalWeightKg: cntZ * cutZ * unitWtZ,
+      });
+      // IS 2911 Pile Cage Longitudinal Main Bars (0.4% bored / 0.8% precast) + Spiral/Lateral Ties
+      const pLen = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM);
+      const pAreaMm2 = g.proposal.shape === 'Square'
+        ? g.proposal.sizeMm * g.proposal.sizeMm
+        : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
+      const minPct = g.proposal.pileType === 'PrecastSquare' ? 0.008 : 0.004;
+      const mainDia = g.proposal.sizeMm >= 750 ? 20 : 16;
+      const mainBarArea = (Math.PI * mainDia * mainDia) / 4;
+      const barsPerPile = Math.max(6, Math.ceil((minPct * pAreaMm2) / mainBarArea));
+      const mainCutLen = pLen + 0.75; // anchorage into pile cap
+      const mainUw = ((Math.PI * mainDia * mainDia) / 4 / 1e6) * 7850;
+      const totalMainCount = barsPerPile * g.proposal.pileCount;
+      bbsRows.push({
+        mark: `${g.proposal.id}-PM`,
+        member: `Cap ${g.proposal.id} Pile Main Cage`,
+        shapeCode: 'IS-2502: 24',
+        diaMm: mainDia,
+        spacingOrCount: `${barsPerPile}x${g.proposal.pileCount} Nos`,
+        cutLengthM: mainCutLen,
+        totalCount: totalMainCount,
+        totalLengthM: totalMainCount * mainCutLen,
+        unitWtKgM: mainUw,
+        totalWeightKg: totalMainCount * mainCutLen * mainUw,
+      });
+      const tieDia = 8;
+      const tieUw = ((Math.PI * tieDia * tieDia) / 4 / 1e6) * 7850;
+      const tiePitchM = 0.15;
+      const tiesPerPile = Math.ceil(pLen / tiePitchM) + 1;
+      const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.10);
+      const tieCutLen = g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
+      const totalTieCount = tiesPerPile * g.proposal.pileCount;
+      bbsRows.push({
+        mark: `${g.proposal.id}-PT`,
+        member: `Cap ${g.proposal.id} Pile Spiral/Ties`,
+        shapeCode: 'IS-2502: 61',
+        diaMm: tieDia,
+        spacingOrCount: `@150 c/c`,
+        cutLengthM: tieCutLen,
+        totalCount: totalTieCount,
+        totalLengthM: totalTieCount * tieCutLen,
+        unitWtKgM: tieUw,
+        totalWeightKg: totalTieCount * tieCutLen * tieUw,
+      });
+    }
+    const bbsRebarSum = bbsRows.reduce((s, r) => s + r.totalWeightKg, 0);
+    onExportTakeoff({
+      module: 'Pile Plan Studio',
+      capCount: kpis.capCount,
+      totalPiles: kpis.totalPiles,
+      concreteVol_m3: agg.concreteVol,
+      pileConcreteVol_m3: agg.pileConcreteVol,
+      capConcreteVol_m3: agg.capConcreteVol,
+      excavationVol_m3: agg.excavationVol,
+      rebarWeightKg: Math.max(agg.rebarWeightKg, bbsRebarSum),
+      totalCostINR: kpis.totalCostINR,
+      summary: `${kpis.capCount} pile caps, ${kpis.totalPiles} piles — ${formatINR(kpis.totalCostINR)}`,
+      boqRows: agg.boqRows,
+      bbsRows,
+    });
+    notify('Sent pile plan quantities, BOQ & per-bar BBS to takeoff');
+  }, [buildPileAggregates, evaluatedGroups, kpis.capCount, kpis.totalCostINR, kpis.totalPiles, notify, onExportTakeoff, settings.cutOffLevelM]);
+
+  const pileScene3D = useMemo(
+    () => ({
+      type: 'piles' as const,
+      caps: evaluatedGroups.map((g) => ({
+        id: g.proposal.id,
+        x_m: g.centroidX,
+        z_m: g.centroidZ,
+        L_m: g.capDesign.capLengthX_m,
+        B_m: g.capDesign.capWidthZ_m,
+        D_mm: g.capDesign.capDepthMm,
+        colB_mm: Math.max(...g.members.map((m) => m.colB_m * 1000), 400),
+        colH_mm: Math.max(...g.members.map((m) => m.colH_m * 1000), 400),
+        piles: g.piles.map((p) => {
+          const util =
+            direction === 'Compression'
+              ? Math.max(p.compUtilization, p.latUtilization)
+              : Math.max(p.tensUtilization, p.latUtilization);
+          return {
+            id: pileMarks[p.locationId] || p.locationId,
+            x_m: p.x_m,
+            z_m: p.z_m,
+            diaMm: g.proposal.sizeMm,
+            lengthM: Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM),
+            shape: g.proposal.shape,
+            bulbDiaMm:
+              g.proposal.pileType === 'UnderReamed'
+                ? (g.option.bulbDiaMm ?? g.proposal.sizeMm * 2.5)
+                : undefined,
+            ratio: util,
+          };
+        }),
+      })),
+      boreholes: boreholes.map((bh) => ({
+        id: bh.id,
+        x_m: bh.x_m,
+        z_m: bh.z_m,
+        gwtDepthM: bh.gwtDepthM,
+        layers: bh.layers.map((l) => ({
+          topDepthM: l.topDepthM,
+          bottomDepthM: l.bottomDepthM,
+          soilType: l.soilType,
+        })),
+      })),
+    }),
+    [boreholes, direction, evaluatedGroups, pileMarks, settings.cutOffLevelM]
+  );
 
   // Borehole editing helpers
   const handleAddBorehole = useCallback(() => {
@@ -1183,6 +1564,26 @@ export function PilePlanStudioView({
             Export DXF
           </button>
 
+          <button
+            onClick={handleExportReportPdf}
+            className="flex items-center gap-1 px-2 py-1 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#7BAAF7] hover:text-[#004A99] font-medium cursor-pointer"
+            title="Open A4 printable pile design report with checks, BOQ & schedule"
+          >
+            <FileText className="w-3 h-3" />
+            Report (PDF)
+          </button>
+
+          {onExportTakeoff && (
+            <button
+              onClick={handleExportTakeoff}
+              className="flex items-center gap-1 px-2 py-1 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#7BAAF7] hover:text-[#004A99] font-medium cursor-pointer"
+              title="Send pile concrete, excavation, steel & BOQ to takeoff"
+            >
+              <PackageCheck className="w-3 h-3" />
+              Takeoff
+            </button>
+          )}
+
           <div className="h-4 w-px bg-[#D1D1D1] mx-0.5" />
 
           <button
@@ -1262,6 +1663,30 @@ export function PilePlanStudioView({
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="inline-flex rounded border border-[#D1D1D1] overflow-hidden bg-white">
+            <button
+              onClick={() => setViewMode('2d')}
+              className={`px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer flex items-center gap-1 ${
+                viewMode === '2d'
+                  ? 'bg-[#004A99] text-white'
+                  : 'text-slate-600 hover:bg-[#F3F3F3]'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              2D Plan
+            </button>
+            <button
+              onClick={() => setViewMode('3d')}
+              className={`px-2 py-0.5 text-[10.5px] font-semibold border-l border-[#D1D1D1] cursor-pointer flex items-center gap-1 ${
+                viewMode === '3d'
+                  ? 'bg-[#004A99] text-white'
+                  : 'text-slate-600 hover:bg-[#F3F3F3]'
+              }`}
+            >
+              <Box className="w-3 h-3" />
+              3D Piles &amp; Strata
+            </button>
+          </div>
           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
             Direction:
           </span>
@@ -1295,10 +1720,20 @@ export function PilePlanStudioView({
 
       {/* ================= MAIN WORKSPACE ================= */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* -------- CENTER INTERACTIVE 2D PLAN CANVAS -------- */}
+        {/* -------- CENTER INTERACTIVE 2D PLAN / 3D STRATA VIEWPORT -------- */}
         <div className="flex-1 flex flex-col min-w-0 relative bg-[#F8FAFC]">
           <div ref={canvasWrapRef} className="flex-1 relative overflow-hidden">
+            {viewMode === '3d' ? (
+              <FoundationViewport3D
+                scene={pileScene3D}
+                height="100%"
+                className="rounded-none border-0"
+                title={`3D Piles & Borehole Strata (${kpis.capCount} caps · ${kpis.totalPiles} piles · ${boreholes.length} BH)`}
+              />
+            ) : (
+              <>
             <svg
+              ref={planSvgRef}
               width={canvasSize.width}
               height={canvasSize.height}
               className="block w-full h-full cursor-grab active:cursor-grabbing"
@@ -1944,6 +2379,8 @@ export function PilePlanStudioView({
                   </div>
                 ))}
               </div>
+            )}
+              </>
             )}
           </div>
 

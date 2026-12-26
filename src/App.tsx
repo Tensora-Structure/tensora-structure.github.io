@@ -44,6 +44,7 @@ import ResultsPanel from './components/ResultsPanel';
 import { BbsShapeSketch } from './components/BbsShapeSketch';
 const BimWorkspace = React.lazy(() => import('./components/BimWorkspace'));
 const FoundationWorkspace = React.lazy(() => import('./components/FoundationWorkspace'));
+import type { SyncedFoundationOverride } from './components/FoundationWorkspace';
 
 // Icons
 import {
@@ -476,6 +477,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [footingRebarDia, setFootingRebarDia] = useState<number>(12); // mm rebar
   const [footingDepth, setFootingDepth] = useState<number>(350); // mm thickness
   const [foundationType, setFoundationType] = useState<string>('Auto'); // Auto, Isolated, Strip, Raft, Pile
+  const [syncedFoundationOverride, setSyncedFoundationOverride] = useState<SyncedFoundationOverride | null>(null);
   
   // Manual dimension overrides
   const [isolatedWidthManual, setIsolatedWidthManual] = useState<number>(0); // 0 means auto
@@ -3493,6 +3495,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               footingDepth={footingDepth}
               rcSteelGrade={rcSteelGrade}
               foundationType={foundationType}
+              activeOverrideLabel={syncedFoundationOverride?.label ?? null}
+              onSyncFoundationTakeoff={setSyncedFoundationOverride}
               onSyncToApp={(vals) => {
                 if (vals.sbc !== undefined) setFootingSbc(Math.max(25, Math.round(vals.sbc)));
                 if (vals.depthMm !== undefined) setFootingDepth(Math.max(200, Math.round(vals.depthMm)));
@@ -3837,8 +3841,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           setRebarRate={setRebarRate}
           structuralSteelRate={structuralSteelRate}
           setStructuralSteelRate={setStructuralSteelRate}
-           isDesigned={isDesigned}
+          isDesigned={isDesigned}
           onRunDesign={handleRunDesignChecks}
+          onOpenFoundationStudio={() => setViewMode('Foundation')}
           activeTab={propertyTab}
           setActiveTab={setPropertyTab}
           rcConcreteGrade={rcConcreteGrade}
@@ -3905,6 +3910,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             concreteRate,
             rebarRate,
             structuralSteelRate,
+            customFoundationBbsOverride: syncedFoundationOverride ?? undefined,
           });
 
             const {
@@ -5201,6 +5207,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       footingRebarDia={footingRebarDia}
                       clearCoverBeam={rcDesignSpecs.clearCoverBeam}
                       clearCoverColumn={rcDesignSpecs.clearCoverColumn}
+                      foundationOverrideSummary={syncedFoundationOverride?.detailingSummary}
                     />
                   )}
                 </div>

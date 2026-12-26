@@ -100,6 +100,7 @@ interface PropertyPanelProps {
   setStructuralSteelRate: (val: number) => void;
   isDesigned: boolean;
   onRunDesign: () => void;
+  onOpenFoundationStudio?: () => void;
   activeTab?: TabType;
   setActiveTab?: (tab: TabType) => void;
 
@@ -204,6 +205,7 @@ export default function PropertyPanel({
   setStructuralSteelRate,
   isDesigned,
   onRunDesign,
+  onOpenFoundationStudio,
   activeTab: propsActiveTab,
   setActiveTab: propsSetActiveTab,
   rcConcreteGrade,
@@ -2390,6 +2392,16 @@ export default function PropertyPanel({
                 <span>Foundation Design Suite</span>
                 <span className="bg-amber-100 text-amber-800 px-1 rounded text-[9px]">IS-456 / IS-6403</span>
               </span>
+
+              {onOpenFoundationStudio && (
+                <button
+                  type="button"
+                  onClick={onOpenFoundationStudio}
+                  className="w-full py-1.5 px-2 rounded bg-amber-700 hover:bg-amber-800 text-white text-[10px] font-bold cursor-pointer transition shadow-xs"
+                >
+                  Open Interactive Foundation Studio →
+                </button>
+              )}
 
               {/* Foundation Type Selector */}
               <div className="space-y-1">

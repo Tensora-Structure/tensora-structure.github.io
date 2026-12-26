@@ -15,7 +15,21 @@ import {
   Info,
   SlidersHorizontal,
   ArrowRightLeft,
+  Box,
+  FileText,
+  Download,
+  PackageCheck,
+  Activity,
 } from 'lucide-react';
+import { FoundationViewport3D } from './FoundationViewport3D';
+import {
+  openPrintableFoundationReport,
+  exportFoundationBbsCsv,
+  type FoundationBbsRow,
+  type FoundationBoqRow,
+  type FoundationCheckRow,
+} from '../lib/foundationReportExporter';
+import { computeConsolidationTimeCurve } from '../lib/foundationAdvancedEngine';
 import {
   type SoilProfileParams,
   type SoilClassification,
@@ -51,6 +65,155 @@ const fmt = (n: number, d = 1): string => (Number.isFinite(n) ? n.toFixed(d) : '
 const fmtInt = (n: number): string => (Number.isFinite(n) ? Math.round(n).toString() : '0');
 const fmtBar = (b?: BarSpacingSpec): string =>
   b ? `T${b.diaMm} @ ${fmtInt(b.spacingMm)} c/c` : '—';
+
+export interface FoundationTakeoffPayload {
+  module: string;
+  concreteVol_m3: number;
+  excavationVol_m3: number;
+  formworkArea_m2?: number;
+  rebarWeightKg: number;
+  pccVol_m3?: number;
+  estimatedCostINR?: number;
+  summary: string;
+  boqRows?: FoundationBoqRow[];
+  bbsRows?: FoundationBbsRow[];
+}
+
+function getTodayDateStr(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function unitRebarWtKgM(diaMm: number): number {
+  return ((Math.PI * diaMm * diaMm) / 4 / 1e6) * 7850;
+}
+
+function mapBbsShapeCode(shape: BbsRow['shape']): string {
+  switch (shape) {
+    case 'L-Bar':
+      return 'IS-2502: 11';
+    case 'U-Bar':
+      return 'IS-2502: 21';
+    case 'Stirrup':
+      return 'IS-2502: 51';
+    case 'Dowel':
+      return 'IS-2502: 11';
+    default:
+      return 'IS-2502: 00';
+  }
+}
+
+function mapChecksToReport(checks: FoundationCheckItem[]): FoundationCheckRow[] {
+  return checks.map((c) => {
+    const dec = c.unit === 'MPa' || c.unit === 'ratio' || c.unit === 'mm' ? 2 : 1;
+    return {
+      id: c.id,
+      category: c.category,
+      name: c.name,
+      clause: c.clause,
+      demand: `${fmt(c.demand, dec)} ${c.unit}`,
+      capacity: `${fmt(c.capacity, dec)} ${c.unit}`,
+      ratio: Number.isFinite(c.ratio) ? c.ratio : 0,
+      status: c.status,
+      note: c.note,
+    };
+  });
+}
+
+function mapBbsToReport(rows: BbsRow[], memberLabel: string): FoundationBbsRow[] {
+  return rows.map((r) => {
+    const cutLengthM = r.cuttingLengthMm / 1000;
+    const unitWtKgM = unitRebarWtKgM(r.diaMm);
+    return {
+      mark: r.mark,
+      member: `${memberLabel} — ${r.description}`,
+      shapeCode: mapBbsShapeCode(r.shape),
+      diaMm: r.diaMm,
+      spacingOrCount: r.spacingMm ? `@${Math.round(r.spacingMm)} c/c (${r.count} nos)` : `${r.count} nos`,
+      cutLengthM,
+      totalCount: r.count,
+      totalLengthM: r.totalLengthM,
+      unitWtKgM,
+      totalWeightKg: r.weightKg,
+      formula: r.shape === 'Straight' ? 'L_cut' : r.shape === 'Stirrup' ? '2(b+d)+24Ø' : 'L_eff + hooks',
+    };
+  });
+}
+
+function concreteUnitRateINR(fck_MPa: number): number {
+  if (fck_MPa >= 40) return 8400;
+  if (fck_MPa >= 35) return 7900;
+  if (fck_MPa >= 30) return 7400;
+  if (fck_MPa >= 25) return 7000;
+  return 6600;
+}
+
+function buildShallowBoqRows(params: {
+  memberLabel: string;
+  fck_MPa: number;
+  fy_MPa: number;
+  concreteVol_m3: number;
+  excavationVol_m3: number;
+  rebarWeightKg: number;
+  formworkArea_m2?: number;
+  pccVol_m3?: number;
+}): FoundationBoqRow[] {
+  const rows: FoundationBoqRow[] = [
+    {
+      item: 'Earthwork Excavation',
+      spec: `${params.memberLabel} pit excavation incl. dressing`,
+      quantity: Number(params.excavationVol_m3.toFixed(2)),
+      unit: 'm³',
+      rateINR: 320,
+      amountINR: Math.round(params.excavationVol_m3 * 320),
+    },
+  ];
+  if (params.pccVol_m3 && params.pccVol_m3 > 0) {
+    rows.push({
+      item: 'PCC Blinding (M10/M15)',
+      spec: '100 mm levelling course beneath foundation',
+      quantity: Number(params.pccVol_m3.toFixed(2)),
+      unit: 'm³',
+      rateINR: 5200,
+      amountINR: Math.round(params.pccVol_m3 * 5200),
+    });
+  }
+  const cRate = concreteUnitRateINR(params.fck_MPa);
+  rows.push({
+    item: `RCC Concrete (M${Math.round(params.fck_MPa)})`,
+    spec: `${params.memberLabel} — IS 456:2000 design mix`,
+    quantity: Number(params.concreteVol_m3.toFixed(2)),
+    unit: 'm³',
+    rateINR: cRate,
+    amountINR: Math.round(params.concreteVol_m3 * cRate),
+  });
+  rows.push({
+    item: `HYSD Reinforcement (Fe${Math.round(params.fy_MPa)})`,
+    spec: 'Cut, bend & tie per IS 2502:1963 / SP 34',
+    quantity: Number(params.rebarWeightKg.toFixed(1)),
+    unit: 'kg',
+    rateINR: 78,
+    amountINR: Math.round(params.rebarWeightKg * 78),
+  });
+  if (params.formworkArea_m2 && params.formworkArea_m2 > 0) {
+    rows.push({
+      item: 'Shuttering / Formwork',
+      spec: `${params.memberLabel} vertical side formwork`,
+      quantity: Number(params.formworkArea_m2.toFixed(2)),
+      unit: 'm²',
+      rateINR: 480,
+      amountINR: Math.round(params.formworkArea_m2 * 480),
+    });
+  }
+  return rows;
+}
+
+function parseCoordFromOptionLabel(label: string): { x: number; z: number } | null {
+  const m = label.match(/\(\s*([+-]?\d+(?:\.\d+)?)\s*m\s*,\s*([+-]?\d+(?:\.\d+)?)\s*m\s*\)/);
+  if (!m) return null;
+  const x = parseFloat(m[1]);
+  const z = parseFloat(m[2]);
+  return Number.isFinite(x) && Number.isFinite(z) ? { x, z } : null;
+}
 
 /** Smooth blue -> cyan -> green -> yellow -> red contour ramp (t in [0, 1]) */
 function sampleHeatColor(tRaw: number): string {
@@ -696,6 +859,7 @@ export interface IsolatedPadViewProps {
   supportOptions?: SupportJointOption[];
   selectedJointId?: string;
   onSelectJoint?: (jointId: string) => void;
+  onExportTakeoff?: (payload: FoundationTakeoffPayload) => void;
 }
 
 export function IsolatedPadView({
@@ -717,6 +881,7 @@ export function IsolatedPadView({
   supportOptions,
   selectedJointId,
   onSelectJoint,
+  onExportTakeoff,
 }: IsolatedPadViewProps) {
   const safeP = Math.max(10, Math.abs(initialP || 800));
   const [L_m, setL] = useState(2.4);
@@ -741,9 +906,12 @@ export function IsolatedPadView({
   const [elx, setElx] = useState({ P: 0, Mx: 0, Hx: 0 });
 
   const [pressureView, setPressureView] = useState<'SLS' | 'ULS'>('SLS');
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [chartAxis, setChartAxis] = useState<'X' | 'Z'>('X');
   const [hoverPt, setHoverPt] = useState<{ x: number; z: number; q: number } | null>(null);
   const [syncFlash, setSyncFlash] = useState(false);
+  const [takeoffFlash, setTakeoffFlash] = useState(false);
+  const planSvgRef = useRef<SVGSVGElement | null>(null);
 
   // Sync loads whenever caller switches support joint
   const prevJointRef = useRef<string | undefined>(selectedJointId);
@@ -813,6 +981,98 @@ export function IsolatedPadView({
     }
     setSyncFlash(true);
     window.setTimeout(() => setSyncFlash(false), 1400);
+  };
+
+  const buildPadReportData = () => {
+    const bbsRows = mapBbsToReport(result.bbsRows, `Pad ${selectedJointLabel}`);
+    const pccVol = Number(((L_m + 0.3) * (B_m + 0.3) * 0.1).toFixed(2));
+    const boqRows = buildShallowBoqRows({
+      memberLabel: `Isolated Pad (${selectedJointLabel})`,
+      fck_MPa: fckVal,
+      fy_MPa: fyVal,
+      concreteVol_m3: result.quantities.concreteVol_m3,
+      excavationVol_m3: result.quantities.excavationVol_m3,
+      rebarWeightKg: result.quantities.rebarWeightKg,
+      formworkArea_m2: result.quantities.formworkArea_m2,
+      pccVol_m3: pccVol,
+    });
+    const sbcGrossLocal = result.sbcAllowableGoverning_kPa + result.bearingCapacity.overburdenQ_kPa;
+    return {
+      bbsRows,
+      boqRows,
+      pccVol,
+      sheet: {
+        title: `Isolated Pad Footing Calculation — ${selectedJointLabel}`,
+        projectCode: `IS456-PAD-${selectedJointId ?? 'J1'}`,
+        preparedBy: 'Tensora Foundation Studio',
+        dateStr: getTodayDateStr(),
+        moduleType: 'Isolated Pad' as const,
+        codesApplied: ['IS 456:2000', 'IS 6403:1981', 'IS 8009 (Pt 1):1976', 'IS 1904:1986', 'IS 2502:1963'],
+        geometrySummary: [
+          { label: 'Plan Size (L × B)', value: `${fmt(L_m, 2)} × ${fmt(B_m, 2)} m` },
+          { label: 'Overall Depth (D)', value: `${fmtInt(D_mm)} mm` },
+          { label: 'Effective Depth (dx / dz)', value: `${fmtInt(result.geometry.dx_mm)} / ${fmtInt(result.geometry.dz_mm)} mm` },
+          { label: 'Column Size', value: `${fmtInt(colB_mm)} × ${fmtInt(colH_mm)} mm` },
+          { label: 'Column Offset (X / Z)', value: `${fmt(colOffsetX_m, 2)} / ${fmt(colOffsetZ_m, 2)} m` },
+          { label: 'Cover / Exposure', value: `${fmtInt(cover_mm)} mm (${exposure})` },
+        ],
+        inputsTable: [
+          { param: 'Concrete Grade (fck)', value: `M${fckVal}`, unit: 'MPa' },
+          { param: 'Steel Grade (fy)', value: `Fe${fyVal}`, unit: 'MPa' },
+          { param: 'DL (P / Mx / Mz / Hx / Hz)', value: `${dl.P} / ${dl.Mx} / ${dl.Mz} / ${dl.Hx} / ${dl.Hz}`, unit: 'kN, kNm' },
+          { param: 'LL (P / Mx / Mz / Hx / Hz)', value: `${ll.P} / ${ll.Mx} / ${ll.Mz} / ${ll.Hx} / ${ll.Hz}`, unit: 'kN, kNm' },
+          { param: 'Soil c / φ / γ / GWT', value: `${soil.c_kPa} / ${soil.phiDeg}° / ${soil.gamma_kNm3} / ${soil.gwtDepth_m}m` },
+          { param: 'Governing Net Allowable SBC', value: fmt(result.bearingCapacity.qAllowableUsed, 1), unit: 'kPa' },
+          { param: 'Governing SLS / ULS Combos', value: `${result.governingSlsCombo} | ${result.governingUlsCombo}` },
+        ],
+        kpis: [
+          { label: 'Overall Status', value: result.overallStatus, status: result.overallStatus },
+          { label: 'qMax vs Gross SBC', value: `${fmt(result.slsPressure.qMax, 1)} / ${fmt(sbcGrossLocal, 1)} kPa`, status: result.slsPressure.qMax <= sbcGrossLocal ? 'PASS' : 'FAIL' },
+          { label: 'Settlement (IS 8009)', value: `${fmt(result.settlement.totalSettlement_mm, 1)} mm`, status: result.settlement.status },
+          { label: 'Punching Ratio', value: fmt(result.punchingShear.ratio, 2), status: result.punchingShear.status },
+          { label: 'Bottom Steel X', value: fmtBar(result.flexure.barsX) },
+          { label: 'Bottom Steel Z', value: fmtBar(result.flexure.barsZ) },
+        ],
+        checks: mapChecksToReport(result.checks),
+        bbsRows,
+        boqRows,
+        notes: [
+          `One-way shear: VuX=${fmt(result.oneWayShear.VuX_kN, 1)} kN (${result.oneWayShear.statusX}), VuZ=${fmt(result.oneWayShear.VuZ_kN, 1)} kN (${result.oneWayShear.statusZ}).`,
+          `Dowels provided: ${result.bearingAndDowels.dowelCount} - T${result.bearingAndDowels.dowelDiaMm}; Development length LdX=${fmtInt(result.developmentLength.LdX_mm)} mm, LdZ=${fmtInt(result.developmentLength.LdZ_mm)} mm.`,
+          `Crack width (IS 456 Annex F): max ${fmt(Math.max(result.crackWidth.wCrX_mm, result.crackWidth.wCrZ_mm), 3)} mm vs limit ${fmt(result.crackWidth.limit_mm, 2)} mm.`,
+        ],
+        svgHtml: planSvgRef.current?.outerHTML,
+      },
+    };
+  };
+
+  const handlePadReportPdf = () => {
+    openPrintableFoundationReport(buildPadReportData().sheet);
+  };
+
+  const handlePadBbsCsv = () => {
+    const { bbsRows } = buildPadReportData();
+    exportFoundationBbsCsv(bbsRows, `isolated-pad-${selectedJointId ?? 'J1'}-bbs.csv`);
+  };
+
+  const handlePadTakeoff = () => {
+    if (!onExportTakeoff) return;
+    const { bbsRows, boqRows, pccVol } = buildPadReportData();
+    const totalCostINR = boqRows.reduce((s, r) => s + r.amountINR, 0);
+    onExportTakeoff({
+      module: 'Isolated Pad',
+      concreteVol_m3: result.quantities.concreteVol_m3,
+      excavationVol_m3: result.quantities.excavationVol_m3,
+      formworkArea_m2: result.quantities.formworkArea_m2,
+      rebarWeightKg: result.quantities.rebarWeightKg,
+      pccVol_m3: pccVol,
+      estimatedCostINR: totalCostINR,
+      summary: `Isolated Pad ${fmt(L_m, 2)}×${fmt(B_m, 2)}×${fmtInt(D_mm)} mm (${selectedJointLabel})`,
+      boqRows,
+      bbsRows,
+    });
+    setTakeoffFlash(true);
+    window.setTimeout(() => setTakeoffFlash(false), 1400);
   };
 
   // SVG plan geometry
@@ -917,6 +1177,42 @@ export function IsolatedPadView({
                 <RefreshCw className="w-3 h-3" />
                 {syncFlash ? 'Synced!' : 'Sync SBC / D / Grade'}
               </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handlePadReportPdf}
+                className="flex-1 h-6 px-2 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#004A99] hover:text-[#004A99] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                title="Open A4 printable PDF calculation sheet"
+              >
+                <FileText className="w-3 h-3" />
+                Report (PDF)
+              </button>
+              <button
+                type="button"
+                onClick={handlePadBbsCsv}
+                className="flex-1 h-6 px-2 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#004A99] hover:text-[#004A99] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                title="Export IS 2502 Bar Bending Schedule CSV"
+              >
+                <Download className="w-3 h-3" />
+                BBS CSV
+              </button>
+              {onExportTakeoff && (
+                <button
+                  type="button"
+                  onClick={handlePadTakeoff}
+                  className={`h-6 px-2 rounded border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    takeoffFlash
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                      : 'bg-white hover:bg-[#E8F0FE] border-[#D1D1D1] hover:border-[#004A99] text-slate-700 hover:text-[#004A99]'
+                  }`}
+                  title="Send quantities & BOQ to takeoff"
+                >
+                  <PackageCheck className="w-3 h-3" />
+                  {takeoffFlash ? 'Sent!' : 'Takeoff'}
+                </button>
+              )}
             </div>
 
             <div className="border-t border-[#ECECEC] pt-1.5">
@@ -1047,33 +1343,93 @@ export function IsolatedPadView({
       {/* CENTER PANEL: Interactive SAFE Plan Canvas + BMD/SFD */}
       <div className="flex flex-col gap-2 min-w-0">
         <SectionCard
-          title={`Plan View — ${pressureView} Bearing Pressure Contour`}
-          icon={<Layers className="w-3.5 h-3.5" />}
+          title={viewMode === '3d' ? '3D Reinforcement Cage & Concrete Model' : `Plan View — ${pressureView} Bearing Pressure Contour`}
+          icon={viewMode === '3d' ? <Box className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
           right={
-            <div className="flex items-center gap-1">
-              {(['SLS', 'ULS'] as const).map((m) => (
+            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+              <div className="inline-flex rounded border border-[#D1D1D1] overflow-hidden bg-white">
                 <button
-                  key={m}
                   type="button"
-                  onClick={() => setPressureView(m)}
-                  className={`px-2 py-0.5 rounded text-[9.5px] font-bold border cursor-pointer ${
-                    pressureView === m
-                      ? 'bg-[#004A99] text-white border-[#004A99]'
-                      : 'bg-white text-slate-600 border-[#D1D1D1] hover:bg-slate-50'
+                  onClick={() => setViewMode('2d')}
+                  className={`px-2 py-0.5 text-[9.5px] font-bold cursor-pointer flex items-center gap-1 ${
+                    viewMode === '2d' ? 'bg-[#004A99] text-white' : 'text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  {m}
+                  <Layers className="w-2.5 h-2.5" />
+                  2D Contour
                 </button>
-              ))}
-              <span className="ml-1 text-[9.5px] font-mono text-slate-500">
-                {result.punchingShear.condition} ({result.punchingShear.activeSides}-sided)
-              </span>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('3d')}
+                  className={`px-2 py-0.5 text-[9.5px] font-bold border-l border-[#D1D1D1] cursor-pointer flex items-center gap-1 ${
+                    viewMode === '3d' ? 'bg-[#004A99] text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Box className="w-2.5 h-2.5" />
+                  3D Cage
+                </button>
+              </div>
+              {viewMode === '2d' && (
+                <>
+                  {(['SLS', 'ULS'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setPressureView(m)}
+                      className={`px-2 py-0.5 rounded text-[9.5px] font-bold border cursor-pointer ${
+                        pressureView === m
+                          ? 'bg-[#004A99] text-white border-[#004A99]'
+                          : 'bg-white text-slate-600 border-[#D1D1D1] hover:bg-slate-50'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                  <span className="ml-0.5 text-[9.5px] font-mono text-slate-500">
+                    {result.punchingShear.condition} ({result.punchingShear.activeSides}-sided)
+                  </span>
+                </>
+              )}
             </div>
           }
         >
-          <div className="relative bg-[#FAFAFA] border border-[#E5E5E5] rounded overflow-hidden">
-            <svg
-              viewBox={`0 0 ${svgW} ${svgH}`}
+          {viewMode === '3d' ? (
+            <div className="flex flex-col gap-1.5">
+              <FoundationViewport3D
+                height={380}
+                title={`Pad ${selectedJointLabel} — ${fmt(L_m, 2)}×${fmt(B_m, 2)}×${fmtInt(D_mm)} mm`}
+                scene={{
+                  type: 'pad',
+                  L_m,
+                  B_m,
+                  D_mm,
+                  colB_mm,
+                  colH_mm,
+                  colOffsetX_m,
+                  colOffsetZ_m,
+                  pccOffset_m: 0.15,
+                  pccThickness_mm: 100,
+                  barDiaMm: Math.max(result.flexure.barsX.diaMm, result.flexure.barsZ.diaMm),
+                  barSpacingMm: Math.min(result.flexure.barsX.spacingMm, result.flexure.barsZ.spacingMm),
+                  coverMm: cover_mm,
+                  starterBars: Math.max(4, result.bearingAndDowels.dowelCount),
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[9.5px] font-mono text-slate-600 px-1">
+                <span>
+                  X: <b>{fmtBar(result.flexure.barsX)}</b> · Z: <b>{fmtBar(result.flexure.barsZ)}</b> · Cover {fmtInt(cover_mm)} mm
+                </span>
+                <span>
+                  Dowels: <b>{result.bearingAndDowels.dowelCount}-T{result.bearingAndDowels.dowelDiaMm}</b> · Concrete: <b>{fmt(result.quantities.concreteVol_m3, 2)} m³</b>
+                </span>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="relative bg-[#FAFAFA] border border-[#E5E5E5] rounded overflow-hidden">
+                <svg
+                  ref={planSvgRef}
+                  viewBox={`0 0 ${svgW} ${svgH}`}
               className="w-full h-auto block select-none cursor-crosshair"
               onMouseMove={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -1320,6 +1676,8 @@ export function IsolatedPadView({
             <span className="flex items-center gap-1"><span className="w-3 h-2.5 bg-slate-200 border border-slate-400" />Uplift (q=0)</span>
             <span className="ml-auto font-mono text-slate-500">dx={fmtInt(result.geometry.dx_mm)} · dz={fmtInt(result.geometry.dz_mm)} mm</span>
           </div>
+            </>
+          )}
         </SectionCard>
 
         {/* 1D BMD & SFD Profiles */}
@@ -1462,6 +1820,8 @@ export interface CombinedStrapViewProps {
   depthMm?: number;
   soil: SoilProfileParams;
   onSoilChange?: (next: SoilProfileParams) => void;
+  supportOptions?: SupportJointOption[];
+  onExportTakeoff?: (payload: FoundationTakeoffPayload) => void;
 }
 
 export function CombinedStrapView({
@@ -1471,6 +1831,8 @@ export function CombinedStrapView({
   fy = 500,
   depthMm = 600,
   soil,
+  supportOptions,
+  onExportTakeoff,
 }: CombinedStrapViewProps) {
   const [mode, setMode] = useState<'combined' | 'strap'>('combined');
   const [col1, setCol1] = useState<CombinedColumnSpec>({
@@ -1518,6 +1880,26 @@ export function CombinedStrapView({
   const [pad2D, setPad2D] = useState(500);
   const [strapW, setStrapW] = useState(500);
   const [strapD, setStrapD] = useState(900);
+
+  // Live structural model column picker state
+  const [pickCol1Id, setPickCol1Id] = useState<string>(() => supportOptions?.[0]?.id ?? '');
+  const [pickCol2Id, setPickCol2Id] = useState<string>(
+    () => supportOptions?.[1]?.id ?? supportOptions?.[0]?.id ?? ''
+  );
+  const [loadedModelFlash, setLoadedModelFlash] = useState(false);
+  const planSvgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    if (!supportOptions || supportOptions.length === 0) return;
+    setPickCol1Id((prev) =>
+      prev && supportOptions.some((o) => o.id === prev) ? prev : supportOptions[0].id
+    );
+    setPickCol2Id((prev) =>
+      prev && supportOptions.some((o) => o.id === prev)
+        ? prev
+        : (supportOptions[1]?.id ?? supportOptions[0].id)
+    );
+  }, [supportOptions]);
 
   const combInput: CombinedFootingInput = useMemo(
     () => ({
@@ -1573,6 +1955,211 @@ export function CombinedStrapView({
     setCombD(Math.round(opt.geometry.D_mm));
   };
 
+  const handleLoadPairFromModel = () => {
+    if (!supportOptions || supportOptions.length === 0) return;
+    const o1 = supportOptions.find((o) => o.id === pickCol1Id) ?? supportOptions[0];
+    const o2 =
+      supportOptions.find((o) => o.id === pickCol2Id) ??
+      supportOptions[1] ??
+      supportOptions[0];
+    if (o1) {
+      setCol1((prev) => ({
+        ...prev,
+        id: o1.id,
+        P_kN: Math.max(10, Math.round(o1.P_kN)),
+        Mx_kNm: Number((o1.Mx_kNm ?? 0).toFixed(1)),
+        Mz_kNm: Number((o1.Mz_kNm ?? 0).toFixed(1)),
+        Hx_kN: Number((o1.Hx_kN ?? 0).toFixed(1)),
+        Hz_kN: Number((o1.Hz_kN ?? 0).toFixed(1)),
+      }));
+    }
+    if (o2) {
+      setCol2((prev) => ({
+        ...prev,
+        id: o2.id,
+        P_kN: Math.max(10, Math.round(o2.P_kN)),
+        Mx_kNm: Number((o2.Mx_kNm ?? 0).toFixed(1)),
+        Mz_kNm: Number((o2.Mz_kNm ?? 0).toFixed(1)),
+        Hx_kN: Number((o2.Hx_kN ?? 0).toFixed(1)),
+        Hz_kN: Number((o2.Hz_kN ?? 0).toFixed(1)),
+      }));
+    }
+    if (o1 && o2 && o1.id !== o2.id) {
+      const c1 = parseCoordFromOptionLabel(o1.label);
+      const c2 = parseCoordFromOptionLabel(o2.label);
+      if (c1 && c2) {
+        const dist = Math.hypot(c2.x - c1.x, c2.z - c1.z);
+        if (dist >= 0.8 && dist <= 12.0) {
+          setSpacing(Number((Math.round(dist * 20) / 20).toFixed(2)));
+        }
+      }
+    }
+    setLoadedModelFlash(true);
+    window.setTimeout(() => setLoadedModelFlash(false), 1400);
+  };
+
+  const buildActiveCombinedStrapReport = () => {
+    if (mode === 'combined') {
+      const bbsRows = mapBbsToReport(combRes.bbsRows, `Combined ${col1.id}-${col2.id}`);
+      const boqRows = buildShallowBoqRows({
+        memberLabel: `Combined Footing (${col1.id}-${col2.id})`,
+        fck_MPa: fckVal,
+        fy_MPa: fyVal,
+        concreteVol_m3: combRes.quantities.concreteVol_m3,
+        excavationVol_m3: combRes.quantities.excavationVol_m3,
+        rebarWeightKg: combRes.quantities.rebarWeightKg,
+        formworkArea_m2: combRes.quantities.formworkArea_m2,
+      });
+      const sbcGrossLocal = combRes.bearingCapacity.qAllowableUsed + combRes.bearingCapacity.overburdenQ_kPa;
+      return {
+        bbsRows,
+        filename: `combined-footing-${col1.id}-${col2.id}-bbs.csv`,
+        sheet: {
+          title: `Combined Footing Design — ${col1.id} & ${col2.id}`,
+          projectCode: `IS456-COMB-${col1.id}-${col2.id}`,
+          preparedBy: 'Tensora Foundation Studio',
+          dateStr: getTodayDateStr(),
+          moduleType: 'Combined Footing' as const,
+          codesApplied: ['IS 456:2000', 'IS 6403:1981', 'IS 8009 (Pt 1):1976', 'IS 2502:1963', 'SP 34:1987'],
+          geometrySummary: [
+            { label: 'Plan Size (L × B)', value: `${fmt(combRes.geometry.L_m, 2)} × ${fmt(combRes.geometry.B_m, 2)} m` },
+            { label: 'Depth (D)', value: `${fmtInt(combRes.geometry.D_mm)} mm` },
+            { label: 'Column Spacing (S)', value: `${fmt(colSpacing_m, 2)} m` },
+            { label: 'Overhangs (L / R)', value: `${fmt(leftOH, 2)} / ${fmt(rightOH, 2)} m` },
+            { label: 'CoG Eccentricity', value: `${fmt((combRes.geometry.loadCogFromCol1_m - combRes.geometry.footingCentroidFromCol1_m) * 1000, 0)} mm` },
+            { label: 'Cover / Exposure', value: `${fmtInt(cover_mm)} mm (${exposure})` },
+          ],
+          inputsTable: [
+            { param: `${col1.id} (P / Mx / Mz / Size)`, value: `${col1.P_kN} kN / ${col1.Mx_kNm ?? 0} / ${col1.Mz_kNm ?? 0} kNm / ${col1.colB_mm}×${col1.colH_mm}mm` },
+            { param: `${col2.id} (P / Mx / Mz / Size)`, value: `${col2.P_kN} kN / ${col2.Mx_kNm ?? 0} / ${col2.Mz_kNm ?? 0} kNm / ${col2.colB_mm}×${col2.colH_mm}mm` },
+            { param: 'Concrete / Steel Grade', value: `M${fckVal} / Fe${fyVal}` },
+            { param: 'Soil c / φ / γ / GWT', value: `${soil.c_kPa} / ${soil.phiDeg}° / ${soil.gamma_kNm3} / ${soil.gwtDepth_m}m` },
+            { param: 'Gross Allowable SBC', value: fmt(sbcGrossLocal, 1), unit: 'kPa' },
+          ],
+          kpis: [
+            { label: 'Overall Status', value: combRes.overallStatus, status: combRes.overallStatus },
+            { label: 'qMax vs Gross SBC', value: `${fmt(combRes.slsPressure.qMax, 1)} / ${fmt(sbcGrossLocal, 1)} kPa`, status: combRes.slsPressure.qMax <= sbcGrossLocal ? 'PASS' : 'FAIL' },
+            { label: 'Settlement', value: `${fmt(combRes.settlement.totalSettlement_mm, 1)} mm`, status: combRes.settlement.status },
+            { label: 'Top Steel (Hog)', value: fmtBar(combRes.flexure.barsXTop) },
+            { label: 'Bot Steel (Sag)', value: fmtBar(combRes.flexure.barsXBot) },
+            { label: 'Concrete / Steel', value: `${fmt(combRes.quantities.concreteVol_m3, 2)} m³ / ${fmt(combRes.quantities.rebarWeightKg, 0)} kg` },
+          ],
+          checks: mapChecksToReport(combRes.checks),
+          bbsRows,
+          boqRows,
+          notes: [
+            `Transverse bars Z: ${col1.id} = ${fmtBar(combRes.flexure.barsZCol1)}, ${col2.id} = ${fmtBar(combRes.flexure.barsZCol2)}, Mid-span = ${fmtBar(combRes.flexure.barsZMid)}.`,
+            `Punching shear ratios: ${col1.id} = ${fmt(combRes.punchingCol1.ratio, 2)} (${combRes.punchingCol1.status}), ${col2.id} = ${fmt(combRes.punchingCol2.ratio, 2)} (${combRes.punchingCol2.status}).`,
+          ],
+          svgHtml: planSvgRef.current?.outerHTML,
+        },
+      };
+    }
+
+    const bbsRows = mapBbsToReport(strapRes.bbsRows, `Strap ${col1.id}-${col2.id}`);
+    const boqRows = buildShallowBoqRows({
+      memberLabel: `Strap Footing (${col1.id}-${col2.id})`,
+      fck_MPa: fckVal,
+      fy_MPa: fyVal,
+      concreteVol_m3: strapRes.quantities.concreteVol_m3,
+      excavationVol_m3: strapRes.quantities.excavationVol_m3,
+      rebarWeightKg: strapRes.quantities.rebarWeightKg,
+    });
+    const sbc1 = strapRes.bearingCapacityPad1.qAllowableUsed + strapRes.bearingCapacityPad1.overburdenQ_kPa;
+    const sbc2 = strapRes.bearingCapacityPad2.qAllowableUsed + strapRes.bearingCapacityPad2.overburdenQ_kPa;
+    return {
+      bbsRows,
+      filename: `strap-footing-${col1.id}-${col2.id}-bbs.csv`,
+      sheet: {
+        title: `Strap (Property-Line) Footing Design — ${col1.id} & ${col2.id}`,
+        projectCode: `IS456-STRAP-${col1.id}-${col2.id}`,
+        preparedBy: 'Tensora Foundation Studio',
+        dateStr: getTodayDateStr(),
+        moduleType: 'Strap Footing' as const,
+        codesApplied: ['IS 456:2000', 'IS 6403:1981', 'IS 2502:1963', 'SP 34:1987'],
+        geometrySummary: [
+          { label: 'Pad 1 (Exterior)', value: `${fmt(pad1L, 2)} × ${fmt(pad1B, 2)} × ${fmtInt(pad1D)} mm` },
+          { label: 'Pad 2 (Interior)', value: `${fmt(pad2L, 2)} × ${fmt(pad2B, 2)} × ${fmtInt(pad2D)} mm` },
+          { label: 'Strap Beam', value: `${fmtInt(strapW)} × ${fmtInt(strapD)} mm` },
+          { label: 'Column Spacing (S)', value: `${fmt(colSpacing_m, 2)} m` },
+          { label: 'Strap Eccentricity', value: `${fmt(strapRes.equilibrium.strapEccentricity_m * 1000, 0)} mm` },
+          { label: 'Concrete / Steel', value: `M${fckVal} / Fe${fyVal}` },
+        ],
+        inputsTable: [
+          { param: `Exterior ${col1.id} (P / Mx / Size)`, value: `${col1.P_kN} kN / ${col1.Mx_kNm ?? 0} kNm / ${col1.colB_mm}×${col1.colH_mm}mm` },
+          { param: `Interior ${col2.id} (P / Mx / Size)`, value: `${col2.P_kN} kN / ${col2.Mx_kNm ?? 0} kNm / ${col2.colB_mm}×${col2.colH_mm}mm` },
+          { param: 'Soil c / φ / γ / GWT', value: `${soil.c_kPa} / ${soil.phiDeg}° / ${soil.gamma_kNm3} / ${soil.gwtDepth_m}m` },
+          { param: 'Reactions R₁ / R₂ (SLS)', value: `${fmt(strapRes.equilibrium.R1_sls_kN, 1)} / ${fmt(strapRes.equilibrium.R2_sls_kN, 1)} kN` },
+          { param: 'Allowable Gross SBC (P1 / P2)', value: `${fmt(sbc1, 1)} / ${fmt(sbc2, 1)} kPa` },
+        ],
+        kpis: [
+          { label: 'Overall Status', value: strapRes.overallStatus, status: strapRes.overallStatus },
+          { label: 'Pad 1 q₁ (SLS)', value: `${fmt(strapRes.equilibrium.q1_sls_kPa, 1)} kPa`, status: strapRes.equilibrium.q1_sls_kPa <= sbc1 ? 'PASS' : 'FAIL' },
+          { label: 'Pad 2 q₂ (SLS)', value: `${fmt(strapRes.equilibrium.q2_sls_kPa, 1)} kPa`, status: strapRes.equilibrium.q2_sls_kPa <= sbc2 ? 'PASS' : 'FAIL' },
+          { label: 'Strap Top Steel', value: `${strapRes.strapBeam.topBarCount}-T${strapRes.strapBeam.topBarDiaMm}` },
+          { label: 'Strap Bot Steel', value: `${strapRes.strapBeam.botBarCount}-T${strapRes.strapBeam.botBarDiaMm}` },
+          { label: 'Strap Stirrups', value: `${strapRes.strapBeam.stirrups.legs}L-T${strapRes.strapBeam.stirrups.diaMm}@${strapRes.strapBeam.stirrups.spacingMm}`, status: strapRes.strapBeam.stirrups.status },
+        ],
+        checks: mapChecksToReport(strapRes.checks),
+        bbsRows,
+        boqRows,
+        notes: [
+          `Peak strap moments: Hogging = ${fmt(strapRes.strapBeam.MuHogMax_kNm, 1)} kNm, Sagging = ${fmt(strapRes.strapBeam.MuSagMax_kNm, 1)} kNm, VuMax = ${fmt(strapRes.strapBeam.VuMax_kN, 1)} kN.`,
+          `Pad 1 bars: Z=${fmtBar(strapRes.pad1Design.barsZ)}, X=${fmtBar(strapRes.pad1Design.barsX)}. Pad 2 bars: X=${fmtBar(strapRes.pad2Design.barsX)}, Z=${fmtBar(strapRes.pad2Design.barsZ)}.`,
+        ],
+        svgHtml: planSvgRef.current?.outerHTML,
+      },
+    };
+  };
+
+  const handleCombReportPdf = () => {
+    openPrintableFoundationReport(buildActiveCombinedStrapReport().sheet);
+  };
+
+  const handleCombBbsCsv = () => {
+    const { bbsRows, filename } = buildActiveCombinedStrapReport();
+    exportFoundationBbsCsv(bbsRows, filename);
+  };
+
+  const handleCombSyncBoq = () => {
+    if (!onExportTakeoff) return;
+    const { bbsRows, sheet } = buildActiveCombinedStrapReport();
+    if (mode === 'combined') {
+      const L = combRes.geometry.L_m;
+      const B = combRes.geometry.B_m;
+      const Dm = combRes.geometry.D_mm / 1000;
+      onExportTakeoff({
+        module: `Combined Footing (${col1.id}-${col2.id})`,
+        concreteVol_m3: combRes.quantities.concreteVol_m3,
+        excavationVol_m3: combRes.quantities.excavationVol_m3,
+        formworkArea_m2: 2 * (L + B) * Dm,
+        rebarWeightKg: combRes.quantities.rebarWeightKg,
+        pccVol_m3: (L + 0.3) * (B + 0.3) * 0.1,
+        summary: `${fmt(L, 2)}×${fmt(B, 2)}×${fmtInt(combRes.geometry.D_mm)} mm (${combRes.overallStatus})`,
+        boqRows: sheet.boqRows,
+        bbsRows,
+      });
+    } else {
+      const fw =
+        2 * (pad1L + pad1B) * (pad1D / 1000) +
+        2 * (pad2L + pad2B) * (pad2D / 1000) +
+        2 * Math.max(0.5, colSpacing_m) * (strapD / 1000);
+      const pcc =
+        ((pad1L + 0.3) * (pad1B + 0.3) + (pad2L + 0.3) * (pad2B + 0.3)) * 0.1;
+      onExportTakeoff({
+        module: `Strap Footing (${col1.id}-${col2.id})`,
+        concreteVol_m3: strapRes.quantities.concreteVol_m3,
+        excavationVol_m3: strapRes.quantities.excavationVol_m3,
+        formworkArea_m2: fw,
+        rebarWeightKg: strapRes.quantities.rebarWeightKg,
+        pccVol_m3: pcc,
+        summary: `P1 ${fmt(pad1L, 2)}×${fmt(pad1B, 2)} + P2 ${fmt(pad2L, 2)}×${fmt(pad2B, 2)} + Strap ${strapW}×${strapD} (${strapRes.overallStatus})`,
+        boqRows: sheet.boqRows,
+        bbsRows,
+      });
+    }
+  };
+
   const renderColEditor = (col: CombinedColumnSpec, setCol: (c: CombinedColumnSpec) => void, title: string) => (
     <div className="border-t border-[#ECECEC] pt-1.5">
       <div className="text-[9.5px] font-bold text-[#004A99] uppercase tracking-wider mb-1">{title} ({col.id})</div>
@@ -1617,7 +2204,7 @@ export function CombinedStrapView({
             </button>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {mode === 'combined' && (
             <button
               type="button"
@@ -1628,6 +2215,35 @@ export function CombinedStrapView({
               Optimize CoG
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleCombReportPdf}
+            className="h-6 px-2 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#004A99] hover:text-[#004A99] text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+            title="Open A4 printable PDF calculation sheet"
+          >
+            <FileText className="w-3 h-3" />
+            Report (PDF)
+          </button>
+          <button
+            type="button"
+            onClick={handleCombBbsCsv}
+            className="h-6 px-2 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#004A99] hover:text-[#004A99] text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+            title="Export IS 2502 Bar Bending Schedule CSV"
+          >
+            <Download className="w-3 h-3" />
+            BBS CSV
+          </button>
+          {onExportTakeoff && (
+            <button
+              type="button"
+              onClick={handleCombSyncBoq}
+              className="h-6 px-2 rounded border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              title="Sync BOQ & BBS into Master Project Report & Structural Detailing"
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              Sync BOQ
+            </button>
+          )}
           <StatusBadge status={activeStatus} label={`Overall ${activeStatus}`} />
         </div>
       </div>
@@ -1636,6 +2252,44 @@ export function CombinedStrapView({
       <div className="grid grid-cols-1 xl:grid-cols-[270px_minmax(0,1fr)_315px] gap-2 flex-1">
         {/* LEFT: Inputs */}
         <div className="flex flex-col gap-2 min-w-0">
+          {supportOptions && supportOptions.length > 0 && (
+            <SectionCard title="Model Support Column Picker" icon={<Compass className="w-3.5 h-3.5" />}>
+              <div className="flex flex-col gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <SelectField
+                    label="Col 1 (Model)"
+                    value={pickCol1Id}
+                    options={supportOptions.map((o) => ({
+                      value: o.id,
+                      label: `${o.id} (${fmt(o.P_kN, 0)} kN)`,
+                    }))}
+                    onChange={setPickCol1Id}
+                  />
+                  <SelectField
+                    label="Col 2 (Model)"
+                    value={pickCol2Id}
+                    options={supportOptions.map((o) => ({
+                      value: o.id,
+                      label: `${o.id} (${fmt(o.P_kN, 0)} kN)`,
+                    }))}
+                    onChange={setPickCol2Id}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLoadPairFromModel}
+                  className={`h-6 px-2 rounded border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    loadedModelFlash
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                      : 'bg-[#E8F0FE] hover:bg-[#D2E3FC] border-[#93C5FD] text-[#004A99]'
+                  }`}
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  {loadedModelFlash ? 'Loaded Col 1 & Col 2!' : 'Load from Model'}
+                </button>
+              </div>
+            </SectionCard>
+          )}
           <SectionCard title={mode === 'combined' ? 'Combined Geometry' : 'Strap Geometry'} icon={<SlidersHorizontal className="w-3.5 h-3.5" />}>
             <div className="flex flex-col gap-2">
               <div className="grid grid-cols-2 gap-1.5">
@@ -1725,6 +2379,7 @@ export function CombinedStrapView({
                   <>
                     <div className="relative bg-[#FAFAFA] border border-[#E5E5E5] rounded overflow-hidden">
                       <svg
+                        ref={planSvgRef}
                         viewBox={`0 0 ${svgW} ${svgH}`}
                         className="w-full h-auto block cursor-crosshair select-none"
                         onMouseMove={(e) => {
@@ -1900,7 +2555,7 @@ export function CombinedStrapView({
 
                 return (
                   <div className="bg-[#FAFAFA] border border-[#E5E5E5] rounded overflow-hidden">
-                    <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none">
+                    <svg ref={planSvgRef} viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block select-none">
                       <defs>
                         <pattern id="prop-line-hatch" width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
                           <line x1="0" y1="0" x2="0" y2="8" stroke="#DC2626" strokeWidth="1.5" />
@@ -2183,6 +2838,7 @@ export interface RaftMatViewProps {
   depthMm?: number;
   soil: SoilProfileParams;
   onSoilChange?: (next: SoilProfileParams) => void;
+  onExportTakeoff?: (payload: FoundationTakeoffPayload) => void;
 }
 
 type RaftContourLayer = 'pressure' | 'settlement' | 'mxx' | 'mzz' | 'mxy';
@@ -2202,6 +2858,7 @@ export function RaftMatView({
   fy = 500,
   depthMm = 650,
   soil,
+  onExportTakeoff,
 }: RaftMatViewProps) {
   const seedCols = useMemo(
     () => (initialColumns && initialColumns.length > 0 ? initialColumns : buildFallbackRaftColumns()),
@@ -2229,6 +2886,7 @@ export function RaftMatView({
   const [columns, setColumns] = useState<RaftColumnLoad[]>(seedCols);
 
   const [layer, setLayer] = useState<RaftContourLayer>('pressure');
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [showStrips, setShowStrips] = useState(true);
   const [showPunch, setShowPunch] = useState(true);
   const [showUplift, setShowUplift] = useState(true);
@@ -2369,6 +3027,107 @@ export function RaftMatView({
     setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
   };
 
+  const buildRaftReportData = () => {
+    const coverEffMm = Math.max(40, cover_mm);
+    const makeMeshRow = (
+      mark: string,
+      member: string,
+      spec: BarSpacingSpec,
+      spanRunM: number,
+      distSpanM: number
+    ): FoundationBbsRow => {
+      const count = Math.max(2, Math.ceil((distSpanM * 1000) / Math.max(50, spec.spacingMm)) + 1);
+      const hookM = 2 * Math.max(0.25, (D_mm - 2 * coverEffMm) / 1000);
+      const cutLengthM = Math.max(0.5, spanRunM - (2 * coverEffMm) / 1000 + hookM);
+      const totalLengthM = count * cutLengthM;
+      const unitWtKgM = unitRebarWtKgM(spec.diaMm);
+      return {
+        mark,
+        member,
+        shapeCode: 'IS-2502: 21',
+        diaMm: spec.diaMm,
+        spacingOrCount: `@${Math.round(spec.spacingMm)} c/c`,
+        cutLengthM,
+        totalCount: count,
+        totalLengthM,
+        unitWtKgM,
+        totalWeightKg: totalLengthM * unitWtKgM,
+        formula: 'L - 2c + 2·L_leg (est.)',
+      };
+    };
+
+    const bbsRows: FoundationBbsRow[] = [
+      makeMeshRow('RM-XB', 'Raft Bottom Mesh X', result.woodArmer.suggestedBotX, L_m, B_m),
+      makeMeshRow('RM-XT', 'Raft Top Mesh X', result.woodArmer.suggestedTopX, L_m, B_m),
+      makeMeshRow('RM-ZB', 'Raft Bottom Mesh Z', result.woodArmer.suggestedBotZ, B_m, L_m),
+      makeMeshRow('RM-ZT', 'Raft Top Mesh Z', result.woodArmer.suggestedTopZ, B_m, L_m),
+    ];
+    const perimeterFormwork_m2 = 2 * (L_m + B_m) * (D_mm / 1000);
+    const boqRows = buildShallowBoqRows({
+      memberLabel: `Raft / Mat Foundation (${fmt(L_m, 1)}×${fmt(B_m, 1)}m)`,
+      fck_MPa: fckVal,
+      fy_MPa: fyVal,
+      concreteVol_m3: result.quantities.concreteVol_m3,
+      excavationVol_m3: result.quantities.excavationVol_m3,
+      rebarWeightKg: result.quantities.rebarWeightKg,
+      formworkArea_m2: perimeterFormwork_m2,
+    });
+    const sbcGrossLocal = result.bearingCapacity.qAllowableUsed + result.bearingCapacity.overburdenQ_kPa;
+
+    return {
+      bbsRows,
+      sheet: {
+        title: `Raft / Mat Winkler FEM Design — ${fmt(L_m, 1)} × ${fmt(B_m, 1)} m`,
+        projectCode: 'IS2950-RAFT-FEM',
+        preparedBy: 'Tensora Foundation Studio',
+        dateStr: getTodayDateStr(),
+        moduleType: 'Raft / Mat FEM' as const,
+        codesApplied: ['IS 2950 (Pt 1):1981', 'IS 456:2000', 'IS 6403:1981', 'IS 8009 (Pt 1):1976', 'IS 2502:1963'],
+        geometrySummary: [
+          { label: 'Raft Plan (L × B)', value: `${fmt(L_m, 2)} × ${fmt(B_m, 2)} m` },
+          { label: 'Thickness (D)', value: `${fmtInt(D_mm)} mm` },
+          { label: 'Embedment (Df)', value: `${fmt(Df_m, 2)} m` },
+          { label: 'FEM Mesh', value: `${meshN} × ${meshN} (${result.summary.totalNodeCount} nodes)` },
+          { label: 'Column Count', value: String(columns.length) },
+          { label: 'IS 2950 Rigidity', value: `${result.rigidity.classification} (Kr=${fmt(result.rigidity.kr_IS2950, 2)})` },
+        ],
+        inputsTable: [
+          { param: 'Concrete / Steel Grade', value: `M${fckVal} / Fe${fyVal}` },
+          { param: 'Subgrade Modulus (ks)', value: fmtInt(result.summary.ksUsed_kNm3), unit: 'kN/m³' },
+          { param: 'Gross Allowable SBC', value: fmt(sbcGrossLocal, 1), unit: 'kPa' },
+          { param: 'Soil c / φ / γ / GWT', value: `${soil.c_kPa} / ${soil.phiDeg}° / ${soil.gamma_kNm3} / ${soil.gwtDepth_m}m` },
+          { param: 'Include Self-Weight', value: includeSelfWeight ? 'Yes' : 'No' },
+          { param: 'Cover', value: String(cover_mm), unit: 'mm' },
+        ],
+        kpis: [
+          { label: 'Overall Status', value: result.overallStatus, status: result.overallStatus },
+          { label: 'Max Settlement', value: `${fmt(result.summary.maxSettlement_mm, 1)} mm`, status: result.summary.maxSettlement_mm <= result.settlement.permissible_mm ? 'PASS' : 'FAIL' },
+          { label: 'qMax vs Gross SBC', value: `${fmt(result.summary.qMax_kPa, 1)} / ${fmt(sbcGrossLocal, 0)} kPa`, status: result.summary.qMax_kPa <= sbcGrossLocal ? 'PASS' : 'FAIL' },
+          { label: 'Uplift Nodes', value: `${result.summary.upliftNodeCount} / ${result.summary.totalNodeCount}`, status: result.summary.upliftNodeCount > 0 ? 'WARN' : 'PASS' },
+          { label: 'Eq. Error', value: `${fmt(result.summary.equilibriumErrorPct, 2)}%`, status: result.summary.equilibriumErrorPct <= 1 ? 'PASS' : 'FAIL' },
+          { label: 'Concrete / Steel', value: `${fmt(result.quantities.concreteVol_m3, 1)} m³ / ${fmt(result.quantities.rebarWeightKg, 0)} kg` },
+        ],
+        checks: mapChecksToReport(result.checks),
+        bbsRows,
+        boqRows,
+        notes: [
+          `Wood-Armer Peak Moments: MxBot=${fmt(result.woodArmer.peakMxBot_kNmpm, 1)}, MxTop=${fmt(result.woodArmer.peakMxTop_kNmpm, 1)}, MzBot=${fmt(result.woodArmer.peakMzBot_kNmpm, 1)}, MzTop=${fmt(result.woodArmer.peakMzTop_kNmpm, 1)} kNm/m.`,
+          `BBS rows represent nominal full-mat mesh quantities from Wood-Armer governing spacing — verify lap lengths and curtailment per SP 34:1987.`,
+          `Columns: ${columns.map((c) => `${c.id}(${fmt(c.x_m, 1)},${fmt(c.z_m, 1)}m, P=${fmt(c.P_kN, 0)}kN)`).join('; ')}.`,
+        ],
+        svgHtml: svgRef.current?.outerHTML,
+      },
+    };
+  };
+
+  const handleRaftReportPdf = () => {
+    openPrintableFoundationReport(buildRaftReportData().sheet);
+  };
+
+  const handleRaftBbsCsv = () => {
+    exportFoundationBbsCsv(buildRaftReportData().bbsRows, `raft-mat-${fmt(L_m, 0)}x${fmt(B_m, 0)}-bbs.csv`);
+  };
+
   const rigidColor =
     result.rigidity.classification === 'Rigid'
       ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
@@ -2386,6 +3145,50 @@ export function RaftMatView({
           right={<StatusBadge status={result.overallStatus} />}
         >
           <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleRaftReportPdf}
+                className="flex-1 h-6 px-2 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#004A99] hover:text-[#004A99] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                title="Open A4 printable PDF calculation sheet"
+              >
+                <FileText className="w-3 h-3" />
+                Report (PDF)
+              </button>
+              <button
+                type="button"
+                onClick={handleRaftBbsCsv}
+                className="flex-1 h-6 px-2 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#004A99] hover:text-[#004A99] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                title="Export nominal IS 2502 mesh BBS CSV"
+              >
+                <Download className="w-3 h-3" />
+                BBS CSV
+              </button>
+              {onExportTakeoff && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const built = buildRaftReportData();
+                    onExportTakeoff({
+                      module: `Raft / Mat (${fmt(L_m, 1)}×${fmt(B_m, 1)}m)`,
+                      concreteVol_m3: result.quantities.concreteVol_m3,
+                      excavationVol_m3: result.quantities.excavationVol_m3,
+                      formworkArea_m2: 2 * (L_m + B_m) * (D_mm / 1000),
+                      rebarWeightKg: result.quantities.rebarWeightKg,
+                      pccVol_m3: (L_m + 0.3) * (B_m + 0.3) * 0.1,
+                      summary: `${fmt(L_m, 1)}×${fmt(B_m, 1)}×${fmtInt(D_mm)} mm (${result.rigidity.classification}, ${result.overallStatus})`,
+                      boqRows: built.sheet.boqRows,
+                      bbsRows: built.bbsRows,
+                    });
+                  }}
+                  className="flex-1 h-6 px-2 rounded border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  title="Sync Raft BOQ & BBS into Master Project Report & Structural Detailing"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  Sync BOQ
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-3 gap-1.5">
               <NumInput label="L_m" value={L_m} step={0.5} min={2} max={50} onChange={setL} />
               <NumInput label="B_m" value={B_m} step={0.5} min={2} max={50} onChange={setB} />
@@ -2585,10 +3388,32 @@ export function RaftMatView({
       {/* CENTER PANEL: Interactive 2D Winkler FEM Contour Canvas */}
       <div className="flex flex-col gap-2 min-w-0">
         <SectionCard
-          title={`Winkler FEM Contour — ${activeField.label}`}
-          icon={<Layers className="w-3.5 h-3.5" />}
+          title={viewMode === '3d' ? '3D Deformed Raft / Mat Surface' : `Winkler FEM Contour — ${activeField.label}`}
+          icon={viewMode === '3d' ? <Box className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
           right={
-            <div className="flex items-center gap-1.5 text-[9.5px] font-mono">
+            <div className="flex items-center gap-1.5 text-[9.5px] font-mono flex-wrap justify-end">
+              <div className="inline-flex rounded border border-[#D1D1D1] overflow-hidden bg-white font-sans">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('2d')}
+                  className={`px-2 py-0.5 text-[9.5px] font-bold cursor-pointer flex items-center gap-1 ${
+                    viewMode === '2d' ? 'bg-[#004A99] text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Layers className="w-2.5 h-2.5" />
+                  2D Contour
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('3d')}
+                  className={`px-2 py-0.5 text-[9.5px] font-bold border-l border-[#D1D1D1] cursor-pointer flex items-center gap-1 ${
+                    viewMode === '3d' ? 'bg-[#004A99] text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Box className="w-2.5 h-2.5" />
+                  3D Deformed
+                </button>
+              </div>
               <span className={`px-1.5 py-0.5 rounded border font-bold ${rigidColor}`}>{result.rigidity.classification}</span>
               <span className={`px-1.5 py-0.5 rounded border font-bold ${
                 result.summary.equilibriumErrorPct <= 1 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'
@@ -2598,7 +3423,40 @@ export function RaftMatView({
             </div>
           }
         >
-          <div className="relative bg-[#F8FAFC] border border-[#E5E5E5] rounded overflow-hidden">
+          {viewMode === '3d' ? (
+            <div className="flex flex-col gap-1.5">
+              <FoundationViewport3D
+                height={440}
+                title={`Raft ${fmt(L_m, 1)}×${fmt(B_m, 1)}×${fmtInt(D_mm)} mm (${layer === 'settlement' ? 'Settlement' : 'Contact Pressure'})`}
+                scene={{
+                  type: 'raft',
+                  nodesX: result.nodesX,
+                  nodesZ: result.nodesZ,
+                  wGridMm: result.wGridMm,
+                  qGridKPa: result.qGridKPa,
+                  thicknessMm: D_mm,
+                  colorBy: layer === 'settlement' ? 'settlement' : 'pressure',
+                  columns: columns.map((c) => ({
+                    id: c.id,
+                    x_m: c.x_m,
+                    z_m: c.z_m,
+                    colB_mm: c.colB_mm,
+                    colH_mm: c.colH_mm,
+                  })),
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[9.5px] font-mono text-slate-600 px-1">
+                <span>
+                  w: <b>{fmt(result.summary.minSettlement_mm, 1)}..{fmt(result.summary.maxSettlement_mm, 1)} mm</b> (Δw={fmt(result.summary.differentialSettlement_mm, 1)} mm)
+                </span>
+                <span>
+                  qMax: <b>{fmt(result.summary.qMax_kPa, 1)} kPa</b> · Uplift nodes: <b>{result.summary.upliftNodeCount}/{result.summary.totalNodeCount}</b>
+                </span>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="relative bg-[#F8FAFC] border border-[#E5E5E5] rounded overflow-hidden">
             <svg
               ref={svgRef}
               viewBox={`0 0 ${svgW} ${svgH}`}
@@ -2855,6 +3713,8 @@ export function RaftMatView({
             limitValue={layer === 'pressure' ? sbcGross : layer === 'settlement' ? result.settlement.permissible_mm : undefined}
             limitLabel={layer === 'pressure' ? 'Gross SBC' : layer === 'settlement' ? 'IS 1904 Limit' : undefined}
           />
+            </>
+          )}
         </SectionCard>
 
         {/* Wood-Armer Summary Bar */}
@@ -3039,6 +3899,9 @@ export function SoilCodeView({
     e0: 0.85,
     pc_kPa: 85,
   });
+  const [drainage, setDrainage] = useState<'Single' | 'Double'>('Double');
+  const [cv_m2PerYear, setCv] = useState(2.5);
+  const [consHoverIdx, setConsHoverIdx] = useState<number | null>(null);
   const [appliedFlash, setAppliedFlash] = useState(false);
 
   const bc = useMemo(
@@ -3067,6 +3930,30 @@ export function SoilCodeView({
   );
 
   const updateSoil = (patch: Partial<SoilProfileParams>) => onSoilChange({ ...soil, ...patch });
+
+  // Terzaghi IS 8009 time-rate consolidation curve when clay layer is enabled
+  const consolidationCurve = useMemo(() => {
+    if (!hasClayLayer) return null;
+    const baseProbe = computeConsolidationTimeCurve({
+      ultimateConsolidationMm: settlement.consolidationSettlement_mm,
+      drainagePathH_m: Math.max(0.2, clayLayer.thickness_m),
+      drainage,
+      cv_m2PerYear: Math.max(0.05, cv_m2PerYear),
+    });
+    const maxMonths = Math.max(
+      24,
+      Math.min(360, Math.ceil((Math.max(baseProbe.t95Months, 24) * 1.1) / 12) * 12)
+    );
+    const monthsList = Array.from({ length: 29 }, (_, i) => Number(((i / 28) * maxMonths).toFixed(2)));
+    const curve = computeConsolidationTimeCurve({
+      ultimateConsolidationMm: settlement.consolidationSettlement_mm,
+      drainagePathH_m: Math.max(0.2, clayLayer.thickness_m),
+      drainage,
+      cv_m2PerYear: Math.max(0.05, cv_m2PerYear),
+      monthsList,
+    });
+    return { ...curve, maxMonths };
+  }, [hasClayLayer, settlement.consolidationSettlement_mm, clayLayer.thickness_m, drainage, cv_m2PerYear]);
 
   // Bearing term breakdown for visual bar
   const termC = bc.effectiveCKPa * bc.Nc * bc.sc * bc.dc * bc.ic;
@@ -3423,6 +4310,145 @@ export function SoilCodeView({
               <div><span className="text-slate-500">Depth Fd:</span> <b>{fmt(settlement.depthFactor, 2)}</b></div>
               <div><span className="text-slate-500">If (Steinb.):</span> <b>{fmt(settlement.influenceFactorIf, 3)}</b></div>
             </div>
+
+            {hasClayLayer && consolidationCurve && (
+              <div className="bg-[#FAFAFA] border border-[#E0E0E0] rounded p-2 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wide text-[#004A99] flex items-center gap-1">
+                    <Activity className="w-3 h-3" />
+                    Terzaghi Time-Rate Consolidation (IS 8009)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={drainage}
+                      onChange={(e) => setDrainage(e.target.value as 'Single' | 'Double')}
+                      className="h-5 px-1 text-[9.5px] font-mono bg-white border border-[#D1D1D1] rounded focus:outline-none focus:border-[#004A99]"
+                      title="Drainage boundary condition"
+                    >
+                      <option value="Double">Double (H/2)</option>
+                      <option value="Single">Single (H)</option>
+                    </select>
+                    <label className="flex items-center gap-1 text-[9px] font-mono text-slate-600">
+                      Cv
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0.1}
+                        max={50}
+                        value={cv_m2PerYear}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isFinite(v) && v >= 0.05) setCv(v);
+                        }}
+                        className="w-11 h-5 px-1 text-[9.5px] font-mono bg-white border border-[#D1D1D1] rounded text-right focus:outline-none focus:border-[#004A99]"
+                        title="Coefficient of consolidation (m²/yr)"
+                      />
+                      <span className="text-slate-400">m²/yr</span>
+                    </label>
+                  </div>
+                </div>
+
+                {settlement.consolidationSettlement_mm <= 0.05 ? (
+                  <div className="text-[9.5px] text-slate-500 font-mono py-2 text-center border border-dashed border-[#D1D1D1] rounded bg-white">
+                    0.0 mm primary consolidation — increase load / Cc or lower pc&apos; to view curve.
+                  </div>
+                ) : (
+                  (() => {
+                    const W = 380;
+                    const H = 132;
+                    const pL = 36;
+                    const pR = 14;
+                    const pT = 16;
+                    const pB = 22;
+                    const plotW = W - pL - pR;
+                    const plotH = H - pT - pB;
+                    const maxT = consolidationCurve.maxMonths;
+                    const sx = (m: number) => pL + (Math.min(maxT, Math.max(0, m)) / Math.max(1e-6, maxT)) * plotW;
+                    const sy = (uv: number) => pT + (1 - Math.min(100, Math.max(0, uv)) / 100) * plotH;
+                    const pts = consolidationCurve.points;
+                    const line = pts.map((pt) => `${sx(pt.months).toFixed(1)},${sy(pt.UvPct).toFixed(1)}`).join(' ');
+                    const area = `${sx(0).toFixed(1)},${sy(0).toFixed(1)} ${line} ${sx(pts[pts.length - 1].months).toFixed(1)},${sy(0).toFixed(1)}`;
+                    const hov = consHoverIdx !== null ? pts[consHoverIdx] : null;
+                    return (
+                      <div className="relative bg-white border border-[#E5E5E5] rounded p-1">
+                        <svg
+                          viewBox={`0 0 ${W} ${H}`}
+                          className="w-full h-auto block select-none cursor-crosshair"
+                          onMouseMove={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const mx = ((e.clientX - rect.left) / rect.width) * W;
+                            const targetM = ((mx - pL) / plotW) * maxT;
+                            let best = 0;
+                            let bestD = Infinity;
+                            pts.forEach((pt, idx) => {
+                              const d = Math.abs(pt.months - targetM);
+                              if (d < bestD) {
+                                bestD = d;
+                                best = idx;
+                              }
+                            });
+                            setConsHoverIdx(best);
+                          }}
+                          onMouseLeave={() => setConsHoverIdx(null)}
+                        >
+                          <rect x={pL} y={pT} width={plotW} height={plotH} fill="#FAFAFA" stroke="#E5E5E5" strokeWidth={0.8} />
+                          {[25, 50, 75, 90].map((u) => (
+                            <g key={u}>
+                              <line x1={pL} x2={pL + plotW} y1={sy(u)} y2={sy(u)} stroke={u === 90 ? '#CBD5E1' : '#EFEFEF'} strokeDasharray={u === 90 ? '3 2' : '2 2'} strokeWidth={0.8} />
+                              <text x={pL - 4} y={sy(u) + 3} textAnchor="end" fontSize={7.5} fontFamily="monospace" fill="#64748B">{u}%</text>
+                            </g>
+                          ))}
+                          <text x={pL - 4} y={sy(100) + 3} textAnchor="end" fontSize={7.5} fontFamily="monospace" fill="#64748B">100%</text>
+                          <text x={pL - 4} y={sy(0) + 3} textAnchor="end" fontSize={7.5} fontFamily="monospace" fill="#64748B">0</text>
+                          {consolidationCurve.t50Months <= maxT && (
+                            <g>
+                              <line x1={sx(consolidationCurve.t50Months)} x2={sx(consolidationCurve.t50Months)} y1={sy(50)} y2={sy(0)} stroke="#D97706" strokeDasharray="3 2" strokeWidth={1} />
+                              <text x={sx(consolidationCurve.t50Months)} y={pT - 4} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fontWeight={700} fill="#B45309">
+                                t₅₀={fmt(consolidationCurve.t50Months, 0)}m
+                              </text>
+                            </g>
+                          )}
+                          {consolidationCurve.t90Months <= maxT && (
+                            <g>
+                              <line x1={sx(consolidationCurve.t90Months)} x2={sx(consolidationCurve.t90Months)} y1={sy(90)} y2={sy(0)} stroke="#059669" strokeDasharray="3 2" strokeWidth={1} />
+                              <text x={sx(consolidationCurve.t90Months)} y={pT - 4} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fontWeight={700} fill="#047857">
+                                t₉₀={fmt(consolidationCurve.t90Months, 0)}m
+                              </text>
+                            </g>
+                          )}
+                          <polygon points={area} fill="rgba(0,74,153,0.12)" />
+                          <polyline points={line} fill="none" stroke="#004A99" strokeWidth={1.8} strokeLinejoin="round" />
+                          {hov && (
+                            <g pointerEvents="none">
+                              <line x1={sx(hov.months)} x2={sx(hov.months)} y1={pT} y2={pT + plotH} stroke="#334155" strokeWidth={0.8} strokeDasharray="2 2" />
+                              <circle cx={sx(hov.months)} cy={sy(hov.UvPct)} r={3.2} fill="#004A99" stroke="white" strokeWidth={1.2} />
+                            </g>
+                          )}
+                          <text x={pL} y={H - 5} fontSize={7.5} fontFamily="monospace" fill="#64748B">0 mo</text>
+                          <text x={pL + plotW / 2} y={H - 5} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fill="#64748B">
+                            {fmt(maxT / 2, 0)} mo ({fmt(maxT / 24, 1)} yr)
+                          </text>
+                          <text x={pL + plotW} y={H - 5} textAnchor="end" fontSize={7.5} fontFamily="monospace" fill="#64748B">
+                            {fmt(maxT, 0)} mo ({fmt(maxT / 12, 1)} yr)
+                          </text>
+                        </svg>
+                        <div className="flex items-center justify-between text-[9px] font-mono text-slate-600 px-1 pt-0.5">
+                          {hov ? (
+                            <span className="text-[#004A99] font-semibold">
+                              t={fmt(hov.months, 1)} mo ({fmt(hov.years, 2)} yr) · Uv={fmt(hov.UvPct, 1)}% · Sc={fmt(hov.settlementMm, 1)} mm · Tv={fmt(hov.Tv, 3)}
+                            </span>
+                          ) : (
+                            <span>
+                              d={fmt(consolidationCurve.drainagePathM, 2)}m · t₅₀={fmt(consolidationCurve.t50Months, 1)} mo · t₉₀={fmt(consolidationCurve.t90Months, 1)} mo · t₉₅={fmt(consolidationCurve.t95Months, 1)} mo
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
+                )}
+              </div>
+            )}
 
             {settlement.notes.length > 0 && (
               <div className="p-2 rounded bg-amber-50 border border-amber-200 text-[9.5px] text-amber-800 space-y-0.5">
