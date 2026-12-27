@@ -12,7 +12,14 @@ import {
   SectionShape,
 } from '../types';
 import { calculateFoundationDesign } from '../lib/foundationEngine';
-import { designSlabIS456 } from '../lib/designEngine';
+import {
+  autoDesignSlabIS456,
+  deriveSlabPanelGeometryAndEdgeCondition,
+  designSlabIS456,
+  SLAB_EDGE_CONDITION_LABELS,
+  type SlabEdgeCondition,
+  type SlabExposureCondition,
+} from '../lib/designEngine';
 import { generateProjectTakeoff } from '../lib/projectReportEngine';
 import { STEEL_CATALOG, catalogEntryToSection } from '../lib/steelSections';
 import {
@@ -50,6 +57,7 @@ interface PropertyPanelProps {
   setSelectedSlabId?: (id: string | null) => void;
   slabs?: Slab[];
   onUpdateSlab?: (slab: Slab) => void;
+  onAutoDesignSlabs?: (slabIds?: string[]) => void;
   onAddSection: (section: Section) => void;
   onDeleteSection: (id: string) => void;
   onAddMaterial: (material: Material) => void;
@@ -149,8 +157,10 @@ export default function PropertyPanel({
   selectedJointId,
   selectedFrameId,
   selectedSlabId,
+  setSelectedSlabId,
   slabs,
   onUpdateSlab,
+  onAutoDesignSlabs,
   setGridSettings,
   onUpdateJoint,
   onUpdateFrame,
@@ -239,6 +249,8 @@ export default function PropertyPanel({
   const [wallThickness, setWallThickness] = useState<number>(230); // mm (standard outer wall)
   const [wallHeight, setWallHeight] = useState<number>(3.0); // m
   const [masonryDensity, setMasonryDensity] = useState<number>(19); // kN/m³ (Standard Fly Ash/Red Brick)
+  const [manualSlabEdge, setManualSlabEdge] = useState<SlabEdgeCondition>('two_adj_disc');
+  const [manualSlabExposure, setManualSlabExposure] = useState<SlabExposureCondition>('Mild');
 
   // Selected item references
   const selectedJoint = joints.find((j) => j.id === selectedJointId);
@@ -710,6 +722,171 @@ export default function PropertyPanel({
                     </form>
                   )}
                 </div>
+
+                {/* Semi-Automated IS 456 Slab Design & Overrides */}
+                {(() => {
+                  const derived = deriveSlabPanelGeometryAndEdgeCondition(
+                    selectedSlab,
+                    slabs || [selectedSlab],
+                    joints,
+                    frames,
+                    sections,
+                    materials,
+                    loadCases,
+                    { concreteGrade: rcConcreteGrade, thicknessMm: slabThickness, liveLoad: slabLiveLoad, floorFinish: slabFF }
+                  );
+                  const ov = selectedSlab.overrides || {};
+                  const exposure: SlabExposureCondition = ov.exposureCondition ?? 'Mild';
+                  const rebarDia = ov.rebarDia ?? slabRebarDia;
+                  const sd = designSlabIS456({
+                    lx: derived.lx,
+                    ly: derived.ly,
+                    liveLoad: derived.liveLoad,
+                    floorFinish: derived.floorFinish,
+                    thicknessMm: derived.thicknessMm,
+                    rebarDia,
+                    concreteGrade: derived.concreteGrade,
+                    steelGrade: ov.steelGrade ?? rcSteelGrade,
+                    edgeCondition: derived.edgeCondition,
+                    exposureCondition: exposure,
+                    clearCoverMm: ov.clearCoverMm,
+                    discontinuousCorners: ov.edgeCondition ? undefined : derived.discontinuousCorners,
+                  });
+                  const hasUserOverride = Boolean(
+                    ov.edgeCondition || ov.thicknessMm || ov.rebarDia || ov.exposureCondition || ov.clearCoverMm || ov.liveLoad !== undefined || ov.floorFinish !== undefined
+                  );
+                  return (
+                    <div className="bg-sky-50 border border-sky-200 rounded p-3 space-y-2 text-[10px]">
+                      <div className="flex items-center justify-between gap-2 border-b border-sky-200 pb-1">
+                        <span className="font-bold text-sky-800 uppercase tracking-wider">IS 456 Slab Design</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold ${hasUserOverride ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'}`}>
+                          {hasUserOverride ? 'User Override' : 'Auto IS 456'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9.5px] text-slate-700 font-mono">
+                        <span>Span: <strong>{derived.lx.toFixed(2)}×{derived.ly.toFixed(2)}m</strong></span>
+                        <span>Area: <strong>{derived.areaM2.toFixed(1)} m²</strong></span>
+                        <span>LL/FF: <strong>{derived.liveLoad.toFixed(1)}/{derived.floorFinish.toFixed(1)}</strong> kN/m²</span>
+                        <span>Type: <strong>{sd.isTwoWay ? 'Two-Way' : 'One-Way'} ({sd.r.toFixed(2)})</strong></span>
+                      </div>
+
+                      {onUpdateSlab && (
+                        <div className="space-y-1.5 pt-1 border-t border-sky-200/70">
+                          <div>
+                            <label className="text-[8.5px] font-semibold text-slate-600 block">
+                              Edge Continuity (Auto: {SLAB_EDGE_CONDITION_LABELS[derived.autoEdgeCondition].split(':')[0]})
+                            </label>
+                            <select
+                              value={ov.edgeCondition ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value as SlabEdgeCondition | '';
+                                const nextOv = { ...ov, edgeCondition: val || undefined };
+                                if (!val) delete nextOv.edgeCondition;
+                                onUpdateSlab({ ...selectedSlab, overrides: Object.keys(nextOv).length ? nextOv : undefined });
+                              }}
+                              className="w-full bg-white border border-slate-300 rounded-sm p-1 text-[9.5px] text-slate-800"
+                            >
+                              <option value="">Auto-Detect ({SLAB_EDGE_CONDITION_LABELS[derived.autoEdgeCondition]})</option>
+                              {(Object.keys(SLAB_EDGE_CONDITION_LABELS) as SlabEdgeCondition[]).map((k) => (
+                                <option key={k} value={k}>{SLAB_EDGE_CONDITION_LABELS[k]}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <div>
+                              <label className="text-[8.5px] font-semibold text-slate-600 block">Depth (mm)</label>
+                              <input
+                                type="number"
+                                min={75}
+                                step={5}
+                                value={derived.thicknessMm}
+                                onChange={(e) => {
+                                  const v = Math.max(75, parseInt(e.target.value, 10) || derived.thicknessMm);
+                                  onUpdateSlab({ ...selectedSlab, overrides: { ...ov, thicknessMm: v } });
+                                }}
+                                className="w-full bg-white border border-slate-300 rounded-sm p-1 text-[9.5px] font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[8.5px] font-semibold text-slate-600 block">Bar (mm)</label>
+                              <select
+                                value={rebarDia}
+                                onChange={(e) => onUpdateSlab({ ...selectedSlab, overrides: { ...ov, rebarDia: parseInt(e.target.value, 10) } })}
+                                className="w-full bg-white border border-slate-300 rounded-sm p-1 text-[9.5px] font-mono"
+                              >
+                                <option value={8}>T8</option>
+                                <option value={10}>T10</option>
+                                <option value={12}>T12</option>
+                                <option value={16}>T16</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-[8.5px] font-semibold text-slate-600 block">Exposure</label>
+                              <select
+                                value={exposure}
+                                onChange={(e) => onUpdateSlab({ ...selectedSlab, overrides: { ...ov, exposureCondition: e.target.value as SlabExposureCondition } })}
+                                className="w-full bg-white border border-slate-300 rounded-sm p-1 text-[9.5px]"
+                              >
+                                <option value="Mild">Mild (20mm)</option>
+                                <option value="Moderate">Mod (30mm)</option>
+                                <option value="Severe">Sev (45mm)</option>
+                                <option value="VerySevere">V.Sev (50mm)</option>
+                                <option value="Extreme">Ext (75mm)</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="flex gap-1.5">
+                            {onAutoDesignSlabs && (
+                              <button
+                                type="button"
+                                onClick={() => onAutoDesignSlabs([selectedSlab.id])}
+                                className="flex-1 py-1 bg-sky-700 hover:bg-sky-800 text-white text-[9.5px] font-bold rounded-sm cursor-pointer"
+                              >
+                                ⚡ Auto-Design Slab
+                              </button>
+                            )}
+                            {hasUserOverride && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateSlab({ ...selectedSlab, overrides: undefined })}
+                                className="px-2 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 text-[9.5px] font-semibold rounded-sm cursor-pointer"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-0.5 pt-1 border-t border-sky-200/70 font-mono text-[9.5px]">
+                        <div className="flex justify-between"><span>M+ / M- (Short X):</span><span>{sd.Mux.toFixed(1)} / {(sd.MuxNeg ?? 0).toFixed(1)} kNm/m</span></div>
+                        {sd.isTwoWay && <div className="flex justify-between"><span>M+ / M- (Long Y):</span><span>{sd.Muy.toFixed(1)} / {(sd.MuyNeg ?? 0).toFixed(1)} kNm/m</span></div>}
+                        <div className="flex justify-between font-bold text-sky-900"><span>Short Bot / Top:</span><span>T{sd.rebarDia}@{sd.spacingMainX} / @{sd.spacingTopX}</span></div>
+                        <div className="flex justify-between"><span>{sd.isTwoWay ? 'Long Bot / Top:' : 'Dist. Steel:'}</span><span>T{sd.distBarDia}@{sd.spacingMainY}{sd.isTwoWay ? ` / @${sd.spacingTopY}` : ''}</span></div>
+                        <div className="flex justify-between"><span>Shear τv / τallow:</span><span className={sd.shearPass ? 'text-emerald-700' : 'text-red-600 font-bold'}>{sd.shearStressMPa.toFixed(2)} / {sd.shearAllowMPa.toFixed(2)} MPa</span></div>
+                        <div className="flex justify-between"><span>Deflection L/d:</span><span className={sd.deflectionPass ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-bold'}>{sd.actualL_d.toFixed(1)} / {sd.limitL_d} {sd.deflectionPass ? 'PASS' : 'FAIL'}</span></div>
+                        <div className="flex justify-between"><span>Max Bar (D/8):</span><span className={sd.barDiaPass ? 'text-emerald-700' : 'text-red-600 font-bold'}>T{sd.rebarDia} ≤ {sd.maxAllowedBarDiaMm.toFixed(1)}mm</span></div>
+                      </div>
+
+                      {sd.designFail && (
+                        <div className="text-[9px] font-bold text-red-700 bg-red-50 border border-red-200 rounded p-1.5 leading-snug">
+                          ⚠ {sd.failMessage}
+                        </div>
+                      )}
+                      {sd.warnings.length > 0 && (
+                        <div className="text-[8.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-1 leading-snug">
+                          {sd.warnings.join(' ')}
+                        </div>
+                      )}
+                      {sd.torsionMeshNote && (
+                        <div className="text-[8.5px] text-slate-600 leading-snug">{sd.torsionMeshNote}</div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -2239,12 +2416,79 @@ export default function PropertyPanel({
               })()}
             </div>
 
-            {/* Slab Reinforcement Designer */}
+            {/* Slab Reinforcement Designer (Semi-Automated IS 456 Annex D + Manual Override) */}
             <div className="border border-slate-200 rounded p-3 bg-slate-50 space-y-2">
               <span className="text-[10px] font-bold text-sky-700 uppercase tracking-wider block border-b border-sky-100 pb-1 flex items-center justify-between">
                 <span>Concrete Slab Reinforcement</span>
                 <span className="bg-sky-100 text-sky-800 px-1 rounded text-[9px]">IS 456 Annex D</span>
               </span>
+
+              {slabs && slabs.length > 0 && (
+                <div className="bg-white border border-sky-200 rounded p-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9.5px] font-bold text-sky-900">
+                      Modeled Slabs ({slabs.length}) — Auto-Derived
+                    </span>
+                    {onAutoDesignSlabs && (
+                      <button
+                        type="button"
+                        onClick={() => onAutoDesignSlabs()}
+                        className="px-2 py-0.5 bg-sky-700 hover:bg-sky-800 text-white text-[9px] font-bold rounded cursor-pointer"
+                      >
+                        ⚡ Auto-Design All
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded text-[9px] font-mono">
+                    {slabs.map((sl) => {
+                      const drv = deriveSlabPanelGeometryAndEdgeCondition(
+                        sl, slabs, joints, frames, sections, materials, loadCases,
+                        { concreteGrade: rcConcreteGrade, thicknessMm: slabThickness, liveLoad: slabLiveLoad, floorFinish: slabFF }
+                      );
+                      const res = designSlabIS456({
+                        lx: drv.lx,
+                        ly: drv.ly,
+                        liveLoad: drv.liveLoad,
+                        floorFinish: drv.floorFinish,
+                        thicknessMm: drv.thicknessMm,
+                        rebarDia: sl.overrides?.rebarDia ?? slabRebarDia,
+                        concreteGrade: drv.concreteGrade,
+                        steelGrade: sl.overrides?.steelGrade ?? rcSteelGrade,
+                        edgeCondition: drv.edgeCondition,
+                        exposureCondition: sl.overrides?.exposureCondition ?? 'Mild',
+                        clearCoverMm: sl.overrides?.clearCoverMm,
+                        discontinuousCorners: sl.overrides?.edgeCondition ? undefined : drv.discontinuousCorners,
+                      });
+                      const ok = !res.designFail && res.deflectionPass;
+                      return (
+                        <button
+                          key={sl.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSlabId?.(sl.id);
+                            setActiveTab('selection');
+                          }}
+                          title="Click to inspect & override this slab panel"
+                          className="w-full px-1.5 py-1 flex items-center justify-between gap-1 text-left hover:bg-sky-50 cursor-pointer"
+                        >
+                          <span className="truncate font-semibold text-slate-800">{sl.id}</span>
+                          <span className="text-slate-500">{drv.lx.toFixed(1)}×{drv.ly.toFixed(1)}</span>
+                          <span>{drv.thicknessMm}mm</span>
+                          <span className="text-sky-800">T{res.rebarDia}@{Math.min(res.spacingMainX, res.spacingTopX)}</span>
+                          <span className={`px-1 rounded font-bold ${res.designFail ? 'bg-red-100 text-red-700' : ok ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                            {res.designFail ? 'FAIL' : ok ? 'OK' : 'L/d'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="text-[8.5px] text-slate-500">Click any panel to inspect or override edge continuity, cover, thickness, or bar dia.</div>
+                </div>
+              )}
+
+              <div className="text-[9px] font-bold text-slate-500 uppercase pt-1">
+                {slabs && slabs.length > 0 ? 'Quick Standalone Panel Calculator' : 'Panel Inputs & Semi-Auto Designer'}
+              </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
@@ -2266,6 +2510,35 @@ export default function PropertyPanel({
                     onChange={(e) => setSlabLy(Math.max(0.5, parseFloat(e.target.value) || 4.0))}
                     className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[11px] text-slate-800 font-mono"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[9px] font-semibold text-slate-500">Edge Condition (Table 26/27)</label>
+                  <select
+                    value={manualSlabEdge}
+                    onChange={(e) => setManualSlabEdge(e.target.value as SlabEdgeCondition)}
+                    className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[10px] text-slate-800"
+                  >
+                    {(Object.keys(SLAB_EDGE_CONDITION_LABELS) as SlabEdgeCondition[]).map((k) => (
+                      <option key={k} value={k}>{SLAB_EDGE_CONDITION_LABELS[k]}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[9px] font-semibold text-slate-500">Exposure (Table 16 Cover)</label>
+                  <select
+                    value={manualSlabExposure}
+                    onChange={(e) => setManualSlabExposure(e.target.value as SlabExposureCondition)}
+                    className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-[10px] text-slate-800"
+                  >
+                    <option value="Mild">Mild (20 mm)</option>
+                    <option value="Moderate">Moderate (30 mm)</option>
+                    <option value="Severe">Severe (45 mm)</option>
+                    <option value="VerySevere">Very Severe (50 mm)</option>
+                    <option value="Extreme">Extreme (75 mm)</option>
+                  </select>
                 </div>
               </div>
 
@@ -2312,9 +2585,31 @@ export default function PropertyPanel({
                     <option value={8}>8 mm TMT</option>
                     <option value={10}>10 mm TMT</option>
                     <option value={12}>12 mm TMT</option>
+                    <option value={16}>16 mm TMT</option>
                   </select>
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const auto = autoDesignSlabIS456({
+                    lx: slabLx,
+                    ly: slabLy,
+                    liveLoad: slabLiveLoad,
+                    floorFinish: slabFF,
+                    concreteGrade: rcConcreteGrade,
+                    steelGrade: rcSteelGrade,
+                    edgeCondition: manualSlabEdge,
+                    exposureCondition: manualSlabExposure,
+                  });
+                  setSlabThickness(auto.thicknessMm);
+                  setSlabRebarDia(auto.rebarDia);
+                }}
+                className="w-full py-1 bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-bold rounded-sm cursor-pointer"
+              >
+                ⚡ Auto-Size Slab per IS 456 (D &amp; Bar Dia)
+              </button>
 
               {/* Design Calculations for Slab (Shared IS 456 Annex D Engine) */}
               {(() => {
@@ -2327,6 +2622,8 @@ export default function PropertyPanel({
                   rebarDia: slabRebarDia,
                   concreteGrade: rcConcreteGrade,
                   steelGrade: rcSteelGrade,
+                  edgeCondition: manualSlabEdge,
+                  exposureCondition: manualSlabExposure,
                 });
 
                 return (
@@ -2336,35 +2633,39 @@ export default function PropertyPanel({
                       <span className="text-sky-800">{sd.isTwoWay ? 'Two-Way Slab' : 'One-Way Slab'} (r = {sd.r.toFixed(2)})</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Grade:</span>
-                      <span className="font-mono">M{rcConcreteGrade} / Fe{rcSteelGrade}</span>
+                      <span>Grade / Cover:</span>
+                      <span className="font-mono">M{rcConcreteGrade}/Fe{rcSteelGrade} · {sd.clearCoverMm}mm</span>
                     </div>
                     <div className="flex justify-between">
                       <span>Total Factored Load:</span>
                       <span className="font-mono">{sd.totalFactoredLoad.toFixed(2)} kN/m²</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Moment Mux{sd.isTwoWay ? ' / Muy' : ''}:</span>
-                      <span className="font-mono">
-                        {sd.Mux.toFixed(2)}{sd.isTwoWay ? ` / ${sd.Muy.toFixed(2)}` : ''} kNm/m
-                      </span>
+                      <span>M+ / M- (Short X):</span>
+                      <span className="font-mono">{sd.Mux.toFixed(2)} / {(sd.MuxNeg ?? 0).toFixed(2)} kNm/m</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span>Ast Req (Short{sd.isTwoWay ? '/Long' : ''}):</span>
-                      <span className="font-mono">
-                        {sd.astMainX.toFixed(0)}{sd.isTwoWay ? ` / ${sd.astMainY.toFixed(0)}` : ''} mm²/m
-                      </span>
-                    </div>
+                    {sd.isTwoWay && (
+                      <div className="flex justify-between">
+                        <span>M+ / M- (Long Y):</span>
+                        <span className="font-mono">{sd.Muy.toFixed(2)} / {(sd.MuyNeg ?? 0).toFixed(2)} kNm/m</span>
+                      </div>
+                    )}
                     <div className="flex justify-between items-center text-xs font-bold pt-1 border-t border-sky-100">
-                      <span>Short Span Steel:</span>
+                      <span>Short Bot / Top:</span>
                       <span className="text-sky-700 font-mono">
-                        {sd.designFail ? 'FAIL' : `T${slabRebarDia} @ ${sd.spacingMainX}mm C/C`}
+                        {sd.designFail ? 'FAIL' : `T${slabRebarDia}@${sd.spacingMainX} / @${sd.spacingTopX}`}
                       </span>
                     </div>
                     <div className="flex justify-between items-center text-[10px] text-slate-700">
-                      <span>{sd.isTwoWay ? 'Long Span Steel:' : 'Distribution Steel:'}</span>
+                      <span>{sd.isTwoWay ? 'Long Bot / Top:' : 'Distribution Steel:'}</span>
                       <span className="font-mono font-semibold">
-                        T{sd.distBarDia} @ {sd.spacingMainY}mm C/C
+                        T{sd.distBarDia}@{sd.spacingMainY}{sd.isTwoWay ? ` / @${sd.spacingTopY}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-[9px]">
+                      <span>Shear τv / τallow:</span>
+                      <span className={`font-mono font-semibold ${sd.shearPass ? 'text-green-600' : 'text-red-600'}`}>
+                        {sd.shearStressMPa.toFixed(2)} / {sd.shearAllowMPa.toFixed(2)} MPa
                       </span>
                     </div>
                     <div className="flex justify-between items-center text-[9px] pt-0.5">
@@ -2373,9 +2674,17 @@ export default function PropertyPanel({
                         {sd.deflectionPass ? `PASS (L/d = ${sd.actualL_d.toFixed(1)} ≤ ${sd.limitL_d})` : `FAIL (L/d = ${sd.actualL_d.toFixed(1)} > ${sd.limitL_d})`}
                       </span>
                     </div>
+                    {sd.torsionMeshNote && (
+                      <div className="text-[8.5px] text-slate-600 leading-tight">{sd.torsionMeshNote}</div>
+                    )}
                     {sd.designFail && (
                       <div className="text-red-600 font-bold text-[9px] uppercase mt-1 leading-tight">
                         ⚠️ {sd.failMessage}
+                      </div>
+                    )}
+                    {sd.warnings.length > 0 && (
+                      <div className="text-amber-700 text-[8.5px] leading-tight">
+                        {sd.warnings.join(' ')}
                       </div>
                     )}
                   </div>
@@ -2840,6 +3149,7 @@ export default function PropertyPanel({
                 joints,
                 frames,
                 slabs: slabs || [],
+                loadCases,
                 materials,
                 sections,
                 results,

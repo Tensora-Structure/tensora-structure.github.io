@@ -2477,6 +2477,9 @@ export default function Canvas({
               {hDes && (
                 <div className="mt-0.5 text-[9px] text-slate-300 leading-snug">
                   <div>{hDes.isConcrete ? 'IS 456' : 'IS 800'} · {hDes.governingForce || 'Envelope'}</div>
+                  {hDes.deflectionPass === false && (
+                    <div className="text-amber-300 mt-0.5 font-semibold">⚠ Serviceability deflection check FAIL (not counted in ULS ratio)</div>
+                  )}
                   {isFail && hDes.remedyNote && (
                     <div className="text-rose-200 mt-0.5 line-clamp-2">{hDes.remedyNote}</div>
                   )}
@@ -2508,6 +2511,14 @@ export default function Canvas({
                 {sDes.ratio.toFixed(3)} ({isFail ? 'FAIL' : 'PASS'})
               </span>
             </div>
+            {sDes.deflectionPass === false && (
+              <div className="mt-1 text-[9px] text-amber-300 font-semibold leading-snug">
+                ⚠ Deflection / L/d serviceability FAIL — review depth/stiffness separately from ULS ratio.
+              </div>
+            )}
+            {sDes.steelRatioNote && (
+              <div className="mt-1 text-[9px] text-sky-200 leading-snug">{sDes.steelRatioNote}</div>
+            )}
             {isFail && sDes.remedyNote && (
               <div className="mt-1 text-[9px] text-rose-200 leading-snug">{sDes.remedyNote}</div>
             )}

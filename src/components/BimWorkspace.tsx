@@ -67,6 +67,8 @@ import {
   type ConstructionPhase,
   type Vec3,
 } from '../bim/types';
+import type { BBSRecord } from '../lib/projectReportEngine';
+import { buildBimBoqReport, exportBimBoqCsv } from '../bim/bimBoqEngine';
 import { buildBimModel, generateIfcGlobalId } from '../bim/modelBuilder';
 import {
   exportIdsXml,
@@ -144,6 +146,17 @@ interface BimWorkspaceProps {
     extraSections: Section[];
   }) => void;
   onJumpToStructuralMember?: (info: { frameId?: string; slabId?: string; jointId?: string }) => void;
+  bbsRows?: BBSRecord[];
+  rates?: {
+    concreteRate?: number;
+    rebarRate?: number;
+    structuralSteelRate?: number;
+  };
+  wastage?: {
+    concretePct?: number;
+    rebarPct?: number;
+    steelPct?: number;
+  };
 }
 
 const ALL_CATEGORIES: Array<{ id: BimCategory; label: string }> = [
@@ -196,6 +209,9 @@ export default function BimWorkspace({
   onTransferSectionToStructural,
   onTransferStructuralModel,
   onJumpToStructuralMember,
+  bbsRows = [],
+  rates,
+  wastage,
 }: BimWorkspaceProps) {
   const [studioMode, setStudioMode] = useState<StudioMode>('3d');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -272,8 +288,25 @@ export default function BimWorkspace({
         buildingName,
         author: authorName,
         targetLod,
+        bbsRows,
+        rates,
       }),
-    [joints, frames, slabs, materials, sections, results, gridSettings, fdnReport, footingDepthMm, archElements, importedElements, bimMaterials, bimAssemblies, projectName, siteName, buildingName, authorName, targetLod]
+    [joints, frames, slabs, materials, sections, results, gridSettings, fdnReport, footingDepthMm, archElements, importedElements, bimMaterials, bimAssemblies, projectName, siteName, buildingName, authorName, targetLod, bbsRows, rates]
+  );
+
+  const bimBoq = useMemo(
+    () =>
+      buildBimBoqReport(
+        model,
+        bbsRows,
+        {
+          concreteRate: rates?.concreteRate ?? 6500,
+          rebarRate: rates?.rebarRate ?? 70,
+          structuralSteelRate: rates?.structuralSteelRate ?? 95,
+        },
+        wastage
+      ),
+    [model, bbsRows, rates, wastage]
   );
 
   // Panel / Viewport state
@@ -1817,6 +1850,7 @@ export default function BimWorkspace({
                 {scheduleGroupBy === 'elements' && <input type="text" value={scheduleSearch} onChange={(e) => setScheduleSearch(e.target.value)} placeholder="Filter rows..." className="w-40 ml-2" />}
               </div>
               <div className="flex gap-1.5">
+                <button type="button" onClick={() => downloadTextFile(exportBimBoqCsv(bimBoq), `${projectName.replace(/\s+/g, '_')}_BIM_BOQ_BBS.csv`, 'text/csv')} className="px-2 py-0.5 bg-amber-700 text-white rounded-sm text-[9.5px] font-bold cursor-pointer">BIM BOQ CSV</button>
                 <button type="button" onClick={() => downloadTextFile([`Group,Count,Area_m2,Volume_m3,Weight_kg,Carbon_kgCO2e,Cost_INR`, ...scheduleRows.map((r) => `"${r.label.replace(/"/g, '""')}",${r.count},${r.area.toFixed(2)},${r.volume.toFixed(3)},${r.weight.toFixed(1)},${r.carbon.toFixed(1)},${Math.round(r.cost)}`)].join('\n'), `Tensora_Schedule_${scheduleGroupBy}.csv`, 'text/csv')} className="px-2 py-0.5 bg-emerald-700 text-white rounded-sm text-[9.5px] font-bold cursor-pointer">CSV</button>
                 <button type="button" onClick={() => downloadTextFile(exportToCobieCsv(model), `${projectName.replace(/\s+/g, '_')}_COBie_LOD${targetLod}.csv`, 'text/csv')} className="px-2 py-0.5 bg-[#004A99] text-white rounded-sm text-[9.5px] font-bold cursor-pointer">COBie CSV</button>
                 <button type="button" onClick={() => downloadTextFile(JSON.stringify(scheduleRows, null, 2), `Tensora_Schedule_${scheduleGroupBy}.json`, 'application/json')} className="px-2 py-0.5 bg-white border border-[#D1D1D1] rounded-sm text-[9.5px] font-bold cursor-pointer">JSON</button>
@@ -1831,6 +1865,55 @@ export default function BimWorkspace({
                   {scheduleRows.map((r, i) => (
                     <tr key={`${r.label}_${i}`} className="border-b border-[#E5E5E5] hover:bg-slate-50">
                       <td className="p-1.5 font-sans font-semibold">{r.label}</td><td className="p-1.5 text-right">{r.count}</td><td className="p-1.5 text-right">{r.area.toFixed(2)}</td><td className="p-1.5 text-right">{r.volume.toFixed(3)}</td><td className="p-1.5 text-right">{r.weight.toFixed(1)}</td><td className="p-1.5 text-right text-emerald-700">{r.carbon.toFixed(1)}</td><td className="p-1.5 text-right font-bold">₹{Math.round(r.cost).toLocaleString('en-IN')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Automated Multi-Discipline BIM BOQ & IS 2502 Rebar Summary */}
+          <div className="bg-white border border-[#D1D1D1] rounded-sm overflow-hidden">
+            <div className="bg-[#EEF4FA] border-b border-[#D1D1D1] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-[#004A99] text-[10.5px] uppercase">Automated BIM BOQ &amp; IS 2502 Rebar Schedule</span>
+                <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold ${bimBoq.rebarSource === 'IS2502-BBS' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-800 border border-amber-300'}`}>
+                  {bimBoq.rebarSource === 'IS2502-BBS' ? 'Exact IS 2502 BBS Synced' : 'Preliminary LOD 400 Est.'}
+                </span>
+              </div>
+              <div className="text-[10px] font-mono font-bold text-slate-800">
+                Concrete: {bimBoq.totalConcreteGrossM3.toFixed(2)} m³ · Rebar: {bimBoq.totalRebarGrossKg.toFixed(0)} kg · Total: ₹{Math.round(bimBoq.grandTotalCostINR).toLocaleString('en-IN')}
+              </div>
+            </div>
+            <div className="max-h-[280px] overflow-auto">
+              <table className="w-full text-[10px] font-mono border-collapse">
+                <thead className="bg-slate-50 border-b border-[#D1D1D1] font-sans text-slate-700 sticky top-0">
+                  <tr>
+                    <th className="p-1.5 text-left">Code</th>
+                    <th className="p-1.5 text-left">Discipline</th>
+                    <th className="p-1.5 text-left">Description</th>
+                    <th className="p-1.5 text-right">Net Qty</th>
+                    <th className="p-1.5 text-right">Gross Qty</th>
+                    <th className="p-1.5 text-right">Rate (₹)</th>
+                    <th className="p-1.5 text-right">Amount (₹)</th>
+                    <th className="p-1.5 text-center">Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bimBoq.items.map((it) => (
+                    <tr key={it.code} className="border-b border-[#E5E5E5] hover:bg-slate-50">
+                      <td className="p-1.5 font-bold text-[#004A99]">{it.code}</td>
+                      <td className="p-1.5 font-sans">{it.discipline}</td>
+                      <td className="p-1.5 font-sans">{it.description}</td>
+                      <td className="p-1.5 text-right">{it.netQty.toFixed(2)} {it.unit}</td>
+                      <td className="p-1.5 text-right">{it.grossQty.toFixed(2)} {it.unit}</td>
+                      <td className="p-1.5 text-right">{it.rateINR.toLocaleString('en-IN')}</td>
+                      <td className="p-1.5 text-right font-bold">₹{Math.round(it.amountINR).toLocaleString('en-IN')}</td>
+                      <td className="p-1.5 text-center font-sans text-[8.5px]">
+                        <span className={`px-1 rounded ${it.source === 'IS2502-BBS' ? 'bg-emerald-100 text-emerald-800' : it.source === 'BIM-Model' ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}`}>
+                          {it.source}
+                        </span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

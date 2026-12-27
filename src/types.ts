@@ -37,11 +37,39 @@ export interface SlabLoad {
   loadCaseId: string;
 }
 
+export type SlabEdgeCondition =
+  | 'interior_continuous'
+  | 'one_short_disc'
+  | 'one_long_disc'
+  | 'two_adj_disc'
+  | 'two_short_disc'
+  | 'two_long_disc'
+  | 'three_disc_one_long_cont'
+  | 'three_disc_one_short_cont'
+  | 'four_disc'
+  | 'simply_supported'
+  | 'cantilever';
+
+export type SlabExposureCondition = 'Mild' | 'Moderate' | 'Severe' | 'VerySevere' | 'Extreme';
+
+export interface SlabOverrides {
+  edgeCondition?: SlabEdgeCondition;
+  thicknessMm?: number;
+  rebarDia?: number;
+  clearCoverMm?: number;
+  exposureCondition?: SlabExposureCondition;
+  liveLoad?: number;
+  floorFinish?: number;
+  concreteGrade?: number;
+  steelGrade?: number;
+}
+
 export interface Slab {
   id: string;
   nodeIds: string[]; // Ordered list of Joint IDs forming the perimeter
   sectionId: string;
   loads: SlabLoad[];
+  overrides?: SlabOverrides;
 }
 
 export interface FrameEndReleases {

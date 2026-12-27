@@ -1,5 +1,6 @@
 import type { AnalysisResults, Frame, GridSettings, Joint, Material, Section, Slab } from '../types';
 import type { FoundationReport } from '../lib/foundationEngine';
+import type { BBSRecord } from '../lib/projectReportEngine';
 import { getSectionProperties3D } from '../lib/designEngine';
 import {
   computeAssemblyProps,
@@ -181,6 +182,12 @@ export interface BuildBimModelInput {
   buildingName?: string;
   author?: string;
   targetLod?: BimLodLevel;
+  bbsRows?: BBSRecord[];
+  rates?: {
+    concreteRate?: number;
+    rebarRate?: number;
+    structuralSteelRate?: number;
+  };
 }
 
 export function buildBimModel(input: BuildBimModelInput): BimModel {
@@ -203,7 +210,36 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     buildingName = 'Primary Building',
     author = 'Tensora Structure BIM Studio',
     targetLod = 350,
+    bbsRows = [],
+    rates,
   } = input;
+  const concreteRate = rates?.concreteRate ?? 6500;
+  const steelRate = rates?.structuralSteelRate ?? 95;
+  const rebarRate = rates?.rebarRate ?? 70;
+  const frameById = new Map<string, Frame>(frames.map((f) => [f.id, f]));
+  const slabBbsTotalWeightKg = bbsRows
+    .filter((r) => r.member.startsWith('Slab '))
+    .reduce((s, r) => s + r.totalWeight, 0);
+  const totalModelSlabAreaM2 = slabs.reduce((sum, sl) => {
+    const pts = sl.nodeIds.map((id) => joints.find((j) => j.id === id)).filter((j): j is Joint => Boolean(j));
+    if (pts.length < 3) return sum;
+    return sum + polygonAreaXZ(pts.map((p) => ({ x: p.x, z: p.z || 0 })));
+  }, 0);
+  const fdnBbsTotalWeightKg = bbsRows
+    .filter((r) => /footing|foundation|raft|pile|strip/i.test(r.member))
+    .reduce((s, r) => s + r.totalWeight, 0);
+  const slabMainBbsRow = bbsRows.find((r) => r.member.startsWith('Slab Panels'));
+  const fdnMainBbsRow = bbsRows.find((r) => /footing|foundation|raft|strip/i.test(r.member));
+  const fdnElementCount = Math.max(
+    1,
+    fdnReport
+      ? fdnReport.selectedType === 'Isolated'
+        ? fdnReport.isolated.designs.length
+        : fdnReport.selectedType === 'Strip'
+          ? fdnReport.strip.designs.length
+          : 1
+      : 1
+  );
   const archOverrideById = new Map<string, BimArchElement>(archElements.map((a) => [a.id, a]));
   const detHash = (s: string) => {
     let h = 2166136261 >>> 0;
@@ -292,7 +328,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     const areaM2 = props ? props.A : w * d;
     const volumeM3 = areaM2 * lengthM;
     const weightKg = volumeM3 * ((mat?.unitWeight ?? (matType === 'Steel' ? 78.5 : 25.0)) * 1000) / 9.81;
-    const weightKgApprox = volumeM3 * (matType === 'Steel' ? 7850 : 2500);
+    const weightKgExact = Number.isFinite(weightKg) && weightKg > 0 ? weightKg : volumeM3 * (matType === 'Steel' ? 7850 : 2500);
     const ff = results.isAnalyzed ? results.frameForces[f.id] : undefined;
     const design = ff?.design;
     const bbox = memberBbox(start, end, w, d);
@@ -338,7 +374,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
           CrossSectionArea: Number(areaM2.toFixed(5)),
           OuterSurfaceArea: Number(((props?.perimeter ?? 2 * (w + d)) * lengthM).toFixed(3)),
           GrossVolume: Number(volumeM3.toFixed(4)),
-          GrossWeightKg: Number((Number.isFinite(weightKgApprox) ? weightKgApprox : weightKg).toFixed(1)),
+          GrossWeightKg: Number(weightKgExact.toFixed(1)),
         },
       },
     ];
@@ -381,7 +417,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         lengthM,
         areaM2: (props?.perimeter ?? 2 * (w + d)) * lengthM,
         volumeM3,
-        weightKg: weightKgApprox,
+        weightKg: weightKgExact,
         perimeterM: props?.perimeter ?? 2 * (w + d),
       },
     };
@@ -1275,17 +1311,54 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       let flangeCount: number | undefined;
 
       if (el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcSlab' || el.category === 'IfcFooting' || el.category === 'IfcPile' || el.category === 'IfcStair')) {
-        const densityKgPerM3 =
-          el.category === 'IfcColumn' ? 160
-          : el.category === 'IfcBeam' ? 120
-          : el.category === 'IfcPile' ? 105
-          : el.category === 'IfcStair' ? 95
-          : el.category === 'IfcFooting' ? 75
-          : 85;
-        rebarKg = Number((Math.max(0.02, vol) * densityKgPerM3).toFixed(1));
-        totalRebarKg += rebarKg;
-        mainBarSpec = el.category === 'IfcColumn' ? '8-T16 Fe500D' : el.category === 'IfcBeam' ? '3-T16T + 3-T16B Fe500D' : el.category === 'IfcPile' ? '10-T20 Fe500D' : 'T10@150 c/c Mesh';
-        stirrupSpacingMm = el.category === 'IfcColumn' ? 150 : el.category === 'IfcBeam' ? 125 : el.category === 'IfcPile' ? 175 : undefined;
+        let exactRebarFound = false;
+        if (el.linkedFrameId && bbsRows.length > 0) {
+          const matchingRows = bbsRows.filter(
+            (r) => r.member.startsWith(`${el.linkedFrameId} `) || r.member.startsWith(`${el.linkedFrameId} (`)
+          );
+          if (matchingRows.length > 0) {
+            rebarKg = Number(matchingRows.reduce((s, r) => s + r.totalWeight, 0).toFixed(1));
+            exactRebarFound = true;
+          }
+          const linkedDesign = results.isAnalyzed ? results.frameForces[el.linkedFrameId]?.design : undefined;
+          const linkedFrame = frameById.get(el.linkedFrameId);
+          if (linkedDesign?.mainBarsText) {
+            mainBarSpec = `${linkedDesign.mainBarsText}`;
+          } else if (linkedFrame && matchingRows.length > 0) {
+            mainBarSpec = `${matchingRows[0].barsPerMember}-T${matchingRows[0].dia}`;
+          }
+          if (linkedDesign?.stirrupSpacingMm) {
+            stirrupSpacingMm = linkedDesign.stirrupSpacingMm;
+          }
+        } else if (el.category === 'IfcSlab' && slabBbsTotalWeightKg > 0 && totalModelSlabAreaM2 > 0) {
+          const share = (el.quantities.areaM2 || 0) / totalModelSlabAreaM2;
+          rebarKg = Number((slabBbsTotalWeightKg * share).toFixed(1));
+          exactRebarFound = true;
+          if (slabMainBbsRow) mainBarSpec = `T${slabMainBbsRow.dia} @ ${slabMainBbsRow.spacingOrCount}`;
+        } else if (el.category === 'IfcFooting' && fdnBbsTotalWeightKg > 0) {
+          rebarKg = Number((fdnBbsTotalWeightKg / fdnElementCount).toFixed(1));
+          exactRebarFound = true;
+          if (fdnMainBbsRow) mainBarSpec = `T${fdnMainBbsRow.dia} @ ${fdnMainBbsRow.spacingOrCount}`;
+        }
+
+        if (!exactRebarFound) {
+          const densityKgPerM3 =
+            el.category === 'IfcColumn' ? 160
+            : el.category === 'IfcBeam' ? 120
+            : el.category === 'IfcPile' ? 105
+            : el.category === 'IfcStair' ? 95
+            : el.category === 'IfcFooting' ? 75
+            : 85;
+          rebarKg = Number((Math.max(0.02, vol) * densityKgPerM3).toFixed(1));
+          if (!mainBarSpec) {
+            mainBarSpec = el.category === 'IfcColumn' ? 'Est. 160 kg/m³ (run Design)' : el.category === 'IfcBeam' ? 'Est. 120 kg/m³ (run Design)' : el.category === 'IfcPile' ? '10-T20 Fe500D' : 'T10@150 c/c (Est.)';
+          }
+          if (stirrupSpacingMm === undefined) {
+            stirrupSpacingMm = el.category === 'IfcColumn' ? 150 : el.category === 'IfcBeam' ? 125 : el.category === 'IfcPile' ? 175 : undefined;
+          }
+        }
+        totalRebarKg += rebarKg ?? 0;
+        (fabMetaRef => { fabMetaRef.isExactRebar = exactRebarFound; })(el as BimElement & { isExactRebar?: boolean });
       } else if (el.materialType === 'Steel') {
         weldSpec = '6mm E70XX Fillet (IS 816)';
         boltSpec = el.category === 'IfcColumn' ? '4×M24 Gr 8.8 Anchor' : '4×M20 Gr 8.8 HSFG';
@@ -1295,13 +1368,18 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       }
 
       const shopStatus = targetLod >= 500 ? 'Erected' : 'Detailed';
+      const isExactRebar = Boolean((el as BimElement & { isExactRebar?: boolean }).isExactRebar);
+      delete (el as BimElement & { isExactRebar?: boolean }).isExactRebar;
       el.fabrication = { mark, rebarKg, mainBarSpec, stirrupSpacingMm, weldSpec, boltSpec, hangerCount, flangeCount, shopStatus };
       const fabProps: Record<string, string | number | boolean> = {
         LOD: 'LOD 400',
         FabricationMark: mark,
         ShopStatus: shopStatus,
       };
-      if (rebarKg !== undefined) fabProps.RebarKg = rebarKg;
+      if (rebarKg !== undefined) {
+        fabProps.RebarKg = rebarKg;
+        fabProps.RebarSource = isExactRebar ? 'IS2502-BBS-Exact' : 'LOD400-Estimated';
+      }
       if (mainBarSpec) fabProps.MainBarSpec = mainBarSpec;
       if (stirrupSpacingMm) fabProps.StirrupSpacingMm = stirrupSpacingMm;
       if (weldSpec) fabProps.WeldSpec = weldSpec;
@@ -1415,9 +1493,9 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     if (el.estimatedCostINR !== undefined) {
       totalEstimatedCostINR += el.estimatedCostINR;
     } else if (el.materialType === 'Concrete') {
-      totalEstimatedCostINR += vol * 6500;
+      totalEstimatedCostINR += vol * concreteRate + (el.fabrication?.rebarKg ?? 0) * rebarRate;
     } else if (el.materialType === 'Steel') {
-      totalEstimatedCostINR += wt * 95;
+      totalEstimatedCostINR += wt * steelRate;
     } else if (el.materialType === 'Masonry') {
       totalEstimatedCostINR += vol * 4200;
     } else if (el.materialType === 'Glass') {

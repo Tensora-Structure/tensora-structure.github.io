@@ -2,12 +2,18 @@ import {
   AnalysisResults,
   Frame,
   Joint,
+  LoadCase,
   Material,
   RCDesignSpecs,
   Section,
   Slab,
 } from '../types';
-import { designSlabIS456, getSectionProperties3D, SlabDesignResult } from './designEngine';
+import {
+  deriveSlabPanelGeometryAndEdgeCondition,
+  designSlabIS456,
+  getSectionProperties3D,
+  SlabDesignResult,
+} from './designEngine';
 import { calculateFoundationDesign, FoundationReport } from './foundationEngine';
 
 export interface MemberTakeoffRecord {
@@ -88,6 +94,7 @@ export interface ProjectTakeoffInput {
   joints: Joint[];
   frames: Frame[];
   slabs: Slab[];
+  loadCases?: LoadCase[];
   materials: Material[];
   sections: Section[];
   results: AnalysisResults;
@@ -206,6 +213,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     joints,
     frames,
     slabs,
+    loadCases = [],
     materials,
     sections,
     results,
@@ -259,17 +267,44 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
   const concreteBeams = beams.filter(isConcreteFrame);
   const concreteColumns = columns.filter(isConcreteFrame);
 
-  // Slab Design (IS 456 Annex D) using active concrete/steel grades
-  const slabDesign = designSlabIS456({
-    lx: slabLx,
-    ly: slabLy,
-    liveLoad: slabLiveLoad,
-    floorFinish: slabFF,
-    thicknessMm: slabThickness,
-    rebarDia: slabRebarDia,
-    concreteGrade: rcDesignSpecs.concreteGrade,
-    steelGrade: rcDesignSpecs.steelGrade,
+  // Slab Design (IS 456 Annex D): derive each modeled panel's real geometry, loads, & Table 26 edge condition!
+  const modeledSlabDesigns = slabs.map((sl) => {
+    const derived = deriveSlabPanelGeometryAndEdgeCondition(
+      sl, slabs, joints, frames, sections, materials, loadCases,
+      { concreteGrade: rcDesignSpecs.concreteGrade, thicknessMm: slabThickness, liveLoad: slabLiveLoad, floorFinish: slabFF }
+    );
+    const des = designSlabIS456({
+      lx: derived.lx,
+      ly: derived.ly,
+      liveLoad: derived.liveLoad,
+      floorFinish: derived.floorFinish,
+      thicknessMm: derived.thicknessMm,
+      rebarDia: sl.overrides?.rebarDia ?? slabRebarDia,
+      concreteGrade: derived.concreteGrade,
+      steelGrade: sl.overrides?.steelGrade ?? rcDesignSpecs.steelGrade,
+      edgeCondition: derived.edgeCondition,
+      exposureCondition: sl.overrides?.exposureCondition ?? 'Mild',
+      clearCoverMm: sl.overrides?.clearCoverMm,
+      discontinuousCorners: sl.overrides?.edgeCondition ? undefined : derived.discontinuousCorners,
+    });
+    return { slab: sl, derived, des };
   });
+
+  const slabDesign =
+    modeledSlabDesigns.length > 0
+      ? modeledSlabDesigns.reduce((worst, cur) =>
+          cur.des.astMainX > worst.des.astMainX ? cur : worst
+        ).des
+      : designSlabIS456({
+          lx: slabLx,
+          ly: slabLy,
+          liveLoad: slabLiveLoad,
+          floorFinish: slabFF,
+          thicknessMm: slabThickness,
+          rebarDia: slabRebarDia,
+          concreteGrade: rcDesignSpecs.concreteGrade,
+          steelGrade: rcDesignSpecs.steelGrade,
+        });
 
   // Slab Panels Volume & Area
   const hasModeledSlabs = slabs.length > 0;
@@ -885,25 +920,27 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     const effShort = hasModeledSlabs ? Math.sqrt(avgPanelArea / panelAspect) : slabDesign.shortSpan;
     const effLong = hasModeledSlabs ? effShort * panelAspect : slabDesign.longSpan;
 
-    const slabCov = 0.02;
-    const dSlabM = slabRebarDia / 1000;
+    const slabCov = slabDesign.clearCoverMm / 1000;
+    const effSlabDia = slabDesign.rebarDia;
+    const dSlabM = effSlabDia / 1000;
+    const govSpacingMainX = Math.min(slabDesign.spacingMainX, slabDesign.spacingTopX);
     const avgSlabThickM = totalSlabArea > 0 ? slabConcreteVol / totalSlabArea : slabThickness / 1000;
     const hCrank = Math.max(0.04, avgSlabThickM - 2 * slabCov - dSlabM);
     const crankExtra2Ends = 2 * 0.42 * hCrank; // 0.42*(D-2*cov-dia) per crank, both ends on 50% alternate bars
     const baseMainLen = Math.max(0.4, effShort - 2 * slabCov + 18 * dSlabM);
     const lenMainCranked = baseMainLen + crankExtra2Ends;
-    const numMainBars = Math.ceil((effLong * 1000) / slabDesign.spacingMainX) + 1;
+    const numMainBars = Math.ceil((effLong * 1000) / govSpacingMainX) + 1;
     const numMainCranked = Math.ceil(numMainBars / 2);
     const numMainStraight = Math.max(0, numMainBars - numMainCranked);
-    const unitWtMain = getIS1786UnitWeightKgM(slabRebarDia);
+    const unitWtMain = getIS1786UnitWeightKgM(effSlabDia);
     const totLenMainCranked = lenMainCranked * numMainCranked * numSlabPanels;
     const slabRowsToInsert: BBSRecord[] = [
       {
         member: `Slab Panels (${slabDesign.isTwoWay ? 'Short Span Lx' : 'Main Span Lx'} - Cranked)`,
         shapeCode: 'Shape Code 37',
         shapeName: 'Main Tension Flexural (Alt. Cranked)',
-        dia: slabRebarDia,
-        spacingOrCount: `${slabDesign.spacingMainX} mm C/C (50% alt.)`,
+        dia: effSlabDia,
+        spacingOrCount: `${govSpacingMainX} mm C/C (50% alt.)`,
         cutLength: lenMainCranked,
         membersCount: numSlabPanels,
         barsPerMember: numMainCranked,
@@ -921,8 +958,8 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         member: `Slab Panels (${slabDesign.isTwoWay ? 'Short Span Lx' : 'Main Span Lx'} - Straight)`,
         shapeCode: 'Shape Code 20',
         shapeName: 'Main Tension Flexural (Alt. Straight)',
-        dia: slabRebarDia,
-        spacingOrCount: `${slabDesign.spacingMainX} mm C/C (50% alt.)`,
+        dia: effSlabDia,
+        spacingOrCount: `${govSpacingMainX} mm C/C (50% alt.)`,
         cutLength: baseMainLen,
         membersCount: numSlabPanels,
         barsPerMember: numMainStraight,
@@ -956,10 +993,16 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       bendingFormula: 'L = Ly - 2*Cover',
     });
 
-    // Restrained Corner Torsion Mesh (IS 456:2000 Annex D-1.8) for two-way slabs
-    if (slabDesign.isTwoWay) {
+    // Restrained Corner Torsion Mesh (IS 456:2000 Annex D-1.8) — exact discontinuous corner count per modeled panel!
+    const totalDiscCorners =
+      modeledSlabDesigns.length > 0
+        ? modeledSlabDesigns.reduce((s, p) => s + (p.des.torsionCornersCount ?? 0), 0)
+        : slabDesign.isTwoWay
+          ? (slabDesign.torsionCornersCount ?? 1) * numSlabPanels
+          : 0;
+    if (slabDesign.isTwoWay && totalDiscCorners > 0) {
       const lTors = Math.max(0.3, 0.2 * effShort);
-      const torsDia = slabRebarDia;
+      const torsDia = effSlabDia;
       const torsBarArea = (Math.PI * torsDia * torsDia) / 4;
       const astTors = Math.max(1, 0.75 * slabDesign.astMainX);
       const maxTorsSpacing = Math.min(300, Math.floor((3 * slabDesign.dEffMm) / 25) * 25 || 300);
@@ -968,27 +1011,27 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         Math.min(maxTorsSpacing, Math.floor(((torsBarArea * 1000) / astTors) / 25) * 25)
       );
       const barsPerDirLayer = Math.ceil((lTors * 1000) / torsSpacing) + 1;
-      const barsPerPanel = 4 * 2 * 2 * barsPerDirLayer; // 4 corners × top & bot × X & Y
+      const barsPerCorner = 2 * 2 * barsPerDirLayer; // top & bot × X & Y
       const torsUnitWt = getIS1786UnitWeightKgM(torsDia);
-      const totLenTors = lTors * barsPerPanel * numSlabPanels;
+      const totLenTors = lTors * barsPerCorner * totalDiscCorners;
 
       slabRowsToInsert.push({
         member: 'Slab Corner Torsion Mesh (IS 456 Annex D-1.8)',
         shapeCode: 'Shape Code 20',
-        shapeName: 'Corner Torsion Mesh (0.75·Ast_x, 4 Corners Top & Bot)',
+        shapeName: `Corner Torsion Mesh (0.75·Ast_x, ${totalDiscCorners} Disc. Corner(s))`,
         dia: torsDia,
         spacingOrCount: `@ ${torsSpacing} mm C/C (${(lTors * 1000).toFixed(0)}×${(lTors * 1000).toFixed(0)} mm)`,
         cutLength: lTors,
-        membersCount: numSlabPanels,
-        barsPerMember: barsPerPanel,
+        membersCount: totalDiscCorners,
+        barsPerMember: barsPerCorner,
         totalLength: totLenTors,
         unitWeight: torsUnitWt,
         totalWeight: totLenTors * torsUnitWt,
         is2502ShapeCode: 20,
-        bendingFormula: 'L = 0.2*Lx (4 corners × 2 layers × 2 dirs, 0.75*Ast_x)',
+        bendingFormula: 'L = 0.2*Lx (discontinuous corners × 2 layers × 2 dirs, 0.75*Ast_x)',
       });
       isComplianceNotes.push(
-        'IS 456:2000 Annex D-1.8 / SP 34: Cranked alternate slab bars (Shape Code 37) and restrained corner torsion mesh (0.75·Ast_x over 0.2·Lx) included.'
+        `IS 456:2000 Annex D-1.8 / SP 34: Cranked alternate slab bars (Shape Code 37) and restrained corner torsion mesh included for ${totalDiscCorners} actual discontinuous corner(s).`
       );
     }
 

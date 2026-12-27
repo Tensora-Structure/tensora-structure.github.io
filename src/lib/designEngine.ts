@@ -4,9 +4,14 @@ import {
   Frame,
   FrameDesignResult,
   FrameStationResult,
+  Joint,
+  LoadCase,
   Material,
   RCDesignSpecs,
   Section,
+  Slab,
+  SlabEdgeCondition,
+  SlabExposureCondition,
   SteelCode,
   SteelDesignBreakdown,
 } from '../types';
@@ -1630,13 +1635,10 @@ export function checkFrameCapacity(
         return { ast: astReq, asc: ascReq, cls };
       }
 
-      if (mAbs <= Mu_lim) {
-        const c1 = (0.416 * fyd) / (alphaBlock * fck);
-        const term = 1 - (4 * c1 * mAbs * 1e6) / (fyd * b_mm * d_mm * d_mm);
-        let astReq = term >= 0
-          ? ((b_mm * d_mm) / (2 * c1)) * (1 - Math.sqrt(term))
-          : (0.5 * fck * b_mm * d_mm) / fy;
-        astReq = Math.max(astMin, astReq);
+      const c1 = (0.416 * fyd) / (alphaBlock * fck);
+      const term = 1 - (4 * c1 * mAbs * 1e6) / (fyd * b_mm * d_mm * d_mm);
+      if (mAbs <= Mu_lim && term >= 0) {
+        const astReq = Math.max(astMin, ((b_mm * d_mm) / (2 * c1)) * (1 - Math.sqrt(term)));
         return {
           ast: astReq,
           asc: 0,
@@ -1644,7 +1646,7 @@ export function checkFrameCapacity(
         };
       }
 
-      const Mu2 = mAbs - Mu_lim;
+      const Mu2 = Math.max(0, mAbs - Mu_lim);
       const fccBlock = (0.67 / gammaC) * fck; // 0.4467 * fck at gammaC=1.5
       const netFsc = Math.max(50, fscBeam - fccBlock);
       const ascReq = (Mu2 * 1e6) / (netFsc * Math.max(20, d_mm - d_prime));
@@ -1901,13 +1903,17 @@ export function checkFrameCapacity(
       }
     }
 
-    let svRounded = Math.max(75, Math.floor(svMax / 10) * 10);
+    let svRounded = Math.max(0, Math.floor(svMax / 10) * 10);
     let shearStirrupsText = '';
     let shear_ratio = tau_v / tau_c_max;
 
     if (tau_v > tau_c_max) {
       shearStirrupsText = `Shear/Torsion fails tau_ve > tau_c,max (${tau_v.toFixed(2)} > ${tau_c_max.toFixed(2)} MPa). Increase section.`;
-      svRounded = 75;
+      svRounded = Math.max(50, Math.min(75, Math.floor(svMax)));
+    } else if (svMax < 75) {
+      svRounded = Math.max(10, Math.floor(svMax));
+      shear_ratio = Math.max(shear_ratio, 75 / Math.max(1, svMax));
+      shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (Max spacing <75mm — congested)`;
     } else if (tau_v <= tau_c) {
       shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (Nominal)`;
     } else if (svReq < 75) {
@@ -1954,11 +1960,28 @@ export function checkFrameCapacity(
       shear_ratio > bending_ratio ? 'Shear' : 'Bending';
     const design_Vn = (tau_c_max * b_mm * d_mm) / 1000;
     const ldWarn = !deflectionPass ? `L/d serviceability note: ${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)} (Cl. 23.2.1).` : undefined;
+    const sfrNote =
+      h_mm > 750
+        ? `IS 456 Cl. 26.5.1.3 side-face rebar required: ${(0.001 * b_mm * h_mm).toFixed(0)} mm² total (0.05% each face, spacing <= ${Math.min(300, Math.round(b_mm))} mm).`
+        : undefined;
+    // IS 456 Cl. 26.3.2 clear horizontal bar spacing check (25 mm min assuming 20 mm agg, or bar dia)
+    const minClearBarSpacing = Math.max(barDia, 25);
+    const availBarWidth = Math.max(0, b_mm - 2 * clearCover - 2 * chosenStirrupDia);
+    const maxBarsPerLayer = Math.max(1, Math.floor((availBarWidth + minClearBarSpacing) / (barDia + minClearBarSpacing)));
+    const layersNeeded = Math.ceil(Math.max(topBarsCount, botBarsCount) / maxBarsPerLayer);
+    const congestionNote =
+      layersNeeded > 2
+        ? `SP 34 / IS 456 Cl. 26.3.2 congestion: ${Math.max(topBarsCount, botBarsCount)}-T${barDia} in b=${Math.round(b_mm)}mm needs ${layersNeeded} layers (${maxBarsPerLayer}/layer); widen beam or increase bar dia.`
+        : undefined;
+    const wsdExtrapNote =
+      isConcreteWSD && fck > 40
+        ? `WSD Table 21 note: M${Math.round(fck)} exceeds tabulated IS 456 WSD limit (M40); permissible stresses extrapolated.`
+        : undefined;
     const ductileBeamNote =
       isDuctileMember && (b_mm < 200 || b_mm / Math.max(1, h_mm) < 0.3)
         ? `IS 13920 Cl. 6.1.1/6.1.2 advisory: b=${Math.round(b_mm)}mm or b/D=${(b_mm / Math.max(1, h_mm)).toFixed(2)} below 200mm / 0.30.`
         : undefined;
-    const combinedBeamNote = [ldWarn, ductileBeamNote].filter(Boolean).join(' ') || undefined;
+    const combinedBeamNote = [ldWarn, sfrNote, congestionNote, wsdExtrapNote, ductileBeamNote].filter(Boolean).join(' ') || undefined;
     let beamRemedy: string | undefined;
     if (ratio > 1.0) {
       if (tau_v > tau_c_max) {
@@ -2091,18 +2114,9 @@ export function checkFrameCapacity(
   const singleBarAreaCol = (Math.PI * barDia * barDia) / 4;
   const minBarCount = isCircular ? 6 : 4;
   const allowCouplers = Boolean(rcOv?.useCouplersIS16172);
-  const maxColSteelPct = Math.min(
-    6.0,
-    Math.max(
-      0.8,
-      rcOv?.maxSteelPct ??
-        (allowCouplers
-          ? 6.0
-          : isDuctileMember
-            ? 4.0
-            : (designSpecs?.maxColumnSteelPct ?? 6.0))
-    )
-  );
+  // Enforce IS 13920:2016 Cl. 7.1 (4.0% max for ductile columns) and IS 456 Cl. 26.5.3.1 (4.0% normal lapped, 6.0% only with IS 16172 couplers)
+  const hardCodeColCap = isDuctileMember && !allowCouplers ? 4.0 : allowCouplers ? 6.0 : (designSpecs?.maxColumnSteelPct ?? 6.0);
+  const maxColSteelPct = Math.min(hardCodeColCap, Math.max(0.8, rcOv?.maxSteelPct ?? hardCodeColCap));
 
   const checkColumnInteraction = (ptPct: number, numBarsHint?: number) => {
     const Asc = (ptPct / 100) * Ag_mm2;
@@ -2372,10 +2386,14 @@ export function checkFrameCapacity(
   // IS 456 Cl. 26.5.3.1 allows up to 6.0% longitudinal steel (with couplers/staggered splices >4% per Amd. 5 IS 16172)
   const codeLimitUtil = ptRequired > maxColSteelPct ? Math.max(1.01, ptRequired / maxColSteelPct) : 0;
   const ratio = Math.max(provCheck.interaction, codeLimitUtil, columnShearRatio, slendernessLimitUtil);
-  const couplerNote =
+  const couplerNote = [
     ptRequired > 4.0 && ptRequired <= maxColSteelPct
       ? '>4.0% steel: stagger laps or use mechanical couplers (IS 16172 / IS 456 Amd. 5).'
-      : undefined;
+      : null,
+    isConcreteWSD && fck > 40
+      ? `WSD Table 21 note: M${Math.round(fck)} exceeds tabulated IS 456 WSD limit (M40); permissible stresses extrapolated.`
+      : null,
+  ].filter(Boolean).join(' ') || undefined;
   let colRemedy: string | undefined;
   if (ratio > 1.0) {
     if (slendernessLimitUtil > Math.max(provCheck.interaction, columnShearRatio)) {
@@ -2460,21 +2478,33 @@ export function checkFrameCapacity(
   };
 }
 
-export type SlabEdgeCondition =
-  | 'interior_continuous'
-  | 'one_short_disc'
-  | 'one_long_disc'
-  | 'two_adj_disc'
-  | 'simply_supported';
+export type { SlabEdgeCondition, SlabExposureCondition };
+
+export const SLAB_EDGE_CONDITION_LABELS: Record<SlabEdgeCondition, string> = {
+  interior_continuous: 'Case 1: Interior Panels (4 edges cont.)',
+  one_short_disc: 'Case 2: One Short Edge Discontinuous',
+  one_long_disc: 'Case 3: One Long Edge Discontinuous',
+  two_adj_disc: 'Case 4: Two Adjacent Edges Discontinuous',
+  two_short_disc: 'Case 5: Two Short Edges Discontinuous',
+  two_long_disc: 'Case 6: Two Long Edges Discontinuous',
+  three_disc_one_long_cont: 'Case 7: Three Edges Disc. (1 Long Cont.)',
+  three_disc_one_short_cont: 'Case 8: Three Edges Disc. (1 Short Cont.)',
+  four_disc: 'Case 9: Four Edges Disc. (Corners Held)',
+  simply_supported: 'Table 27: Simply Supported (Free Corners)',
+  cantilever: 'Cantilever Slab (1 Edge Fixed)',
+};
 
 export interface SlabDesignResult {
   shortSpan: number;
   longSpan: number;
   r: number;
   isTwoWay: boolean;
-  edgeCondition?: SlabEdgeCondition;
+  edgeCondition: SlabEdgeCondition;
+  exposureCondition: SlabExposureCondition;
+  clearCoverMm: number;
   thicknessMm: number;
   dEffMm: number;
+  dEffYMm: number;
   selfWeight: number;
   totalWorkingLoad: number;
   totalFactoredLoad: number;
@@ -2488,16 +2518,60 @@ export interface SlabDesignResult {
   MuyNeg?: number;
   astMin: number;
   astMainX: number;
+  astMainXBot: number;
+  astMainXTop: number;
   astMainY: number;
+  astMainYBot: number;
+  astMainYTop: number;
+  rebarDia: number;
   spacingMainX: number;
+  spacingTopX: number;
   spacingMainY: number;
+  spacingTopY: number;
   distBarDia: number;
+  torsionSteelReq?: number;
+  torsionMeshNote?: string;
+  torsionCornersCount?: number;
+  shearStressMPa: number;
+  shearAllowMPa: number;
+  shearPass: boolean;
+  barDiaPass: boolean;
+  maxAllowedBarDiaMm: number;
   ktFactor?: number;
   actualL_d: number;
   limitL_d: number;
   deflectionPass: boolean;
   designFail: boolean;
   failMessage: string;
+  warnings: string[];
+  codeNotes: string[];
+}
+
+export interface DerivedSlabPanel {
+  slabId: string;
+  lx: number;
+  ly: number;
+  areaM2: number;
+  liveLoad: number;
+  floorFinish: number;
+  thicknessMm: number;
+  concreteGrade: number;
+  edgeCondition: SlabEdgeCondition;
+  autoEdgeCondition: SlabEdgeCondition;
+  shortEdgesDisc: number;
+  longEdgesDisc: number;
+  supportedEdges: number;
+  discontinuousCorners: number;
+}
+
+function getIS456SlabNominalCover(exposure: SlabExposureCondition): number {
+  switch (exposure) {
+    case 'Mild': return 20;
+    case 'Moderate': return 30;
+    case 'Severe': return 45;
+    case 'VerySevere': return 50;
+    case 'Extreme': return 75;
+  }
 }
 
 function interpolateTable(rVal: number, rKeys: number[], values: number[]): number {
@@ -2513,7 +2587,178 @@ function interpolateTable(rVal: number, rKeys: number[], values: number[]): numb
 }
 
 /**
- * Unified IS 456:2000 Annex D (Table 26 & Table 27) & Cl. 23.2.1 Slab Designer.
+ * Automatically derives clear span dimensions (Lx, Ly), area loads (LL, FF),
+ * section thickness/grade, and exact IS 456 Table 26 edge-continuity case
+ * for a modeled slab panel from adjacent coplanar slabs and supporting frames.
+ */
+export function deriveSlabPanelGeometryAndEdgeCondition(
+  slab: Slab,
+  allSlabs: Slab[],
+  joints: Joint[],
+  frames: Frame[],
+  sections: Section[],
+  materials: Material[],
+  loadCases: LoadCase[],
+  defaults?: { concreteGrade?: number; thicknessMm?: number; liveLoad?: number; floorFinish?: number }
+): DerivedSlabPanel {
+  const jointById = new Map(joints.map((j) => [j.id, j]));
+  const pts = slab.nodeIds.map((id) => jointById.get(id)).filter((j): j is Joint => Boolean(j));
+
+  let areaM2 = 0;
+  let edgeLengths: { len: number; iId: string; jId: string; isShort?: boolean }[] = [];
+  if (pts.length >= 3) {
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      areaM2 += a.x * (b.z || 0) - b.x * (a.z || 0);
+      edgeLengths.push({
+        len: Math.hypot(b.x - a.x, (b.z || 0) - (a.z || 0)),
+        iId: a.id,
+        jId: b.id,
+      });
+    }
+    areaM2 = Math.abs(areaM2) * 0.5;
+  }
+
+  let lx = 3.5;
+  let ly = 4.5;
+  if (pts.length >= 4 && edgeLengths.length === 4) {
+    const pairA = 0.5 * (edgeLengths[0].len + edgeLengths[2].len);
+    const pairB = 0.5 * (edgeLengths[1].len + edgeLengths[3].len);
+    lx = Math.max(0.5, Math.min(pairA, pairB));
+    ly = Math.max(0.5, Math.max(pairA, pairB));
+    const pairAIsShort = pairA <= pairB;
+    edgeLengths = edgeLengths.map((el, idx) => ({
+      ...el,
+      isShort: idx % 2 === 0 ? pairAIsShort : !pairAIsShort,
+    }));
+  } else if (pts.length >= 3) {
+    const xs = pts.map((p) => p.x);
+    const zs = pts.map((p) => p.z || 0);
+    const dx = Math.max(0.5, Math.max(...xs) - Math.min(...xs));
+    const dz = Math.max(0.5, Math.max(...zs) - Math.min(...zs));
+    lx = Math.min(dx, dz);
+    ly = Math.max(dx, dz);
+    const avgLen = edgeLengths.reduce((s, e) => s + e.len, 0) / Math.max(1, edgeLengths.length);
+    edgeLengths = edgeLengths.map((el) => ({ ...el, isShort: el.len <= avgLen }));
+  }
+
+  const edgeKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const slabY = pts.length > 0 ? pts[0].y : 0;
+
+  // Build map of edges shared with other coplanar slabs on the same floor
+  const otherSlabEdges = new Set<string>();
+  for (const other of allSlabs) {
+    if (other.id === slab.id) continue;
+    const oPts = other.nodeIds.map((id) => jointById.get(id)).filter((j): j is Joint => Boolean(j));
+    if (oPts.length < 3) continue;
+    if (Math.abs(oPts[0].y - slabY) > 0.15) continue;
+    for (let i = 0; i < oPts.length; i++) {
+      otherSlabEdges.add(edgeKey(oPts[i].id, oPts[(i + 1) % oPts.length].id));
+    }
+  }
+
+  // Also check which edges are physically supported by beams / walls
+  const frameEdgeKeys = new Set<string>();
+  for (const fr of frames) {
+    if (fr.type === 'Beam' || fr.id.startsWith('SW_')) {
+      frameEdgeKeys.add(edgeKey(fr.nodeI, fr.nodeJ));
+    }
+  }
+
+  let shortEdgesDisc = 0;
+  let longEdgesDisc = 0;
+  let supportedEdges = 0;
+  const discFlags: boolean[] = [];
+
+  for (const el of edgeLengths) {
+    const key = edgeKey(el.iId, el.jId);
+    const isCont = otherSlabEdges.has(key);
+    const isSup = frameEdgeKeys.has(key) || isCont;
+    if (isSup) supportedEdges++;
+    discFlags.push(!isCont);
+    if (!isCont) {
+      if (el.isShort) shortEdgesDisc++;
+      else longEdgesDisc++;
+    }
+  }
+
+  // Count discontinuous corners (where BOTH adjacent edges are discontinuous)
+  let discontinuousCorners = 0;
+  for (let i = 0; i < discFlags.length; i++) {
+    if (discFlags[i] && discFlags[(i + 1) % discFlags.length]) {
+      discontinuousCorners++;
+    }
+  }
+
+  // Map exact edge continuity counts -> IS 456 Table 26 (Cases 1..9) / Table 27 / Cantilever
+  let autoEdgeCondition: SlabEdgeCondition = 'two_adj_disc';
+  if (edgeLengths.length >= 3 && supportedEdges === 1 && frames.length > 0) {
+    autoEdgeCondition = 'cantilever';
+  } else if (edgeLengths.length === 4) {
+    const totalDisc = shortEdgesDisc + longEdgesDisc;
+    if (totalDisc === 0) autoEdgeCondition = 'interior_continuous';
+    else if (totalDisc === 1) autoEdgeCondition = shortEdgesDisc === 1 ? 'one_short_disc' : 'one_long_disc';
+    else if (totalDisc === 2) {
+      if (shortEdgesDisc === 1 && longEdgesDisc === 1) autoEdgeCondition = 'two_adj_disc';
+      else if (shortEdgesDisc === 2) autoEdgeCondition = 'two_short_disc';
+      else autoEdgeCondition = 'two_long_disc';
+    } else if (totalDisc === 3) {
+      autoEdgeCondition = shortEdgesDisc === 2 ? 'three_disc_one_long_cont' : 'three_disc_one_short_cont';
+    } else {
+      autoEdgeCondition = 'four_disc';
+    }
+  } else if (shortEdgesDisc + longEdgesDisc === 0 && edgeLengths.length >= 3) {
+    autoEdgeCondition = 'interior_continuous';
+  } else if (shortEdgesDisc + longEdgesDisc >= edgeLengths.length) {
+    autoEdgeCondition = 'four_disc';
+  }
+
+  const lcById = new Map(loadCases.map((c) => [c.id, c]));
+  let liveLoad = 0;
+  let floorFinish = 0;
+  let hasLive = false;
+  let hasDead = false;
+  for (const ld of slab.loads) {
+    const lc = lcById.get(ld.loadCaseId);
+    if (lc?.type === 'Live') {
+      liveLoad += ld.value;
+      hasLive = true;
+    } else if (lc?.type === 'Dead') {
+      floorFinish += ld.value;
+      hasDead = true;
+    }
+  }
+  if (!hasLive) liveLoad = defaults?.liveLoad ?? 2.0;
+  if (!hasDead) floorFinish = defaults?.floorFinish ?? 1.0;
+
+  const sec = sections.find((s) => s.id === slab.sectionId);
+  const mat = sec ? materials.find((m) => m.id === sec.materialId) : undefined;
+  const thicknessMm = slab.overrides?.thicknessMm ?? (sec && sec.depth > 0 ? Math.round(sec.depth * 1000) : defaults?.thicknessMm ?? 125);
+  const concreteGrade = slab.overrides?.concreteGrade ?? (mat?.type === 'Concrete' && mat.f_yield_or_c > 0 ? mat.f_yield_or_c : defaults?.concreteGrade ?? 25);
+
+  return {
+    slabId: slab.id,
+    lx: Number(lx.toFixed(3)),
+    ly: Number(ly.toFixed(3)),
+    areaM2: Number(areaM2.toFixed(2)),
+    liveLoad: slab.overrides?.liveLoad ?? liveLoad,
+    floorFinish: slab.overrides?.floorFinish ?? floorFinish,
+    thicknessMm,
+    concreteGrade,
+    edgeCondition: slab.overrides?.edgeCondition ?? autoEdgeCondition,
+    autoEdgeCondition,
+    shortEdgesDisc,
+    longEdgesDisc,
+    supportedEdges,
+    discontinuousCorners,
+  };
+}
+
+/**
+ * Full IS 456:2000 Annex D (all 9 Table 26 cases + Table 27), Table 12 (one-way),
+ * Table 13 (shear), Table 16 (nominal cover), Cl. 24.1 Note 2, Cl. 23.2.1 (Fig. 4 kt),
+ * Cl. 26.5.2 (bar limits), and Annex D-1.8/D-1.9 (corner torsion mesh) Slab Designer.
  */
 export function designSlabIS456(params: {
   lx: number;
@@ -2525,17 +2770,28 @@ export function designSlabIS456(params: {
   concreteGrade?: number;
   steelGrade?: number;
   edgeCondition?: SlabEdgeCondition;
+  exposureCondition?: SlabExposureCondition;
+  clearCoverMm?: number;
+  discontinuousCorners?: number;
 }): SlabDesignResult {
   const shortSpan = Math.max(0.5, Math.min(params.lx, params.ly));
   const longSpan = Math.max(0.5, Math.max(params.lx, params.ly));
   const r = longSpan / shortSpan;
-  const isTwoWay = r <= 2.0;
+  const edgeCondition: SlabEdgeCondition = params.edgeCondition || 'two_adj_disc';
+  const isCantilever = edgeCondition === 'cantilever';
+  const isTwoWay = !isCantilever && r <= 2.0;
 
   const fck = params.concreteGrade || 25;
   const fy = params.steelGrade || 500;
-  const edgeCondition: SlabEdgeCondition = params.edgeCondition || 'two_adj_disc';
+  const exposureCondition: SlabExposureCondition = params.exposureCondition || 'Mild';
+  const minNominalCover = getIS456SlabNominalCover(exposureCondition);
+  const clearCoverMm = Math.max(params.clearCoverMm ?? minNominalCover, exposureCondition === 'Mild' && params.rebarDia <= 12 ? 15 : minNominalCover);
+
   const thicknessMm = Math.max(75, params.thicknessMm);
-  const dEffMm = Math.max(40, thicknessMm - 15 - params.rebarDia / 2);
+  const maxAllowedBarDiaMm = thicknessMm / 8; // IS 456 Cl. 26.5.2.2
+  const barDiaPass = params.rebarDia <= maxAllowedBarDiaMm + 1e-6;
+  const dEffMm = Math.max(30, thicknessMm - clearCoverMm - params.rebarDia / 2);
+  const dEffYMm = Math.max(25, dEffMm - params.rebarDia);
 
   const selfWeight = (thicknessMm / 1000) * 25.0;
   const totalWorkingLoad = selfWeight + params.liveLoad + params.floorFinish;
@@ -2546,41 +2802,93 @@ export function designSlabIS456(params: {
   let alphaXNeg = 0;
   let alphaYNeg = 0;
 
-  if (isTwoWay) {
+  if (isCantilever) {
+    alphaX = 0;
+    alphaXNeg = 0.5;
+  } else if (isTwoWay) {
     const rKeys = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.75, 2.0];
-    if (edgeCondition === 'simply_supported') {
-      // IS 456:2000 Table 27
-      alphaX = interpolateTable(r, rKeys, [0.062, 0.074, 0.084, 0.093, 0.099, 0.104, 0.113, 0.118]);
-      alphaY = interpolateTable(r, rKeys, [0.062, 0.061, 0.059, 0.055, 0.051, 0.046, 0.037, 0.029]);
-    } else if (edgeCondition === 'interior_continuous') {
-      // IS 456:2000 Table 26 Case 1
-      alphaXNeg = interpolateTable(r, rKeys, [0.032, 0.037, 0.043, 0.047, 0.051, 0.053, 0.060, 0.065]);
-      alphaX = interpolateTable(r, rKeys, [0.024, 0.028, 0.032, 0.036, 0.039, 0.041, 0.045, 0.049]);
-      alphaYNeg = 0.032;
-      alphaY = 0.024;
-    } else if (edgeCondition === 'one_short_disc') {
-      // IS 456:2000 Table 26 Case 2
-      alphaXNeg = interpolateTable(r, rKeys, [0.037, 0.043, 0.048, 0.051, 0.055, 0.057, 0.064, 0.068]);
-      alphaX = interpolateTable(r, rKeys, [0.028, 0.032, 0.036, 0.039, 0.041, 0.044, 0.048, 0.052]);
-      alphaYNeg = 0.037;
-      alphaY = 0.028;
-    } else if (edgeCondition === 'one_long_disc') {
-      // IS 456:2000 Table 26 Case 3
-      alphaXNeg = interpolateTable(r, rKeys, [0.037, 0.044, 0.052, 0.057, 0.063, 0.067, 0.077, 0.085]);
-      alphaX = interpolateTable(r, rKeys, [0.028, 0.033, 0.039, 0.044, 0.047, 0.051, 0.059, 0.065]);
-      alphaYNeg = 0.037;
-      alphaY = 0.028;
-    } else {
-      // IS 456:2000 Table 26 Case 4 (Two adjacent edges discontinuous — standard corner/perimeter slab)
-      alphaXNeg = interpolateTable(r, rKeys, [0.047, 0.053, 0.060, 0.065, 0.071, 0.075, 0.084, 0.091]);
-      alphaX = interpolateTable(r, rKeys, [0.035, 0.040, 0.045, 0.049, 0.053, 0.056, 0.063, 0.069]);
-      alphaYNeg = 0.047;
-      alphaY = 0.035;
+    switch (edgeCondition) {
+      case 'simply_supported':
+        // IS 456:2000 Table 27 (corners not held down)
+        alphaX = interpolateTable(r, rKeys, [0.062, 0.074, 0.084, 0.093, 0.099, 0.104, 0.113, 0.118]);
+        alphaY = interpolateTable(r, rKeys, [0.062, 0.061, 0.059, 0.055, 0.051, 0.046, 0.037, 0.029]);
+        break;
+      case 'interior_continuous':
+        // IS 456:2000 Table 26 Case 1
+        alphaXNeg = interpolateTable(r, rKeys, [0.032, 0.037, 0.043, 0.047, 0.051, 0.053, 0.060, 0.065]);
+        alphaX = interpolateTable(r, rKeys, [0.024, 0.028, 0.032, 0.036, 0.039, 0.041, 0.045, 0.049]);
+        alphaYNeg = 0.032;
+        alphaY = 0.024;
+        break;
+      case 'one_short_disc':
+        // IS 456:2000 Table 26 Case 2
+        alphaXNeg = interpolateTable(r, rKeys, [0.037, 0.043, 0.048, 0.051, 0.055, 0.057, 0.064, 0.068]);
+        alphaX = interpolateTable(r, rKeys, [0.028, 0.032, 0.036, 0.039, 0.041, 0.044, 0.048, 0.052]);
+        alphaYNeg = 0.037;
+        alphaY = 0.028;
+        break;
+      case 'one_long_disc':
+        // IS 456:2000 Table 26 Case 3
+        alphaXNeg = interpolateTable(r, rKeys, [0.037, 0.044, 0.052, 0.057, 0.063, 0.067, 0.077, 0.085]);
+        alphaX = interpolateTable(r, rKeys, [0.028, 0.033, 0.039, 0.044, 0.047, 0.051, 0.059, 0.065]);
+        alphaYNeg = 0.037;
+        alphaY = 0.028;
+        break;
+      case 'two_short_disc':
+        // IS 456:2000 Table 26 Case 5 (Two short edges discontinuous)
+        alphaXNeg = interpolateTable(r, rKeys, [0.045, 0.049, 0.052, 0.056, 0.059, 0.060, 0.065, 0.069]);
+        alphaX = interpolateTable(r, rKeys, [0.035, 0.037, 0.040, 0.043, 0.044, 0.045, 0.049, 0.052]);
+        alphaYNeg = 0;
+        alphaY = 0.035;
+        break;
+      case 'two_long_disc':
+        // IS 456:2000 Table 26 Case 6 (Two long edges discontinuous)
+        alphaXNeg = 0;
+        alphaX = interpolateTable(r, rKeys, [0.035, 0.043, 0.051, 0.057, 0.063, 0.068, 0.080, 0.088]);
+        alphaYNeg = 0.045;
+        alphaY = 0.035;
+        break;
+      case 'three_disc_one_long_cont':
+        // IS 456:2000 Table 26 Case 7 (Three edges disc., one long continuous)
+        alphaXNeg = interpolateTable(r, rKeys, [0.057, 0.064, 0.071, 0.076, 0.080, 0.084, 0.091, 0.097]);
+        alphaX = interpolateTable(r, rKeys, [0.043, 0.048, 0.053, 0.057, 0.060, 0.064, 0.069, 0.073]);
+        alphaYNeg = 0;
+        alphaY = 0.043;
+        break;
+      case 'three_disc_one_short_cont':
+        // IS 456:2000 Table 26 Case 8 (Three edges disc., one short continuous)
+        alphaXNeg = 0;
+        alphaX = interpolateTable(r, rKeys, [0.043, 0.051, 0.059, 0.065, 0.071, 0.076, 0.087, 0.096]);
+        alphaYNeg = 0.057;
+        alphaY = 0.043;
+        break;
+      case 'four_disc':
+        // IS 456:2000 Table 26 Case 9 (Four edges disc., corners held down)
+        alphaXNeg = 0;
+        alphaX = interpolateTable(r, rKeys, [0.056, 0.064, 0.072, 0.079, 0.085, 0.089, 0.100, 0.107]);
+        alphaYNeg = 0;
+        alphaY = 0.056;
+        break;
+      default:
+        // IS 456:2000 Table 26 Case 4 (Two adjacent edges discontinuous)
+        alphaXNeg = interpolateTable(r, rKeys, [0.047, 0.053, 0.060, 0.065, 0.071, 0.075, 0.084, 0.091]);
+        alphaX = interpolateTable(r, rKeys, [0.035, 0.040, 0.045, 0.049, 0.053, 0.056, 0.063, 0.069]);
+        alphaYNeg = 0.047;
+        alphaY = 0.035;
+        break;
     }
-  } else if (edgeCondition !== 'simply_supported') {
-    // Continuous one-way slab per IS 456 Table 12 (w l^2 / 12 end, w l^2 / 16 mid)
+  } else if (edgeCondition === 'interior_continuous' || edgeCondition === 'one_short_disc' || edgeCondition === 'two_short_disc') {
+    // IS 456 Table 12 interior one-way span: -w l^2 / 12 at support, +w l^2 / 16 midspan
     alphaXNeg = 1 / 12;
     alphaX = 1 / 16;
+  } else if (edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' || edgeCondition === 'two_long_disc') {
+    // Simply supported one-way span
+    alphaXNeg = 0;
+    alphaX = 1 / 8;
+  } else {
+    // IS 456 Table 12 end one-way span (next to end support): -w l^2 / 10, +w l^2 / 12
+    alphaXNeg = 1 / 10;
+    alphaX = 1 / 12;
   }
 
   const Mux = alphaX * totalFactoredLoad * shortSpan * shortSpan;
@@ -2589,13 +2897,14 @@ export function designSlabIS456(params: {
   const MuyNeg = isTwoWay ? alphaYNeg * totalFactoredLoad * shortSpan * shortSpan : 0;
 
   const b = 1000;
-  const minRatio = fy <= 250 ? 0.0015 : 0.0012;
+  const minRatio = fy <= 250 ? 0.0015 : 0.0012; // IS 456 Cl. 26.5.2.1
   const astMin = minRatio * b * thicknessMm;
 
   const xuMaxOverD = fy <= 250 ? 0.53 : fy <= 415 ? 0.48 : fy <= 500 ? 0.46 : 0.44;
   const RuLim = 0.3616 * xuMaxOverD * (1 - 0.416 * xuMaxOverD);
 
   const calcAst = (muVal: number, dEff: number) => {
+    if (muVal <= 1e-6) return { ast: astMin, fail: false };
     const muLim = RuLim * fck * b * dEff * dEff * 1e-6;
     if (muVal > muLim) return { ast: astMin, fail: true };
     const term = Math.max(0, 1 - (4.6 * muVal * 1e6) / (fck * b * dEff * dEff));
@@ -2603,59 +2912,112 @@ export function designSlabIS456(params: {
     return { ast: Math.max(ast, astMin), fail: false };
   };
 
-  const resX = calcAst(Mux, dEffMm);
-  const resXNeg = MuxNeg > 0 ? calcAst(MuxNeg, dEffMm) : { ast: astMin, fail: false };
-  const dEffY = Math.max(30, dEffMm - params.rebarDia);
-  const resY = isTwoWay ? calcAst(Muy, dEffY) : { ast: astMin, fail: false };
-  const resYNeg = isTwoWay && MuyNeg > 0 ? calcAst(MuyNeg, dEffY) : { ast: astMin, fail: false };
+  const resXBot = calcAst(Mux, dEffMm);
+  const resXTop = MuxNeg > 0 ? calcAst(MuxNeg, dEffMm) : { ast: astMin, fail: false };
+  const resYBot = isTwoWay ? calcAst(Muy, dEffYMm) : { ast: astMin, fail: false };
+  const resYTop = isTwoWay && MuyNeg > 0 ? calcAst(MuyNeg, dEffYMm) : { ast: astMin, fail: false };
 
-  const govAstX = Math.max(resX.ast, resXNeg.ast);
-  const govAstY = Math.max(resY.ast, resYNeg.ast);
+  const astMainXBot = isCantilever ? astMin : resXBot.ast;
+  const astMainXTop = MuxNeg > 0 ? resXTop.ast : astMin;
+  const astMainYBot = isTwoWay ? resYBot.ast : astMin;
+  const astMainYTop = isTwoWay && MuyNeg > 0 ? resYTop.ast : astMin;
+
+  const govAstX = Math.max(astMainXBot, astMainXTop);
+  const govAstY = Math.max(astMainYBot, astMainYTop);
 
   const barAreaMain = (Math.PI * params.rebarDia * params.rebarDia) / 4;
-  const maxMainSpacing = Math.min(300, Math.floor((3 * dEffMm) / 25) * 25 || 300);
-  const rawSpX = (barAreaMain * 1000) / govAstX;
-  const spacingMainX = Math.max(75, Math.min(maxMainSpacing, Math.floor(rawSpX / 25) * 25));
+  const maxMainSpacing = Math.min(300, Math.floor((3 * dEffMm) / 25) * 25 || 300); // IS 456 Cl. 26.3.3(b)(1)
+  const calcSp = (area: number, astReq: number, maxSp: number) => {
+    const raw = (area * 1000) / Math.max(1, astReq);
+    const sp = Math.min(maxSp, Math.floor(raw / 25) * 25);
+    return { sp: Math.max(75, sp), raw, underMin: raw < 75 };
+  };
 
-  const distBarDia = isTwoWay ? params.rebarDia : 8;
+  const spXBot = calcSp(barAreaMain, astMainXBot, maxMainSpacing);
+  const spXTop = MuxNeg > 0 ? calcSp(barAreaMain, astMainXTop, maxMainSpacing) : { sp: maxMainSpacing, raw: maxMainSpacing, underMin: false };
+  const spacingMainX = spXBot.sp;
+  const spacingTopX = spXTop.sp;
+
+  const distBarDia = isTwoWay ? params.rebarDia : (fy <= 250 ? 10 : 8);
   const barAreaDist = (Math.PI * distBarDia * distBarDia) / 4;
-  const maxDistSpacing = isTwoWay ? maxMainSpacing : Math.min(450, Math.floor((5 * dEffMm) / 25) * 25 || 300);
-  const rawSpY = (barAreaDist * 1000) / govAstY;
-  const spacingMainY = Math.max(75, Math.min(Math.min(300, maxDistSpacing), Math.floor(rawSpY / 25) * 25));
+  const maxDistSpacing = isTwoWay ? maxMainSpacing : Math.min(450, Math.floor((5 * dEffMm) / 25) * 25 || 300); // IS 456 Cl. 26.3.3(b)(2)
+  const spYBot = calcSp(barAreaDist, astMainYBot, Math.min(300, maxDistSpacing));
+  const spYTop = isTwoWay && MuyNeg > 0 ? calcSp(barAreaDist, astMainYTop, maxMainSpacing) : { sp: Math.min(300, maxDistSpacing), raw: maxDistSpacing, underMin: false };
+  const spacingMainY = spYBot.sp;
+  const spacingTopY = spYTop.sp;
+  const spacingCongested = spXBot.underMin || spXTop.underMin || spYBot.underMin || spYTop.underMin;
 
-  // IS 456 Cl. 40.2.1.1 One-way slab shear check: tau_v <= min(k * tau_c, 0.5 * tau_c,max)
-  const astProvX = (1000 / spacingMainX) * barAreaMain;
-  const ptProvX = (astProvX / (b * dEffMm)) * 100;
-  const VuSlab_kN = 0.5 * totalFactoredLoad * shortSpan;
+  // Use governing midspan spacing for bottom X tension steel (IS 456 Cl. 23.2.1 Fig. 4 kt!)
+  const govBotXSpacing = isCantilever ? spacingTopX : spacingMainX;
+  const astProvXBot = (1000 / govBotXSpacing) * barAreaMain;
+  const ptProvXBot = (astProvXBot / (b * dEffMm)) * 100;
+
+  // IS 456 Cl. 40.2.1.1 + Table 13 One-way slab shear check
+  const shearCoeff = isCantilever
+    ? 1.0
+    : (!isTwoWay && (edgeCondition === 'one_long_disc' || edgeCondition === 'two_adj_disc' || edgeCondition === 'three_disc_one_long_cont'))
+      ? 0.6
+      : 0.5;
+  const VuSlab_kN = shearCoeff * totalFactoredLoad * shortSpan;
   const tauVSlab = (VuSlab_kN * 1000) / (b * dEffMm);
   const kSlab = thicknessMm <= 150 ? 1.30 : thicknessMm >= 300 ? 1.00 : 1.30 - (0.30 * (thicknessMm - 150)) / 150;
-  const tauCSlab = kSlab * getIS456TauC(fck, ptProvX);
+  const astProvXShear = (1000 / Math.min(spacingMainX, spacingTopX)) * barAreaMain;
+  const ptProvXShear = (astProvXShear / (b * dEffMm)) * 100;
+  const tauCSlab = kSlab * getIS456TauC(fck, ptProvXShear);
   const tauAllowSlab = Math.min(tauCSlab, 0.5 * getIS456TauCMax(fck));
-  const shearFail = tauVSlab > tauAllowSlab;
+  const shearPass = tauVSlab <= tauAllowSlab;
 
-  const momentFail = resX.fail || resXNeg.fail || resY.fail || resYNeg.fail;
-  const designFail = momentFail || shearFail;
-  const failMessage = momentFail
-    ? 'Slab moment exceeds singly-reinforced Mu_lim (IS 456 Cl. 38.1)! Increase thickness or concrete grade.'
-    : shearFail
-      ? `Slab one-way shear stress tau_v (${tauVSlab.toFixed(2)} MPa) exceeds min(k·tau_c, 0.5·tau_c,max) (${tauAllowSlab.toFixed(2)} MPa). Increase thickness.`
-      : '';
+  // IS 456 Annex D-1.8 / D-1.9 Corner Torsion Mesh (for restrained two-way slabs with discontinuous corners)
+  const cornersFromEdge =
+    edgeCondition === 'four_disc' ? 4
+    : edgeCondition === 'three_disc_one_long_cont' || edgeCondition === 'three_disc_one_short_cont' ? 2
+    : edgeCondition === 'two_adj_disc' ? 1
+    : 0;
+  const discCorners = isTwoWay && edgeCondition !== 'simply_supported'
+    ? (params.discontinuousCorners ?? cornersFromEdge)
+    : 0;
+  const torsionSteelReq = discCorners > 0 ? 0.75 * govAstX : 0;
+  const torsionMeshNote = discCorners > 0
+    ? `IS 456 Annex D-1.8: ${discCorners} corner(s) need top & bottom torsion mesh (${torsionSteelReq.toFixed(0)} mm²/m each way) over ${(shortSpan / 5).toFixed(2)} m × ${(shortSpan / 5).toFixed(2)} m.`
+    : undefined;
 
-  // IS 456 Cl. 23.2.1 Span / Effective Depth Deflection Check with Fig. 4 kt (and Note 2 for <=3.5m)
-  const { kt } = computeIS456DeflectionFactors(fy, ptProvX, 0, resX.ast, astProvX);
+  const momentFail = resXBot.fail || resXTop.fail || resYBot.fail || resYTop.fail;
+  const designFail = momentFail || !shearPass || !barDiaPass || spacingCongested;
+  const failReasons: string[] = [];
+  if (momentFail) failReasons.push('Moment exceeds singly-reinforced Mu_lim (IS 456 Cl. 38.1). Increase thickness or concrete grade.');
+  if (!shearPass) failReasons.push(`Slab one-way shear stress τv (${tauVSlab.toFixed(2)} MPa) exceeds min(k·τc, 0.5·τc,max) (${tauAllowSlab.toFixed(2)} MPa). Increase thickness.`);
+  if (!barDiaPass) failReasons.push(`Bar diameter (${params.rebarDia} mm) exceeds D/8 = ${maxAllowedBarDiaMm.toFixed(1)} mm (IS 456 Cl. 26.5.2.2).`);
+  if (spacingCongested) failReasons.push('Required bar spacing < 75 mm (congested); increase bar diameter or slab thickness.');
+  const failMessage = failReasons.join(' ');
+
+  // IS 456 Cl. 23.2.1 Span / Effective Depth Deflection Check with Fig. 4 kt (and Cl. 24.1 Note 2 ONLY for two-way slabs <=3.5m!)
+  const tensionReqForDefl = isCantilever ? astMainXTop : astMainXBot;
+  const { kt } = computeIS456DeflectionFactors(fy, ptProvXBot, 0, tensionReqForDefl, astProvXBot);
   const basicLd =
-    edgeCondition === 'simply_supported'
-      ? 20
-      : edgeCondition === 'two_adj_disc'
-        ? 23
-        : 26;
+    isCantilever ? 7
+    : edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' ? 20
+    : edgeCondition === 'interior_continuous' ? 26
+    : 23;
   const note2Limit =
-    shortSpan <= 3.5 && params.liveLoad <= 3.0
-      ? (fy <= 250 ? 35 : 28) * (edgeCondition === 'simply_supported' ? 1.0 : 40 / 35)
+    isTwoWay && shortSpan <= 3.5 && params.liveLoad <= 3.0
+      ? (fy <= 250 ? 35 : 28) * (edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' ? 1.0 : 40 / 35)
       : 0;
   const limitL_d = Number(Math.max(note2Limit, basicLd * kt).toFixed(2));
   const actualL_d = (shortSpan * 1000) / dEffMm;
   const deflectionPass = actualL_d <= limitL_d;
+
+  const warnings: string[] = [];
+  if (!deflectionPass) warnings.push(`Deflection L/d=${actualL_d.toFixed(1)} > ${limitL_d.toFixed(1)} (IS 456 Cl. 23.2.1). Increase slab depth.`);
+  if (fy <= 250 && params.rebarDia < 10) warnings.push('Mild steel bars should be >= 10 mm dia in slabs (IS 456 / SP 34).');
+  if (thicknessMm < 100) warnings.push('Practical minimum RCC floor slab thickness is typically 100–125 mm.');
+
+  const codeNotes: string[] = [
+    `Cover: ${clearCoverMm} mm (${exposureCondition}, IS 456 Table 16)`,
+    `Max bar dia: D/8 = ${maxAllowedBarDiaMm.toFixed(1)} mm (Cl. 26.5.2.2)`,
+  ];
+  if (torsionMeshNote) codeNotes.push(torsionMeshNote);
+  if (isCantilever) codeNotes.push('Main tension steel at TOP face (cantilever).');
+  if (note2Limit > basicLd * kt) codeNotes.push(`Cl. 24.1 Note 2 governs L/d limit (${note2Limit.toFixed(0)}).`);
 
   return {
     shortSpan,
@@ -2663,8 +3025,11 @@ export function designSlabIS456(params: {
     r,
     isTwoWay,
     edgeCondition,
+    exposureCondition,
+    clearCoverMm,
     thicknessMm,
     dEffMm,
+    dEffYMm,
     selfWeight,
     totalWorkingLoad,
     totalFactoredLoad,
@@ -2678,15 +3043,85 @@ export function designSlabIS456(params: {
     MuyNeg,
     astMin,
     astMainX: govAstX,
+    astMainXBot,
+    astMainXTop,
     astMainY: govAstY,
+    astMainYBot,
+    astMainYTop,
+    rebarDia: params.rebarDia,
     spacingMainX,
+    spacingTopX,
     spacingMainY,
+    spacingTopY,
     distBarDia,
+    torsionSteelReq,
+    torsionMeshNote,
+    torsionCornersCount: discCorners,
+    shearStressMPa: tauVSlab,
+    shearAllowMPa: tauAllowSlab,
+    shearPass,
+    barDiaPass,
+    maxAllowedBarDiaMm,
     ktFactor: Number(kt.toFixed(2)),
     actualL_d,
     limitL_d,
     deflectionPass,
     designFail,
     failMessage,
+    warnings,
+    codeNotes,
   };
+}
+
+/**
+ * Semi-automated IS 456 slab designer: selects the smallest economical standard slab thickness
+ * and compliant bar diameter (<= D/8) that satisfies moment, one-way shear, bar limit, AND L/d deflection.
+ */
+export function autoDesignSlabIS456(params: {
+  lx: number;
+  ly: number;
+  liveLoad: number;
+  floorFinish: number;
+  concreteGrade?: number;
+  steelGrade?: number;
+  edgeCondition?: SlabEdgeCondition;
+  exposureCondition?: SlabExposureCondition;
+  clearCoverMm?: number;
+  discontinuousCorners?: number;
+  preferredBarDia?: number;
+}): { thicknessMm: number; rebarDia: number; result: SlabDesignResult } {
+  const stdThicknesses = [100, 110, 115, 120, 125, 130, 140, 150, 160, 175, 200, 225, 250, 275, 300, 350, 400];
+  // Prefer practical Indian slab bar sizes (T8/T10/T12) before escalating to T16
+  const primaryBarDias = params.preferredBarDia
+    ? Array.from(new Set([params.preferredBarDia, 8, 10, 12].filter((d) => d <= 12))).sort((a, b) => a - b)
+    : [8, 10, 12];
+  const heavyBarDias = params.preferredBarDia && params.preferredBarDia > 12 ? [params.preferredBarDia] : [16];
+
+  let fallback: { thicknessMm: number; rebarDia: number; result: SlabDesignResult } | null = null;
+  const search = (tList: number[], dList: number[]) => {
+    for (const t of tList) {
+      for (const d of dList) {
+        if (d > t / 8 + 1e-6) continue;
+        if ((params.steelGrade || 500) <= 250 && d < 10) continue;
+        const res = designSlabIS456({ ...params, thicknessMm: t, rebarDia: d });
+        if (!res.designFail && res.deflectionPass) {
+          return { thicknessMm: t, rebarDia: d, result: res };
+        }
+        if (!res.designFail && !fallback) {
+          fallback = { thicknessMm: t, rebarDia: d, result: res };
+        }
+      }
+    }
+    return null;
+  };
+
+  return (
+    search(stdThicknesses.filter((t) => t <= 250), primaryBarDias) ??
+    search(stdThicknesses, [...primaryBarDias, ...heavyBarDias]) ??
+    fallback ?? {
+      thicknessMm: 300,
+      rebarDia: 12,
+      result: designSlabIS456({ ...params, thicknessMm: 300, rebarDia: 12 }),
+    }
+  );
 }

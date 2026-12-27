@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import DxfWriter from 'dxf-writer';
 import { BBSRecord, getIS456LdM } from '../lib/projectReportEngine';
 import { FoundationReport } from '../lib/foundationEngine';
-import { getSectionProperties3D } from '../lib/designEngine';
+import { getSectionProperties3D, SLAB_EDGE_CONDITION_LABELS, type SlabDesignResult } from '../lib/designEngine';
 import { AnalysisResults, Frame, Joint, Material, Section } from '../types';
 
 interface DetailingProps {
@@ -18,6 +18,10 @@ interface DetailingProps {
   slabLx: number;
   slabLy: number;
   slabThickness: number;
+  slabDesign?: SlabDesignResult;
+  concreteGrade?: number;
+  steelGrade?: number;
+  ductileIS13920?: boolean;
   footingDepth?: number;
   footingRebarDia?: number;
   clearCoverBeam?: number;
@@ -43,6 +47,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   slabLx,
   slabLy,
   slabThickness,
+  slabDesign,
+  concreteGrade,
+  steelGrade = 500,
+  ductileIS13920 = false,
   footingDepth = 350,
   footingRebarDia = 12,
   clearCoverBeam = 25,
@@ -90,7 +98,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
   const getSection = (sectionId: string) => sections.find((s) => s.id === sectionId) || { width: 0.3, depth: 0.45 };
 
-  const getConcreteGrade = () => materials.find((m) => m.type === 'Concrete')?.f_yield_or_c || 25;
+  const getConcreteGrade = () => concreteGrade || materials.find((m) => m.type === 'Concrete')?.f_yield_or_c || 25;
 
   const parseSpacingMm = (text: string | undefined, fallback: number) => {
     if (!text) return fallback;
@@ -130,10 +138,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
     const lapFormula = mainBar?.bendingFormula || '';
     const lapMultMatch = lapFormula.match(/\+\s*([\d.]+)\s*d/i);
-    const fallbackLapMult = (getIS456LdM(mainDia, getConcreteGrade(), 500, true) * 1000) / Math.max(1, mainDia);
+    const fallbackLapMult = (getIS456LdM(mainDia, getConcreteGrade(), steelGrade, true) * 1000) / Math.max(1, mainDia);
     const lapMult = lapMultMatch ? parseFloat(lapMultMatch[1]) : Math.max(24, fallbackLapMult);
     const lapLenMm = Math.round(lapMult * mainDia);
-    const lapSourceText = lapFormula || `IS 456 Cl. 26.2.1 / 26.2.5.1 (fallback Fe500: ${lapMult.toFixed(1)}d)`;
+    const lapSourceText = lapFormula || `IS 456 Cl. 26.2.1 / 26.2.5.1 (M${getConcreteGrade()} / Fe${steelGrade}: ${lapMult.toFixed(1)}d)`;
 
     return {
       id: col.id,
@@ -220,7 +228,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const ldMultMatch = (topLdFormula || botLdFormula).match(/\(([\d.]+)\s*d\s*-\s*2d\)/i);
     const ldMult = ldMultMatch
       ? parseFloat(ldMultMatch[1])
-      : (getIS456LdM(Math.max(topDia, botDia), getConcreteGrade(), 500, false) * 1000) / Math.max(1, Math.max(topDia, botDia));
+      : (getIS456LdM(Math.max(topDia, botDia), getConcreteGrade(), steelGrade, false) * 1000) / Math.max(1, Math.max(topDia, botDia));
     const ldAnchorMm = Math.round(Math.max(0, (ldMult - 2) * Math.max(topDia, botDia)));
 
     return {
@@ -839,9 +847,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const currentColumn = selectedMemberType === 'Column' ? getColumnData(selectedMemberId) : null;
-  const currentBeam = selectedMemberType === 'Beam' ? getBeamData(selectedMemberId) : null;
-  const currentSteel = selectedMemberType === 'Steel' ? getSteelData(selectedMemberId) : null;
+  const currentColumn = selectedMemberType === 'Column' ? getColumnData(selectedMemberId || columns[0]?.id || '') : null;
+  const currentBeam = selectedMemberType === 'Beam' ? getBeamData(selectedMemberId || beams[0]?.id || '') : null;
+  const currentSteel = selectedMemberType === 'Steel' ? getSteelData(selectedMemberId || steelMembers[0]?.id || '') : null;
 
   const renderSectionBarsX = (count: number, xStart: number, xEnd: number, yPos: number, r: number) => {
     const n = Math.max(2, count);
@@ -1130,14 +1138,23 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     </svg>
 
                     <div className="w-[240px] bg-white border border-slate-200 rounded p-2 text-[9px] text-slate-700 space-y-1 shadow-sm">
-                      <div className="font-bold text-[#004A99]">IS 456 Cl. 26.2.1 Lap &amp; Tie Notes</div>
-                      <div><span className="font-semibold">Lap:</span> {c.lapLenMm} mm ({c.lapMult.toFixed(1)}d)</div>
+                      <div className="font-bold text-[#004A99]">IS 456 / SP 16 / SP 34 Lap &amp; Tie Notes</div>
+                      <div><span className="font-semibold">Lap (Comp., 50% stag.):</span> {c.lapLenMm} mm ({c.lapMult.toFixed(1)}d ≥ 24d)</div>
                       <div className="text-[8px] text-slate-500 break-words">{c.lapSourceText}</div>
+                      <div>
+                        <span className="font-semibold">Min Ecc. (Cl. 25.4):</span> {Math.max(20, c.L / 500 + c.D / 30).toFixed(1)} mm (D) / {Math.max(20, c.L / 500 + c.B / 30).toFixed(1)} mm (B)
+                      </div>
+                      <div>
+                        <span className="font-semibold">Steel % (SP 16):</span> {((c.mainCount * Math.PI * c.mainDia * c.mainDia * 0.25) / Math.max(1, c.B * c.D) * 100).toFixed(2)}% (limit 0.8%–{ductileIS13920 ? '4.0% IS 13920' : '4.0% lap / 6.0% coupler'})
+                      </div>
+                      <div>
+                        <span className="font-semibold">Max Tie Pitch (Cl. 26.5.3.2):</span> ≤ {Math.min(Math.min(c.B, c.D), 16 * c.mainDia, 300)} mm · Dia ≥ {Math.max(6, Math.ceil(c.mainDia / 4))} mm
+                      </div>
                       <div>
                         <span className="font-semibold">Confining l₀:</span>{' '}
                         {c.hasConfiningZone ? `${c.l0Mm} mm @ ${confSpMm} c/c (top & bot)` : `N/A (ref l₀=${c.l0RefMm} mm)`}
                       </div>
-                      <div><span className="font-semibold">Mid-Height:</span> T{c.tieDia} @ {c.tieSpacing} c/c · 135° seismic hooks</div>
+                      <div><span className="font-semibold">Mid-Height:</span> T{c.tieDia} @ {c.tieSpacing} c/c · 135° seismic hooks (10d)</div>
                     </div>
                   </div>
                 </div>
@@ -1340,12 +1357,29 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   </svg>
 
                   <div className="w-[290px] bg-white border border-slate-200 rounded p-2.5 text-[9px] text-slate-700 space-y-1.5 shadow-sm">
-                    <div className="font-bold text-[#004A99]">IS 456 / IS 13920 / IS 2502 Detailing Notes</div>
+                    <div className="font-bold text-[#004A99]">IS 456 / SP 16 / SP 34 / IS 13920 Detailing Notes</div>
                     <div>
-                      <span className="font-semibold">Anchorage:</span> Ld - 2d (90° bend) ≈ {b.ldAnchorMm} mm each end
+                      <span className="font-semibold">b/D &amp; Steel % (SP 16):</span> {(b.B / Math.max(1, b.D)).toFixed(2)} · pt_min={(85 / Math.max(200, steelGrade)).toFixed(2)}% · pt_max={ductileIS13920 ? '2.50% (IS 13920)' : '4.00%'}
+                    </div>
+                    <div>
+                      <span className="font-semibold">Bar Spacing (Cl. 26.3.2):</span>{' '}
+                      {(() => {
+                        const maxD = Math.max(b.topDia, b.botDia);
+                        const minClear = Math.max(maxD, 25);
+                        const avail = Math.max(0, b.B - 2 * b.cover - 2 * b.stirrupDia);
+                        const perLayer = Math.max(1, Math.floor((avail + minClear) / (maxD + minClear)));
+                        const layers = Math.ceil(Math.max(b.topCount, b.botCount) / perLayer);
+                        return `${perLayer}/layer (max ${layers} layer${layers > 1 ? 's' : ''}, min clr ${minClear} mm)`;
+                      })()}
+                    </div>
+                    <div>
+                      <span className="font-semibold">Anchorage (Cl. 26.2.1):</span> Ld - 2d (90° bend) ≈ {b.ldAnchorMm} mm each end
                       {(b.topLdFormula || b.botLdFormula) && (
                         <div className="text-[8px] text-slate-500 mt-0.5 break-words">{b.topLdFormula || b.botLdFormula}</div>
                       )}
+                    </div>
+                    <div>
+                      <span className="font-semibold">SP 34 Curtailment:</span> Top extra 0.30L ({Math.round(0.30 * b.L)} mm) · Bot cutoff 0.15L ({Math.round(0.15 * b.L)} mm) from support
                     </div>
                     <div>
                       <span className="font-semibold">Stirrups (135° hooks, 10d ≥ 75 mm):</span>{' '}
@@ -1517,17 +1551,20 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
           )}
 
           {selectedMemberType === 'Slab' && (() => {
-            const shortS = Math.min(slabLx, slabLy);
-            const longS = Math.max(slabLx, slabLy);
-            const isTwoWay = longS / Math.max(0.5, shortS) <= 2;
-            const slabCoverMm = 20;
+            const shortS = slabDesign ? slabDesign.shortSpan : Math.min(slabLx, slabLy);
+            const longS = slabDesign ? slabDesign.longSpan : Math.max(slabLx, slabLy);
+            const effSlabD = slabDesign ? slabDesign.thicknessMm : slabThickness;
+            const isTwoWay = slabDesign ? slabDesign.isTwoWay : longS / Math.max(0.5, shortS) <= 2;
+            const slabCoverMm = slabDesign ? slabDesign.clearCoverMm : 20;
             const slabBarRow = bbsRows.find((r) => r.member.startsWith('Slab Panels'));
             const torsRow = bbsRows.find((r) => r.member.toLowerCase().includes('torsion'));
-            const slabBarDia = slabBarRow?.dia || 10;
-            const crankHeightMm = Math.max(40, slabThickness - 2 * slabCoverMm - slabBarDia);
+            const slabBarDia = slabDesign ? slabDesign.rebarDia : (slabBarRow?.dia || 10);
+            const crankHeightMm = Math.max(40, effSlabD - 2 * slabCoverMm - slabBarDia);
             const crankExtraMm = 0.42 * crankHeightMm;
             const lTorsM = Math.max(0.3, 0.2 * shortS);
+            const discCornersCount = slabDesign ? (slabDesign.torsionCornersCount ?? 0) : (isTwoWay ? 4 : 0);
             const torsLabel = torsRow ? `T${torsRow.dia} ${torsRow.spacingOrCount}` : `0.75·Ast_x over ${(lTorsM * 1000).toFixed(0)}×${(lTorsM * 1000).toFixed(0)} mm`;
+            const slabLdMm = Math.round(getIS456LdM(slabBarDia, getConcreteGrade(), steelGrade, false) * 1000);
 
             const planMax = Math.max(shortS, longS, 0.5);
             const pW = Math.max(120, Math.round((longS / planMax) * 240));
@@ -1536,27 +1573,42 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const py0 = Math.round((230 - pH) / 2);
             const matW = Math.min(pW * 0.34, Math.max(28, (lTorsM / Math.max(0.5, longS)) * pW));
             const matH = Math.min(pH * 0.34, Math.max(28, (lTorsM / Math.max(0.5, shortS)) * pH));
-            const corners = [
+            const allCorners = [
               { x: px0, y: py0 },
               { x: px0 + pW - matW, y: py0 },
               { x: px0, y: py0 + pH - matH },
               { x: px0 + pW - matW, y: py0 + pH - matH },
             ];
+            const corners = allCorners.slice(0, Math.min(4, Math.max(0, discCornersCount)));
 
             return (
-              <div className="w-full flex flex-col items-center justify-start gap-5 py-2">
+              <div className="w-full flex flex-col items-center justify-start gap-4 py-2">
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <h4 className="font-bold text-[11px] text-[#004A99]">
-                    TYPICAL SLAB PANEL DETAILING (IS 456:2000 &amp; SP 34)
+                    TYPICAL SLAB PANEL DETAILING (IS 456:2000 / SP 16 / SP 34)
                   </h4>
                   <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
                     Crank Allowance: 0.42·(D - 2c - Ø) = {crankExtraMm.toFixed(1)} mm/crank
                   </span>
+                  {slabDesign && (
+                    <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-sky-50 text-sky-900 border border-sky-200">
+                      {SLAB_EDGE_CONDITION_LABELS[slabDesign.edgeCondition]}
+                    </span>
+                  )}
                 </div>
+
+                {slabDesign && (
+                  <div className="w-full max-w-2xl bg-sky-50/70 border border-sky-200 rounded px-3 py-2 grid grid-cols-2 md:grid-cols-4 gap-2 text-[9px] font-mono">
+                    <div><span className="text-slate-500 block font-sans">Short Bot / Top</span><strong>T{slabDesign.rebarDia}@{slabDesign.spacingMainX} / @{slabDesign.spacingTopX}</strong></div>
+                    <div><span className="text-slate-500 block font-sans">{isTwoWay ? 'Long Bot / Top' : 'Dist. Steel'}</span><strong>T{slabDesign.distBarDia}@{slabDesign.spacingMainY}{isTwoWay ? ` / @${slabDesign.spacingTopY}` : ''}</strong></div>
+                    <div><span className="text-slate-500 block font-sans">Cover / Max Bar</span><strong className={slabDesign.barDiaPass ? 'text-emerald-700' : 'text-red-600'}>{slabDesign.clearCoverMm}mm / ≤{slabDesign.maxAllowedBarDiaMm.toFixed(1)}mm</strong></div>
+                    <div><span className="text-slate-500 block font-sans">Shear / L/d / Ld</span><strong className={!slabDesign.designFail && slabDesign.deflectionPass ? 'text-emerald-700' : 'text-amber-700'}>{slabDesign.shearStressMPa.toFixed(2)}/{slabDesign.shearAllowMPa.toFixed(2)} · {slabDesign.actualL_d.toFixed(1)}/{slabDesign.limitL_d} · {slabLdMm}mm</strong></div>
+                  </div>
+                )}
 
                 <div className="w-full flex flex-col items-center">
                   <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
-                    SECTION ALONG SHORT SPAN (Lx = {shortS.toFixed(2)} m, D = {slabThickness} mm, c = {slabCoverMm} mm)
+                    SECTION ALONG SHORT SPAN (Lx = {shortS.toFixed(2)} m, D = {effSlabD} mm, c = {slabCoverMm} mm)
                   </h5>
                   <svg width="100%" height="155" viewBox="0 0 600 155" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
                     <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
@@ -1571,11 +1623,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       Main Bars (Straight &amp; 45° Cranked Alternately — SP 34)
                     </text>
                     <text x="300" y="40" fontSize="8.5" fill="#be123c" fontWeight="bold" textAnchor="middle">
-                      0.42·(D - 2c - Ø) = 0.42×({slabThickness} - {2 * slabCoverMm} - {slabBarDia}) = {crankExtraMm.toFixed(1)} mm/bend (2× = {(2 * crankExtraMm).toFixed(1)} mm)
+                      0.42·(D - 2c - Ø) = 0.42×({effSlabD} - {2 * slabCoverMm} - {slabBarDia}) = {crankExtraMm.toFixed(1)} mm/bend (2× = {(2 * crankExtraMm).toFixed(1)} mm)
                     </text>
                     <text x="120" y="106" fontSize="8" fill="#be123c" fontWeight="bold" textAnchor="middle">45° crank</text>
                     <text x="300" y="122" fontSize="9" fill="#166534" fontWeight="bold" textAnchor="middle">
-                      Distribution / Transverse Bars
+                      Distribution / Transverse Bars (Ld = {slabLdMm} mm)
                     </text>
                   </svg>
                 </div>
@@ -1662,7 +1714,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                         Lx = {shortS.toFixed(2)} m
                       </text>
                       <text x={px0 + pW / 2} y={py0 + pH / 2 + 3} fontSize="8" fill="#475569" fontWeight="bold" textAnchor="middle">
-                        4 Corners · Top &amp; Bot Mat
+                        {discCornersCount > 0 ? `${discCornersCount} Disc. Corner(s) · Top & Bot Mat` : '0 Disc. Corners (No Torsion Mesh)'}
                       </text>
                       <text x="190" y="242" fontSize="8" fill="#be123c" fontWeight="bold" textAnchor="middle">
                         IS 456 Annex D-1.8: 0.75·Ast_x ({torsLabel})

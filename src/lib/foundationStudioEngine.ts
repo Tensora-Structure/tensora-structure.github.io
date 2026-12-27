@@ -2356,12 +2356,13 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
       : clamp(input.colB_mm / Math.max(100, input.colH_mm), 0.75, 1.5);
 
   const baseFck = Math.max(20, input.fck_MPa ?? 25);
-  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  // Keep isolated footing concrete grades within standard foundation practice (M20..M40) unless the engineer explicitly set a higher grade.
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40].filter((g) => g >= baseFck))).sort((a, b) => a - b);
   const baseDiaX = input.barDiaX_mm ?? 12;
   const baseDiaZ = input.barDiaZ_mm ?? 12;
   const diaTiers = Array.from(new Set([Math.max(baseDiaX, baseDiaZ), 12, 16, 20, 25].filter((d) => d >= Math.min(baseDiaX, baseDiaZ)))).sort((a, b) => a - b);
+  // Never silently bury a footing deeper than the engineer's specified foundation depth (Df / soilAbove_m).
   const baseSoilAbove = input.soilAbove_m ?? 0.9;
-  const embedTiers = [baseSoilAbove, baseSoilAbove + 0.4, baseSoilAbove + 0.8, baseSoilAbove + 1.4];
 
   const probeSbc = computeIS6403BearingCapacity(
     input.soil,
@@ -2432,16 +2433,7 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
     for (const fck of fckTiers) {
       for (const dia of diaTiers) {
         if (fck === fckTiers[0] && dia === Math.max(baseDiaX, baseDiaZ)) continue;
-        trySearch(fck, dia, baseSoilAbove, 12, 2000);
-        if (bestPass) break;
-      }
-      if (bestPass) break;
-    }
-  }
-  if (!bestPass) {
-    for (const emb of embedTiers.slice(1)) {
-      for (const fck of fckTiers.slice(-3)) {
-        trySearch(fck, Math.max(16, diaTiers[Math.min(1, diaTiers.length - 1)]), emb, 16, 2200);
+        trySearch(fck, dia, baseSoilAbove, 14, 2000);
         if (bestPass) break;
       }
       if (bestPass) break;

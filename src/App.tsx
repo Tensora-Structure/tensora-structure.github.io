@@ -20,13 +20,19 @@ import {
   RCDesignSpecs,
 } from './types';
 import { solveStructure } from './solver';
-import { getSectionProperties3D } from './lib/designEngine';
+import {
+  autoDesignSlabIS456,
+  deriveSlabPanelGeometryAndEdgeCondition,
+  getSectionProperties3D,
+} from './lib/designEngine';
 import { generateProjectTakeoff } from './lib/projectReportEngine';
 import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catalogEntryToSection } from './lib/steelSections';
 import { optimizeSteelStructure } from './lib/steelOptimizer';
 import { optimizeRccStructure } from './lib/rccOptimizer';
 import { generateLateralCoreAndOutriggers } from './lib/lateralSystemGenerator';
 import { calculateFoundationDesign } from './lib/foundationEngine';
+import { buildBimModel } from './bim/modelBuilder';
+import { buildBimBoqReport } from './bim/bimBoqEngine';
 import type { BimArchElement, BimElement, BimIssue } from './bim/types';
 import {
   DEFAULT_BIM_MATERIALS,
@@ -2074,8 +2080,101 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setFrames((prev) => prev.map((f) => (f.id === updatedFrame.id ? updatedFrame : f)));
   };
 
+  const ensureSlabSection = (
+    curSections: Section[],
+    thicknessMm: number,
+    baseSectionId: string
+  ): { sections: Section[]; sectionId: string } => {
+    const depthM = Number((thicknessMm / 1000).toFixed(3));
+    const baseSec = curSections.find((s) => s.id === baseSectionId);
+    const matId =
+      baseSec && materials.some((m) => m.id === baseSec.materialId && m.type === 'Concrete')
+        ? baseSec.materialId
+        : materials.find((m) => m.type === 'Concrete')?.id || materials[0]?.id || 'M2';
+    const existing = curSections.find(
+      (s) => s.shape === 'Slab' && s.materialId === matId && Math.abs(s.depth - depthM) < 0.002
+    );
+    if (existing) return { sections: curSections, sectionId: existing.id };
+    let newId = `S_SLAB_${thicknessMm}`;
+    let idx = 1;
+    while (curSections.some((s) => s.id === newId)) newId = `S_SLAB_${thicknessMm}_${idx++}`;
+    const created: Section = {
+      id: newId,
+      name: `Concrete Slab ${thicknessMm}mm`,
+      materialId: matId,
+      shape: 'Slab',
+      width: 1.0,
+      depth: depthM,
+    };
+    return { sections: [...curSections, created], sectionId: newId };
+  };
+
   const handleUpdateSlab = (updatedSlab: Slab) => {
-    setSlabs(prev => prev.map(s => s.id === updatedSlab.id ? updatedSlab : s));
+    const manualThk = updatedSlab.overrides?.thicknessMm;
+    if (manualThk && manualThk >= 75) {
+      let resolvedSecId = updatedSlab.sectionId;
+      setSections((prevSec) => {
+        const res = ensureSlabSection(prevSec, Math.round(manualThk), updatedSlab.sectionId);
+        resolvedSecId = res.sectionId;
+        return res.sections;
+      });
+      setSlabs((prev) =>
+        prev.map((s) => (s.id === updatedSlab.id ? { ...updatedSlab, sectionId: resolvedSecId } : s))
+      );
+      return;
+    }
+    setSlabs((prev) => prev.map((s) => (s.id === updatedSlab.id ? updatedSlab : s)));
+  };
+
+  const handleAutoDesignSlabs = (slabIds?: string[]) => {
+    if (slabs.length === 0) return;
+    const targets = slabIds && slabIds.length > 0 ? new Set(slabIds) : null;
+    let nextSections = sections;
+    let firstUpdated: { lx: number; ly: number; ll: number; ff: number; t: number; d: number } | null = null;
+    const nextSlabs = slabs.map((sl) => {
+      if (targets && !targets.has(sl.id)) return sl;
+      const derived = deriveSlabPanelGeometryAndEdgeCondition(
+        sl, slabs, joints, frames, nextSections, materials, loadCases,
+        { concreteGrade: rcDesignSpecs.concreteGrade, thicknessMm: slabThickness, liveLoad: slabLiveLoad, floorFinish: slabFF }
+      );
+      const auto = autoDesignSlabIS456({
+        lx: derived.lx,
+        ly: derived.ly,
+        liveLoad: derived.liveLoad,
+        floorFinish: derived.floorFinish,
+        concreteGrade: derived.concreteGrade,
+        steelGrade: sl.overrides?.steelGrade ?? rcDesignSpecs.steelGrade,
+        edgeCondition: derived.edgeCondition,
+        exposureCondition: sl.overrides?.exposureCondition ?? 'Mild',
+        clearCoverMm: sl.overrides?.clearCoverMm,
+        discontinuousCorners: sl.overrides?.edgeCondition ? undefined : derived.discontinuousCorners,
+      });
+      const ensured = ensureSlabSection(nextSections, auto.thicknessMm, sl.sectionId);
+      nextSections = ensured.sections;
+      if (!firstUpdated) {
+        firstUpdated = { lx: derived.lx, ly: derived.ly, ll: derived.liveLoad, ff: derived.floorFinish, t: auto.thicknessMm, d: auto.rebarDia };
+      }
+      return {
+        ...sl,
+        sectionId: ensured.sectionId,
+        overrides: {
+          ...sl.overrides,
+          thicknessMm: auto.thicknessMm,
+          rebarDia: auto.rebarDia,
+        },
+      };
+    });
+    setSections(nextSections);
+    setSlabs(nextSlabs);
+    if (firstUpdated) {
+      const f = firstUpdated as { lx: number; ly: number; ll: number; ff: number; t: number; d: number };
+      setSlabLx(f.lx);
+      setSlabLy(f.ly);
+      setSlabLiveLoad(f.ll);
+      setSlabFF(f.ff);
+      setSlabThickness(f.t);
+      setSlabRebarDia(f.d);
+    }
   };
 
   const handleUpdateCombination = (combo: LoadCombination) => {
@@ -3670,6 +3769,39 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               setBimMaterials={setBimMaterials}
               bimAssemblies={bimAssemblies}
               setBimAssemblies={setBimAssemblies}
+              bbsRows={
+                generateProjectTakeoff({
+                  joints,
+                  frames,
+                  slabs,
+                  loadCases,
+                  materials,
+                  sections,
+                  results,
+                  rcDesignSpecs,
+                  slabLx,
+                  slabLy,
+                  slabLiveLoad,
+                  slabFF,
+                  slabThickness,
+                  slabRebarDia,
+                  footingP,
+                  footingSbc,
+                  footingConcreteGrade,
+                  footingRebarDia,
+                  footingDepth,
+                  foundationType,
+                  isolatedWidthManual,
+                  stripWidthManual,
+                  raftLengthManual,
+                  raftWidthManual,
+                  concreteRate,
+                  rebarRate,
+                  structuralSteelRate,
+                  customFoundationBbsOverride: syncedFoundationOverride || undefined,
+                }).bbsRows
+              }
+              rates={{ concreteRate, rebarRate, structuralSteelRate }}
               onTransferMaterialToStructural={(mat) => {
                 setMaterials((prev) => (prev.some((m) => m.id === mat.id) ? prev.map((m) => (m.id === mat.id ? mat : m)) : [...prev, mat]));
               }}
@@ -3903,6 +4035,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           setSelectedSlabId={setSelectedSlabId}
           slabs={slabs}
           onUpdateSlab={handleUpdateSlab}
+          onAutoDesignSlabs={handleAutoDesignSlabs}
           setGridSettings={setGridSettings}
           onUpdateJoint={handleUpdateJoint}
           onUpdateFrame={handleUpdateFrame}
@@ -4006,6 +4139,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             joints,
             frames,
             slabs,
+            loadCases,
             materials,
             sections,
             results,
@@ -5081,6 +5215,39 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                         </div>
                       </div>
 
+                      {/* BIM-Synced Multi-Discipline BOQ Snapshot */}
+                      {(() => {
+                        const reportBimModel = buildBimModel({
+                          joints, frames, slabs, materials, sections, results, gridSettings, fdnReport,
+                          footingDepthMm: footingDepth,
+                          archElements: bimArchElements,
+                          importedElements: bimImportedElements,
+                          bimMaterials,
+                          assemblies: bimAssemblies,
+                          targetLod: 400,
+                          bbsRows,
+                          rates: { concreteRate, rebarRate, structuralSteelRate },
+                        });
+                        const reportBimBoq = buildBimBoqReport(
+                          reportBimModel,
+                          bbsRows,
+                          { concreteRate, rebarRate, structuralSteelRate }
+                        );
+                        return (
+                          <div className="bg-emerald-50/60 border border-emerald-200 rounded-sm p-2.5 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                            <div>
+                              <span className="font-bold text-emerald-900 uppercase">BIM-Synced BOQ Rollup (LOD 400): </span>
+                              <span className="font-mono text-slate-700">
+                                Concrete {reportBimBoq.totalConcreteNetM3.toFixed(2)} m³ · Rebar {reportBimBoq.totalRebarNetKg.toFixed(0)} kg ({reportBimBoq.rebarSource}) · Steel {reportBimBoq.structuralSteelKg.toFixed(0)} kg · GFA {reportBimBoq.totalGrossFloorAreaM2.toFixed(1)} m² · Carbon {(reportBimBoq.totalEmbodiedCarbonKgCO2e / 1000).toFixed(2)} tCO₂e
+                              </span>
+                            </div>
+                            <div className="font-mono font-bold text-emerald-900">
+                              All-Discipline Est.: ₹{Math.round(reportBimBoq.grandTotalCostINR).toLocaleString('en-IN')}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       {/* Detailed BOQ schedule complying with IS-1200 & CPWD Specifications */}
                       <div className="border border-[#D1D1D1] rounded-sm overflow-hidden">
                         <table className="w-full text-left text-[11px] font-mono">
@@ -5327,9 +5494,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                         results={results}
                         bbsRows={bbsRows}
                         fdnReport={fdnReport}
-                        slabLx={slabLx}
-                        slabLy={slabLy}
-                        slabThickness={slabThickness}
+                        slabLx={slabDesign.shortSpan}
+                        slabLy={slabDesign.longSpan}
+                        slabThickness={slabDesign.thicknessMm}
+                        slabDesign={slabDesign}
+                        concreteGrade={rcDesignSpecs.concreteGrade}
+                        steelGrade={rcDesignSpecs.steelGrade}
+                        ductileIS13920={Boolean(rcDesignSpecs.ductileIS13920)}
                         footingDepth={footingDepth}
                         footingRebarDia={footingRebarDia}
                         clearCoverBeam={rcDesignSpecs.clearCoverBeam}

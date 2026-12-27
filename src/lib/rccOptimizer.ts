@@ -221,13 +221,22 @@ function getOrCreateRccSection(
   depthM: number,
   memberType: Frame['type']
 ): Section {
-  const existing = curSections.find(
-    (s) =>
-      s.materialId === material.id &&
-      s.shape === shape &&
-      Math.abs(s.width - widthM) < 0.002 &&
-      Math.abs(s.depth - depthM) < 0.002
-  );
+  const isBeamMember = memberType === 'Beam';
+  const existing = curSections.find((s) => {
+    if (
+      s.materialId !== material.id ||
+      s.shape !== shape ||
+      Math.abs(s.width - widthM) >= 0.002 ||
+      Math.abs(s.depth - depthM) >= 0.002
+    ) {
+      return false;
+    }
+    const lowerName = (s.name || '').toLowerCase();
+    // Never assign a section labeled "Beam" to a Column or "Col" to a Beam
+    if (isBeamMember && (lowerName.includes('col') || lowerName.includes('brace'))) return false;
+    if (!isBeamMember && lowerName.includes('beam')) return false;
+    return true;
+  });
   if (existing) return existing;
 
   const gradeTag = `M${Math.round(material.f_yield_or_c)}`;
@@ -445,6 +454,7 @@ export function optimizeRccStructure(params: {
         let maxRatio = 0;
         let maxMomentZ = 0;
         let maxMomentY = 0;
+        let allDeflPass = true;
         const testFrame = testOverrides !== undefined ? { ...f, rcOverrides: testOverrides } : f;
         for (const cr of checkCases) {
           const ff = cr.frameForces[f.id];
@@ -473,9 +483,10 @@ export function optimizeRccStructure(params: {
             }
           );
           if (d.ratio > maxRatio) maxRatio = d.ratio;
+          if (d.deflectionPass === false) allDeflPass = false;
           if (cutoffRatio !== undefined && maxRatio > cutoffRatio) break;
         }
-        return { maxRatio, maxMomentZ, maxMomentY };
+        return { maxRatio, maxMomentZ, maxMomentY, allDeflPass };
       };
 
       const curCheck = checkCases.length > 0 ? evalSection(curSect, curMat) : { maxRatio: currentDesign.ratio, maxMomentZ: 0, maxMomentY: 0 };
@@ -492,6 +503,10 @@ export function optimizeRccStructure(params: {
       }
 
       const isDuctile = Boolean(f.rcOverrides?.ductileIS13920 ?? designSpecs?.ductileIS13920);
+      const userAllowedCouplers = Boolean(f.rcOverrides?.useCouplersIS16172);
+      // Respect IS 13920:2016 Cl. 7.1 (4.0% max for ductile frames) and IS 456 Cl. 26.5.3.1 (4.0% standard lapped zone).
+      // Never silently force IS 16172 mechanical couplers unless explicitly enabled by the engineer on that member.
+      const maxColAllowedPct = userAllowedCouplers ? 6.0 : 4.0;
       const isCircular = curSect.shape === 'Circular';
       const curArea = isCircular
         ? (Math.PI * curSect.depth * curSect.depth) / 4
@@ -529,11 +544,10 @@ export function optimizeRccStructure(params: {
             });
           }
         } else {
-          // Stage 1a: normal lapped zone (<= 4.0%), Stage 1b: IS 16172 couplers (<= 6.0% per IS 456 Amd. 5 / IS 13920 Cl. 7.1)
-          const couplerSteps: Array<{ pct: number; couplers: boolean }> = [
-            { pct: 4.0, couplers: false },
-            { pct: 6.0, couplers: true },
-          ];
+          // Standard lapped zone (<= 4.0%); only allow 6.0% if the engineer explicitly enabled IS 16172 couplers on this member.
+          const couplerSteps: Array<{ pct: number; couplers: boolean }> = userAllowedCouplers
+            ? [{ pct: 4.0, couplers: false }, { pct: 6.0, couplers: true }]
+            : [{ pct: 4.0, couplers: false }];
           const bestTieDia = minDimMm >= 900 ? 16 : minDimMm >= 600 ? 12 : minDimMm >= 400 ? 12 : 10;
           const bestTieLegs = minDimMm >= 900 ? 8 : minDimMm >= 400 ? 6 : 4;
           const practicalBar = pickPracticalBarDia(minDimMm, 'Column', baseBarDia);
@@ -594,7 +608,7 @@ export function optimizeRccStructure(params: {
           }
         }
       }
-      const maxColSteelFrac = 0.06; // IS 456 Cl. 26.5.3.1 (w/ IS 16172 couplers)
+      const maxColSteelFrac = maxColAllowedPct / 100; // 4.0% standard/IS 13920; 6.0% only when user enables IS 16172 couplers
       const wsdSigmaSc = fySteel <= 250 ? 130 : 190;
       const getWsdSigmaCc = (fc: number) =>
         fc <= 15 ? 4.0
@@ -616,18 +630,22 @@ export function optimizeRccStructure(params: {
         }
       }
 
-      // STAGE 2: Upgrade concrete grade (IS 456 M20–M60, IS 10262/IS 16700 HSC M65–M100) inside EXISTING section size!
+      // STAGE 2: Upgrade concrete grade inside EXISTING section size — capped at standard M40 (IS 456)
+      // so normal G+1..G+10 buildings resize columns realistically instead of jumping to M80/M100!
+      // (High-strength grades M45–M100 remain available in Stage 3 once larger standard sizes are checked.)
+      const stage2GradeCap = Math.max(40, curMat.f_yield_or_c);
       if (!chosen && !allowDownsize && allowGradeUpgrade && gradeCandidates.length > 1) {
         const curOv: Frame['rcOverrides'] = {
           ...(f.rcOverrides || {}),
           mainBarDia: pickPracticalBarDia(curMinDimMm, f.type, baseBarDia),
           stirrupDia: Math.max(baseStirrupDia, f.type === 'Column' && curMinDimMm >= 600 ? 12 : baseStirrupDia),
           stirrupLegs: Math.max(baseStirrupLegs, curMinDimMm >= 600 ? 6 : curMinDimMm >= 300 ? 4 : baseStirrupLegs),
-          maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : 6.0,
-          useCouplersIS16172: f.type === 'Column' ? true : undefined,
+          maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : maxColAllowedPct,
+          useCouplersIS16172: f.type === 'Column' && userAllowedCouplers ? true : undefined,
         };
         for (let gIdx = 1; gIdx < gradeCandidates.length; gIdx++) {
           const fck = gradeCandidates[gIdx];
+          if (fck > stage2GradeCap) break;
           if (f.type === 'Column' && maxPuCompKN > 0) {
             const agMm2 = curArea * 1e6;
             const pMaxCapKN = isConcreteWSD
@@ -708,6 +726,12 @@ export function optimizeRccStructure(params: {
           ? candidates
           : candidates.filter((cand) => cand.area >= curArea * 0.98);
 
+        // Beams: designEngine sizes Ast tightly around Mu_design (so passing beams naturally sit at ~0.92-0.999);
+        // requiring <= 0.88 forces absurdly deep beams (e.g. 600x1500) solely to trigger astMin rounding!
+        // Require <= 1.00 (and prefer deflection-passing L/d!). Columns keep modest margin (<= 0.94) for redistribution.
+        const acceptLimit = f.type === 'Beam' ? 1.0 : Math.min(1.0, Math.max(targetMaxRatio, 0.94));
+        let firstStrengthPass: Pick | null = null;
+
         for (let gIdx = 0; gIdx < gradeCandidates.length; gIdx++) {
           const fck = gradeCandidates[gIdx];
           const testMat: Material =
@@ -741,8 +765,8 @@ export function optimizeRccStructure(params: {
               mainBarDia: pickPracticalBarDia(candMinDimMm, f.type, baseBarDia),
               stirrupDia: Math.max(baseStirrupDia, f.type === 'Column' && candMinDimMm >= 900 ? 16 : candMinDimMm >= 600 ? 12 : baseStirrupDia),
               stirrupLegs: Math.max(baseStirrupLegs, candMinDimMm >= 900 ? 8 : candMinDimMm >= 600 ? 6 : candMinDimMm >= 400 ? 4 : baseStirrupLegs),
-              maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : 6.0,
-              useCouplersIS16172: f.type === 'Column' ? true : undefined,
+              maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : maxColAllowedPct,
+              useCouplersIS16172: f.type === 'Column' && userAllowedCouplers ? true : undefined,
             };
             const testSect: Section = {
               id: curSect.id,
@@ -752,16 +776,21 @@ export function optimizeRccStructure(params: {
               width: cand.w,
               depth: cand.d,
             };
-            const cutoff = bestFallback ? Math.max(targetMaxRatio, bestFallback.ratio) : undefined;
-            const { maxRatio } = evalSection(testSect, testMat, candOv, cutoff);
-            trackPick({ shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio, rcOverrides: candOv });
-            if (maxRatio <= targetMaxRatio) {
-              chosen = { shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio, rcOverrides: candOv };
-              break;
+            const cutoff = bestFallback ? Math.max(acceptLimit, bestFallback.ratio) : undefined;
+            const { maxRatio, allDeflPass } = evalSection(testSect, testMat, candOv, cutoff);
+            const pick: Pick = { shape: cand.shape, w: cand.w, d: cand.d, fck, ratio: maxRatio, rcOverrides: candOv };
+            trackPick(pick);
+            if (maxRatio <= acceptLimit) {
+              if (f.type !== 'Beam' || allDeflPass) {
+                chosen = pick;
+                break;
+              }
+              if (!firstStrengthPass) firstStrengthPass = pick;
             }
           }
           if (chosen) break;
         }
+        if (!chosen && firstStrengthPass) chosen = firstStrengthPass;
       }
 
       const finalPick =
