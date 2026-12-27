@@ -452,7 +452,7 @@ function SelectField<T extends string | number>({
           const match = options.find((o) => String(o.value) === e.target.value);
           if (match) onChange(match.value);
         }}
-        className="w-full h-6 px-1 text-[11px] font-mono bg-white border border-[#D1D1D1] rounded focus:outline-none focus:border-[#004A99]"
+        className="w-full min-h-[26px] px-1 py-0.5 text-[10.5px] leading-tight font-mono bg-white border border-[#D1D1D1] rounded focus:outline-none focus:border-[#004A99] truncate"
       >
         {options.map((o) => (
           <option key={String(o.value)} value={String(o.value)}>
@@ -1146,7 +1146,7 @@ export function IsolatedPadView({
               <SelectField
                 label="Support Joint (Model)"
                 value={selectedJointId ?? supportOptions[0].id}
-                options={supportOptions.map((o) => ({ value: o.id, label: `${o.label} (${fmt(o.P_kN, 0)} kN)` }))}
+                options={supportOptions.map((o) => ({ value: o.id, label: o.label }))}
                 onChange={onSelectJoint}
               />
             ) : (
@@ -3140,7 +3140,7 @@ export function RaftMatView({
       {/* LEFT PANEL: Mesh, Contours & Column Table */}
       <div className="flex flex-col gap-2 min-w-0">
         <SectionCard
-          title="Raft / Mat Parameters (IS 2950)"
+          title="Raft / Mat (IS 2950)"
           icon={<Grid className="w-3.5 h-3.5" />}
           right={<StatusBadge status={result.overallStatus} />}
         >
@@ -3310,7 +3310,7 @@ export function RaftMatView({
           bodyClassName="p-0"
         >
           <div className="max-h-72 overflow-y-auto overflow-x-auto">
-            <table className="w-full text-[9.5px] font-mono border-collapse">
+            <table className="w-full min-w-[300px] text-[9px] font-mono border-collapse">
               <thead className="bg-[#F3F3F3] border-b border-[#D1D1D1] sticky top-0 z-10 text-slate-600">
                 <tr>
                   <th className="py-1 px-1 text-left">ID</th>

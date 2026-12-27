@@ -272,12 +272,12 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       }
       return {
         id: j.id,
-        label: `${j.id} (${j.x.toFixed(1)}m, ${(j.z || 0).toFixed(1)}m) — ${Math.round(P)} kN`,
-        P_kN: P,
-        Mx_kNm: Mx,
-        Mz_kNm: Mz,
-        Hx_kN: Hx,
-        Hz_kN: Hz,
+        label: `${j.id} (${j.x.toFixed(1)},${(j.z || 0).toFixed(1)}m) — ${Math.round(P)} kN`,
+        P_kN: Number(P.toFixed(1)),
+        Mx_kNm: Number(Mx.toFixed(1)),
+        Mz_kNm: Number(Mz.toFixed(1)),
+        Hx_kN: Number(Hx.toFixed(1)),
+        Hz_kN: Number(Hz.toFixed(1)),
       };
     });
   }, [supportJoints, results, serviceCaseEntries, serviceReactionScale, footingP]);
@@ -473,7 +473,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
               key={t.id}
               id={`fdn-studio-tab-${t.id}`}
               onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1 px-2 py-1 rounded-sm text-[9.5px] font-bold cursor-pointer transition whitespace-nowrap ${
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-sm text-[9px] font-bold cursor-pointer transition whitespace-nowrap ${
                 tab === t.id
                   ? 'bg-[#004A99] text-white shadow-xs'
                   : 'text-slate-700 hover:bg-white'
@@ -482,7 +482,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
               {t.icon}
               <span>{t.label}</span>
               <span
-                className={`text-[8px] font-mono px-1 rounded hidden 2xl:inline ${
+                className={`text-[8px] font-mono px-1 rounded hidden min-[1650px]:inline ${
                   tab === t.id ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
                 }`}
               >
@@ -492,19 +492,19 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[9.5px] font-mono shrink-0 text-slate-600">
+        <div className="flex items-center gap-1 text-[9px] font-mono shrink-0 text-slate-600">
           {syncFlash && (
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-sans font-bold">
-              <CheckCircle2 className="w-3 h-3" /> {syncFlash}
+            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-sans font-bold max-w-[190px] truncate">
+              <CheckCircle2 className="w-3 h-3 shrink-0" /> {syncFlash}
             </span>
           )}
           {activeOverrideLabel && !syncFlash && (
-            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-              BOQ: <b>{activeOverrideLabel.slice(0, 22)}</b>
+            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 max-w-[140px]">
+              <span className="truncate">BOQ: <b>{activeOverrideLabel}</b></span>
               {onSyncFoundationTakeoff && (
                 <button
                   onClick={() => onSyncFoundationTakeoff(null)}
-                  className="hover:text-rose-700 cursor-pointer"
+                  className="hover:text-rose-700 cursor-pointer shrink-0"
                   title="Clear synced Foundation Studio override from Master BOQ"
                 >
                   <X className="w-3 h-3" />
@@ -512,13 +512,13 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
               )}
             </span>
           )}
-          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200">
-            Sup: <b>{supportJoints.length}</b>
+          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 whitespace-nowrap">
+            Sup:<b>{supportJoints.length}</b>
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-[#E8F0FE] text-[#004A99] border border-[#B8D1F3]">
-            SBC: <b>{soil.presumedSbc_kPa ?? footingSbc}</b>
+          <span className="px-1.5 py-0.5 rounded bg-[#E8F0FE] text-[#004A99] border border-[#B8D1F3] whitespace-nowrap">
+            SBC:<b>{soil.presumedSbc_kPa ?? footingSbc}</b>
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200">
+          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 whitespace-nowrap">
             M{footingConcreteGrade}/Fe{rcSteelGrade}
           </span>
         </div>

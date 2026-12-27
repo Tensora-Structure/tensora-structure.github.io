@@ -2207,7 +2207,7 @@ export function SlopedRetainingView({
   const [sfCover, setSfCover] = useState<number>(50);
   const [sfDiaX, setSfDiaX] = useState<number>(16);
   const [sfDiaZ, setSfDiaZ] = useState<number>(16);
-  const [sfP, setSfP] = useState<number>(Math.max(100, initialP));
+  const [sfP, setSfP] = useState<number>(Math.max(100, Math.round(initialP)));
   const [sfMx, setSfMx] = useState<number>(35);
   const [sfMz, setSfMz] = useState<number>(25);
   const [sfHx, setSfHx] = useState<number>(15);
@@ -2394,7 +2394,7 @@ export function SlopedRetainingView({
 
     const worldXMin = -0.8;
     const worldXMax = g.baseWidth_m + Math.max(2.6, g.H_prime_m * 0.55);
-    const worldYMin = -Math.max(1.2, keyDepthM + 1.0);
+    const worldYMin = -Math.max(1.5, keyDepthM + 1.35);
     const worldYMax = g.H_prime_m + 0.9;
     const pad = 28;
     const sc = Math.min((W - 2 * pad) / (worldXMax - worldXMin), (H - 2 * pad) / (worldYMax - worldYMin));
@@ -3308,6 +3308,14 @@ export function SlopedRetainingView({
                 >
                   H = {fmt(rwSvg.g.H_total_m, 2)} m
                 </text>
+                <rect
+                  x={rwSvg.sx(rwSvg.g.baseWidth_m / 2) - 34}
+                  y={rwSvg.sy(rwSvg.baseThickM / 2) - 6.5}
+                  width="68"
+                  height="13"
+                  rx="2"
+                  fill="rgba(255,255,255,0.88)"
+                />
                 <text x={rwSvg.sx(rwSvg.g.baseWidth_m / 2)} y={rwSvg.sy(rwSvg.baseThickM / 2) + 3} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0F172A">
                   B = {fmt(rwSvg.g.baseWidth_m, 2)} m
                 </text>
