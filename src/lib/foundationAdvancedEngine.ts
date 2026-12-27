@@ -3093,6 +3093,67 @@ export function designSlopedFootingIS456(input: SlopedFootingInput): SlopedFooti
   };
 }
 
+/**
+ * Optimizes a sloped / trapezoidal pad footing (plan dimensions, pedestal depth,
+ * edge thickness, bar diameters, and concrete grade) until all IS 456 / IS 6403 checks PASS.
+ */
+export function optimizeSlopedFootingIS456(input: SlopedFootingInput): {
+  input: SlopedFootingInput;
+  result: SlopedFootingResult;
+} {
+  const aspect = clamp(input.L_m / Math.max(0.5, input.B_m), 0.6, 2.0);
+  const baseFck = Math.max(20, input.fck_MPa);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 50].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const diaTiers = Array.from(new Set([Math.max(input.barDiaX_mm, input.barDiaZ_mm), 12, 16, 20, 25])).sort((a, b) => a - b);
+  const startB = Math.max(input.colH_mm / 1000 + 0.6, input.B_m - 0.2);
+
+  let bestInput = input;
+  let bestResult = designSlopedFootingIS456(input);
+  let bestRatio = Math.max(...bestResult.checks.map((c) => c.ratio), bestResult.overallStatus === 'PASS' ? 0 : 99);
+  if (bestResult.overallStatus === 'PASS') return { input: bestInput, result: bestResult };
+
+  for (const fck_MPa of fckTiers) {
+    for (const barDia of diaTiers) {
+      for (let bStep = 0; bStep < 32; bStep++) {
+        const B_m = Number((startB + bStep * 0.2).toFixed(2));
+        const L_m = Number(Math.max(input.colB_mm / 1000 + 0.6, B_m * aspect).toFixed(2));
+        if (B_m > 10 || L_m > 10) break;
+        for (let totalDepth_mm = Math.max(400, input.totalDepth_mm); totalDepth_mm <= 1800; totalDepth_mm += 50) {
+          for (const edgeDepth_mm of [Math.max(200, input.edgeDepth_mm), Math.max(250, Math.round(totalDepth_mm * 0.4 / 25) * 25), Math.max(300, Math.round(totalDepth_mm * 0.5 / 25) * 25)]) {
+            const trial: SlopedFootingInput = {
+              ...input,
+              L_m,
+              B_m,
+              totalDepth_mm,
+              edgeDepth_mm: Math.min(totalDepth_mm - 50, edgeDepth_mm),
+              fck_MPa,
+              barDiaX_mm: barDia,
+              barDiaZ_mm: barDia,
+              cover_mm: Math.max(50, input.cover_mm),
+            };
+            const res = designSlopedFootingIS456(trial);
+            if (res.overallStatus === 'PASS') {
+              return { input: trial, result: res };
+            }
+            const maxR = Math.max(...res.checks.map((c) => c.ratio));
+            if (maxR < bestRatio) {
+              bestRatio = maxR;
+              bestInput = trial;
+              bestResult = res;
+            }
+            const geoFail = res.checks.some((c) => (c.id === 'sf-sbc' || c.id === 'sf-settlement') && c.status === 'FAIL');
+            if (geoFail) break;
+          }
+          if (bestResult.checks.some((c) => (c.id === 'sf-sbc' || c.id === 'sf-settlement') && c.status === 'FAIL') && totalDepth_mm >= 650) {
+            break;
+          }
+        }
+      }
+    }
+  }
+  return { input: bestInput, result: bestResult };
+}
+
 // ---------------------------------------------------------------------------
 // 4. CANTILEVER RETAINING WALL DESIGNER — IS 14458 (PT 1 & 2):1998 + IS 1893 PT 3
 // ---------------------------------------------------------------------------
@@ -3821,6 +3882,104 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
     checks,
     overallStatus: checks.every((c) => c.status !== 'FAIL') ? 'PASS' : 'FAIL',
   };
+}
+
+/**
+ * Optimizes a cantilever retaining wall (stem thickness, base width, toe projection,
+ * base thickness for Ld anchorage, shear key depth for sliding, and concrete grade)
+ * until ALL static & seismic IS 14458 / IS 456 / IS 1893 checks PASS.
+ */
+export function optimizeRetainingWallIS14458(input: RetainingWallInput): {
+  input: RetainingWallInput;
+  result: RetainingWallResult;
+} {
+  let bestInput = input;
+  let bestResult = designRetainingWallIS14458(input);
+  if (bestResult.overallStatus === 'PASS') return { input: bestInput, result: bestResult };
+
+  let bestRatio = Math.max(...bestResult.checks.map((c) => c.ratio));
+  const H = Math.max(1.0, input.stemHeight_m);
+  const baseFck = Math.max(20, input.fck_MPa);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+
+  const baseWMin = Math.max(input.baseWidth_m, Number((0.55 * H).toFixed(2)));
+  const baseWMax = Number((1.45 * H).toFixed(2));
+  const keyDepths = Array.from(new Set([input.shearKeyDepth_mm ?? 0, 450, 750, 1050, 1350, 1650])).sort((a, b) => a - b);
+
+  for (const fck_MPa of fckTiers) {
+    for (let baseThk_mm = Math.max(350, input.baseThk_mm); baseThk_mm <= 1200; baseThk_mm += 50) {
+      for (let stemBotThk_mm = Math.max(input.stemTopThk_mm, input.stemBotThk_mm); stemBotThk_mm <= 1400; stemBotThk_mm += 50) {
+        // Quick stem-only check first to skip wasting base sweeps when stem itself fails
+        const stemProbe = designRetainingWallIS14458({
+          ...input,
+          fck_MPa,
+          baseThk_mm,
+          stemBotThk_mm,
+          baseWidth_m: baseWMin,
+          toeProj_m: Number((0.28 * baseWMin).toFixed(2)),
+          shearKeyDepth_mm: keyDepths[keyDepths.length - 1],
+        });
+        if (stemProbe.overallStatus === 'PASS') {
+          return {
+            input: {
+              ...input,
+              fck_MPa,
+              baseThk_mm,
+              stemBotThk_mm,
+              baseWidth_m: baseWMin,
+              toeProj_m: Number((0.28 * baseWMin).toFixed(2)),
+              shearKeyDepth_mm: keyDepths[keyDepths.length - 1],
+            },
+            result: stemProbe,
+          };
+        }
+        const stemFail = stemProbe.checks.some(
+          (c) => (c.id === 'rw-stem-flex' || c.id === 'rw-stem-shear' || c.id === 'rw-stem-cw' || c.id === 'rw-stem-ld' || c.id === 'rw-stem-mid') && c.status === 'FAIL'
+        );
+        if (stemFail) {
+          const r = Math.max(...stemProbe.checks.map((c) => c.ratio));
+          if (r < bestRatio) {
+            bestRatio = r;
+            bestInput = { ...input, fck_MPa, baseThk_mm, stemBotThk_mm };
+            bestResult = stemProbe;
+          }
+          // If stem Ld failed, must deepen baseThk_mm or raise fck_MPa
+          if (stemProbe.checks.some((c) => c.id === 'rw-stem-ld' && c.status === 'FAIL')) break;
+          continue;
+        }
+
+        for (let baseWidth_m = baseWMin; baseWidth_m <= baseWMax; baseWidth_m = Number((baseWidth_m + 0.2).toFixed(2))) {
+          for (const toeFrac of [0.25, 0.32, 0.38]) {
+            const toeProj_m = Number((baseWidth_m * toeFrac).toFixed(2));
+            for (const shearKeyDepth_mm of keyDepths) {
+              const trial: RetainingWallInput = {
+                ...input,
+                fck_MPa,
+                baseThk_mm,
+                stemBotThk_mm,
+                baseWidth_m,
+                toeProj_m,
+                shearKeyDepth_mm,
+                shearKeyThk_mm: Math.max(300, input.shearKeyThk_mm ?? 350),
+              };
+              const res = designRetainingWallIS14458(trial);
+              if (res.overallStatus === 'PASS') {
+                return { input: trial, result: res };
+              }
+              const maxR = Math.max(...res.checks.map((c) => c.ratio));
+              if (maxR < bestRatio) {
+                bestRatio = maxR;
+                bestInput = trial;
+                bestResult = res;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { input: bestInput, result: bestResult };
 }
 
 // ---------------------------------------------------------------------------

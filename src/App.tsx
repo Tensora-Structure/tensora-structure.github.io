@@ -3492,15 +3492,49 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               activeOverrideLabel={syncedFoundationOverride?.label ?? null}
               onSyncFoundationTakeoff={setSyncedFoundationOverride}
               onSyncToApp={(vals) => {
-                if (vals.sbc !== undefined) setFootingSbc(Math.max(25, Math.round(vals.sbc)));
-                if (vals.depthMm !== undefined) setFootingDepth(Math.max(200, Math.round(vals.depthMm)));
-                if (vals.fck !== undefined) setFootingConcreteGrade(Math.max(20, Math.round(vals.fck)));
-                if (vals.rebarDia !== undefined) setFootingRebarDia(Math.max(10, Math.round(vals.rebarDia)));
-                if (vals.foundationType !== undefined) setFoundationType(vals.foundationType);
-                if (vals.isolatedWidthM !== undefined) setIsolatedWidthManual(Math.max(0.5, Number(vals.isolatedWidthM.toFixed(2))));
-                if (vals.stripWidthM !== undefined) setStripWidthManual(Math.max(0.5, Number(vals.stripWidthM.toFixed(2))));
-                if (vals.raftLengthM !== undefined) setRaftLengthManual(Math.max(1.0, Number(vals.raftLengthM.toFixed(2))));
-                if (vals.raftWidthM !== undefined) setRaftWidthManual(Math.max(1.0, Number(vals.raftWidthM.toFixed(2))));
+                const nextSbc = vals.sbc !== undefined ? Math.max(25, Math.round(vals.sbc)) : footingSbc;
+                let nextDepth = vals.depthMm !== undefined ? Math.max(200, Math.round(vals.depthMm)) : footingDepth;
+                const nextFck = vals.fck !== undefined ? Math.max(20, Math.round(vals.fck)) : footingConcreteGrade;
+                const nextDia = vals.rebarDia !== undefined ? Math.max(10, Math.round(vals.rebarDia)) : footingRebarDia;
+                const nextType = vals.foundationType !== undefined ? vals.foundationType : foundationType;
+                const supCount = joints.filter((j) => j.support && j.support !== 'Free').length;
+
+                let nextIsoW = vals.isolatedWidthM !== undefined
+                  ? (supCount > 1 ? 0 : Math.max(0.5, Number(vals.isolatedWidthM.toFixed(2))))
+                  : isolatedWidthManual;
+                const nextStripW = vals.stripWidthM !== undefined ? Math.max(0.5, Number(vals.stripWidthM.toFixed(2))) : stripWidthManual;
+                const nextRaftL = vals.raftLengthM !== undefined ? Math.max(1.0, Number(vals.raftLengthM.toFixed(2))) : raftLengthManual;
+                const nextRaftW = vals.raftWidthM !== undefined ? Math.max(1.0, Number(vals.raftWidthM.toFixed(2))) : raftWidthManual;
+
+                // Ensure main-model foundationEngine also satisfies bearing, 1-way & punching shear across all supports
+                if (supCount > 0 && (nextType === 'Isolated' || nextType === 'Strip' || nextType === 'Raft')) {
+                  for (let step = 0; step < 20; step++) {
+                    const chk = calculateFoundationDesign(
+                      joints, frames, results, footingP, nextSbc, nextFck, nextDia, nextDepth,
+                      nextType, nextIsoW, nextStripW, nextRaftL, nextRaftW, sections, rcSteelGrade
+                    );
+                    const anyFail = nextType === 'Isolated'
+                      ? chk.isolated.designs.some((d) => d.overallStatus === 'FAIL')
+                      : nextType === 'Strip'
+                        ? chk.strip.designs.some((d) => d.overallStatus === 'FAIL')
+                        : chk.raft.overallStatus === 'FAIL';
+                    if (!anyFail) break;
+                    nextDepth = Math.min(2200, nextDepth + 50);
+                    if (supCount === 1 && nextType === 'Isolated' && chk.isolated.designs[0]?.sbcStatus === 'FAIL' && nextIsoW > 0) {
+                      nextIsoW = Number((nextIsoW + 0.1).toFixed(2));
+                    }
+                  }
+                }
+
+                setFootingSbc(nextSbc);
+                setFootingDepth(nextDepth);
+                setFootingConcreteGrade(nextFck);
+                setFootingRebarDia(nextDia);
+                setFoundationType(nextType);
+                setIsolatedWidthManual(nextIsoW);
+                setStripWidthManual(nextStripW);
+                setRaftLengthManual(nextRaftL);
+                setRaftWidthManual(nextRaftW);
               }}
               onBackToModel={() => setViewMode('Model')}
             />

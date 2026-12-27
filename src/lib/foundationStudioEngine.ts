@@ -1642,6 +1642,12 @@ export interface PadFootingResult {
   profileZ: SectionProfilePoint[];
   checks: FoundationCheckItem[];
   overallStatus: 'PASS' | 'FAIL';
+  optimizedParams?: {
+    fck_MPa: number;
+    barDiaX_mm: number;
+    barDiaZ_mm: number;
+    soilAbove_m: number;
+  };
 }
 
 /**
@@ -2349,11 +2355,19 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
       ? clamp(input.L_m / input.B_m, 0.5, 2.5)
       : clamp(input.colB_mm / Math.max(100, input.colH_mm), 0.75, 1.5);
 
+  const baseFck = Math.max(20, input.fck_MPa ?? 25);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const baseDiaX = input.barDiaX_mm ?? 12;
+  const baseDiaZ = input.barDiaZ_mm ?? 12;
+  const diaTiers = Array.from(new Set([Math.max(baseDiaX, baseDiaZ), 12, 16, 20, 25].filter((d) => d >= Math.min(baseDiaX, baseDiaZ)))).sort((a, b) => a - b);
+  const baseSoilAbove = input.soilAbove_m ?? 0.9;
+  const embedTiers = [baseSoilAbove, baseSoilAbove + 0.4, baseSoilAbove + 0.8, baseSoilAbove + 1.4];
+
   const probeSbc = computeIS6403BearingCapacity(
     input.soil,
     1.5,
     1.5,
-    input.Df_m ?? (input.soilAbove_m ?? 0.9) + 0.45
+    input.Df_m ?? baseSoilAbove + 0.45
   ).qAllowableUsed;
   const estArea = (maxP * 1.15) / Math.max(25, probeSbc);
   const startB = Math.max(input.colH_mm / 1000 + 0.4, Math.sqrt(estArea / aspect) * 0.9);
@@ -2362,41 +2376,76 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
   let bestFallback: PadFootingResult | null = null;
   let bestFailRatio = Infinity;
 
-  for (let step = 0; step < 30; step++) {
-    const B = roundUp(startB + step * 0.1, 0.1);
-    const L = Math.max(input.colB_mm / 1000 + 0.4, roundUp(B * aspect, 0.1));
-    if (B > 12 || L > 12) break;
+  const trySearch = (fck_MPa: number, barDia: number, soilAbove_m: number, maxDim: number, maxD: number) => {
+    const dfBase = input.Df_m !== undefined ? Math.max(input.Df_m, soilAbove_m + 0.35) : undefined;
+    for (let step = 0; step < 50; step++) {
+      const B = roundUp(startB + step * 0.15, 0.1);
+      const L = Math.max(input.colB_mm / 1000 + 0.4, roundUp(B * aspect, 0.1));
+      if (B > maxDim || L > maxDim) break;
 
-    for (let D = 250; D <= 1800; D += 50) {
-      const trial: PadFootingInput = {
-        ...input,
-        L_m: L,
-        B_m: B,
-        D_mm: D,
-        cover_mm: Math.max(50, input.cover_mm ?? 50),
-      };
-      const res = designIsolatedPadIS456(trial);
-      const maxRatio = Math.max(...res.checks.map((c) => c.ratio));
+      for (let D = 250; D <= maxD; D += 50) {
+        const trial: PadFootingInput = {
+          ...input,
+          L_m: L,
+          B_m: B,
+          D_mm: D,
+          fck_MPa,
+          barDiaX_mm: barDia,
+          barDiaZ_mm: barDia,
+          soilAbove_m,
+          Df_m: dfBase,
+          cover_mm: Math.max(50, input.cover_mm ?? 50),
+        };
+        const res = designIsolatedPadIS456(trial);
+        const maxRatio = Math.max(...res.checks.map((c) => c.ratio));
 
-      if (res.overallStatus === 'PASS') {
-        if (!bestPass || res.quantities.concreteVol_m3 < bestPass.quantities.concreteVol_m3) {
-          bestPass = res;
+        if (res.overallStatus === 'PASS') {
+          const decorated: PadFootingResult = {
+            ...res,
+            optimizedParams: { fck_MPa, barDiaX_mm: barDia, barDiaZ_mm: barDia, soilAbove_m },
+          };
+          if (!bestPass || decorated.quantities.concreteVol_m3 < bestPass.quantities.concreteVol_m3) {
+            bestPass = decorated;
+          }
+          break;
         }
-        break; // thicker D only increases concrete volume for same L,B
-      }
-      if (maxRatio < bestFailRatio) {
-        bestFailRatio = maxRatio;
-        bestFallback = res;
+        if (maxRatio < bestFailRatio) {
+          bestFailRatio = maxRatio;
+          bestFallback = {
+            ...res,
+            optimizedParams: { fck_MPa, barDiaX_mm: barDia, barDiaZ_mm: barDia, soilAbove_m },
+          };
+        }
+
+        const geoFail = res.checks.some(
+          (c) => (c.id === 'pad-sbc' || c.id === 'pad-settlement' || c.id === 'pad-contact') && c.status === 'FAIL'
+        );
+        if (geoFail && D >= 450) break;
       }
 
-      // Stop sweeping D if bearing/settlement/sliding/overturning fail (changing D won't fix plan area)
-      const geoFail = res.checks.some(
-        (c) => (c.id === 'pad-sbc' || c.id === 'pad-settlement' || c.id === 'pad-contact') && c.status === 'FAIL'
-      );
-      if (geoFail && D >= 400) break;
+      if (bestPass && L * B * 0.25 > bestPass.quantities.concreteVol_m3) break;
     }
+  };
 
-    if (bestPass && L * B * 0.25 > bestPass.quantities.concreteVol_m3) break;
+  trySearch(fckTiers[0], Math.max(baseDiaX, baseDiaZ), baseSoilAbove, 12, 1800);
+  if (!bestPass) {
+    for (const fck of fckTiers) {
+      for (const dia of diaTiers) {
+        if (fck === fckTiers[0] && dia === Math.max(baseDiaX, baseDiaZ)) continue;
+        trySearch(fck, dia, baseSoilAbove, 12, 2000);
+        if (bestPass) break;
+      }
+      if (bestPass) break;
+    }
+  }
+  if (!bestPass) {
+    for (const emb of embedTiers.slice(1)) {
+      for (const fck of fckTiers.slice(-3)) {
+        trySearch(fck, Math.max(16, diaTiers[Math.min(1, diaTiers.length - 1)]), emb, 16, 2200);
+        if (bestPass) break;
+      }
+      if (bestPass) break;
+    }
   }
 
   return bestPass ?? bestFallback ?? designIsolatedPadIS456(input);
@@ -2504,6 +2553,13 @@ export interface CombinedFootingResult {
   bbsRows: BbsRow[];
   checks: FoundationCheckItem[];
   overallStatus: 'PASS' | 'FAIL';
+  optimizedParams?: {
+    fck_MPa: number;
+    barDiaX_mm: number;
+    barDiaZ_mm: number;
+    leftOverhang_m: number;
+    rightOverhang_m: number;
+  };
 }
 
 function designShearStirrups(
@@ -3066,40 +3122,93 @@ export function optimizeCombinedFootingLayout(input: CombinedFootingInput): Comb
     c1.colB_mm / 2000,
     Math.min(spacing - c2.colB_mm / 2000, (c2.P_kN * spacing + (c1.Mx_kNm ?? 0) + (c2.Mx_kNm ?? 0)) / pTot)
   );
-  const leftMin = c1.colB_mm / 2000;
-  const leftOH = Math.max(leftMin, input.leftOverhang_m ?? roundUp(Math.max(leftMin, 0.5), 0.1));
-  const L_ideal = 2 * (leftOH + xCog);
-  const rightMin = c2.colB_mm / 2000 + 0.15;
-  const rightOH = Math.max(rightMin, roundUp(L_ideal - leftOH - spacing, 0.1));
-  const L_try = leftOH + spacing + rightOH;
+  const leftMin = roundUp(c1.colB_mm / 2000 + 0.1, 0.05);
+  const rightMin = roundUp(c2.colB_mm / 2000 + 0.15, 0.05);
 
-  const probeSbc = computeIS6403BearingCapacity(input.soil, 2.0, L_try, input.Df_m ?? 1.5).qAllowableUsed;
-  const startB = Math.max(1.0, roundUp((pTot * 1.18) / Math.max(25, probeSbc * L_try), 0.1));
+  const leftCandidates = Array.from(
+    new Set([
+      roundUp(Math.max(leftMin, 0.45), 0.05),
+      roundUp(Math.max(leftMin, 0.8), 0.05),
+      roundUp(Math.max(leftMin, 1.2), 0.05),
+      roundUp(Math.max(leftMin, input.leftOverhang_m ?? 0.5), 0.05),
+    ])
+  ).sort((a, b) => a - b);
 
+  const baseFck = Math.max(20, input.fck_MPa ?? 25);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const baseDiaX = input.barDiaX_mm ?? 16;
+  const baseDiaZ = input.barDiaZ_mm ?? 12;
+  const diaPairs: Array<[number, number]> = [
+    [baseDiaX, baseDiaZ],
+    [16, 16],
+    [20, 16],
+    [25, 20],
+  ];
+
+  let bestPass: CombinedFootingResult | null = null;
   let bestFallback: CombinedFootingResult | null = null;
   let bestRatio = Infinity;
-  for (let bStep = 0; bStep < 25; bStep++) {
-    const B = roundUp(startB + bStep * 0.1, 0.1);
-    if (B > 8.0) break;
-    for (let D = 400; D <= 1600; D += 50) {
-      const res = designCombinedFootingIS456({
-        ...input,
-        leftOverhang_m: leftOH,
-        rightOverhang_m: rightOH,
-        B_m: B,
-        D_mm: D,
-      });
-      if (res.overallStatus === 'PASS') return res;
-      const maxR = Math.max(...res.checks.map((c) => c.ratio));
-      if (maxR < bestRatio) {
-        bestRatio = maxR;
-        bestFallback = res;
+
+  const tryPass = (fck_MPa: number, diaX: number, diaZ: number, leftOHList: number[], maxB: number, maxD: number) => {
+    for (const leftOH of leftOHList) {
+      const L_ideal = 2 * (leftOH + xCog);
+      const rightOH = Math.max(rightMin, roundUp(L_ideal - leftOH - spacing, 0.1));
+      const L_try = leftOH + spacing + rightOH;
+      const probeSbc = computeIS6403BearingCapacity(input.soil, 2.0, L_try, input.Df_m ?? 1.5).qAllowableUsed;
+      const startB = Math.max(1.2, roundUp((pTot * 1.15) / Math.max(25, probeSbc * L_try), 0.1));
+
+      for (let bStep = 0; bStep < 45; bStep++) {
+        const B = roundUp(startB + bStep * 0.2, 0.1);
+        if (B > maxB) break;
+        for (let D = 400; D <= maxD; D += 50) {
+          const res = designCombinedFootingIS456({
+            ...input,
+            leftOverhang_m: leftOH,
+            rightOverhang_m: rightOH,
+            B_m: B,
+            D_mm: D,
+            fck_MPa,
+            barDiaX_mm: diaX,
+            barDiaZ_mm: diaZ,
+          });
+          if (res.overallStatus === 'PASS') {
+            const decorated: CombinedFootingResult = {
+              ...res,
+              optimizedParams: { fck_MPa, barDiaX_mm: diaX, barDiaZ_mm: diaZ, leftOverhang_m: leftOH, rightOverhang_m: rightOH },
+            };
+            if (!bestPass || decorated.quantities.concreteVol_m3 < bestPass.quantities.concreteVol_m3) {
+              bestPass = decorated;
+            }
+            break;
+          }
+          const maxR = Math.max(...res.checks.map((c) => c.ratio));
+          if (maxR < bestRatio) {
+            bestRatio = maxR;
+            bestFallback = {
+              ...res,
+              optimizedParams: { fck_MPa, barDiaX_mm: diaX, barDiaZ_mm: diaZ, leftOverhang_m: leftOH, rightOverhang_m: rightOH },
+            };
+          }
+          const geoFail = res.checks.some((c) => (c.id === 'comb-sbc' || c.id === 'comb-settlement') && c.status === 'FAIL');
+          if (geoFail && D >= 600) break;
+        }
       }
-      const geoFail = res.checks.some((c) => (c.id === 'comb-sbc' || c.id === 'comb-settlement') && c.status === 'FAIL');
-      if (geoFail && D >= 500) break;
+      if (bestPass) return;
+    }
+  };
+
+  tryPass(fckTiers[0], baseDiaX, baseDiaZ, leftCandidates.slice(0, 2), 9.0, 1600);
+  if (!bestPass) {
+    for (const fck of fckTiers) {
+      for (const [dx, dz] of diaPairs) {
+        if (fck === fckTiers[0] && dx === baseDiaX && dz === baseDiaZ) continue;
+        tryPass(fck, dx, dz, leftCandidates, 14.0, 2200);
+        if (bestPass) break;
+      }
+      if (bestPass) break;
     }
   }
-  return bestFallback ?? designCombinedFootingIS456(input);
+  return bestPass ?? bestFallback ?? designCombinedFootingIS456(input);
 }
 
 // ---------------------------------------------------------------------------
@@ -3188,6 +3297,17 @@ export interface StrapFootingResult {
   bbsRows: BbsRow[];
   checks: FoundationCheckItem[];
   overallStatus: 'PASS' | 'FAIL';
+  optimizedParams?: {
+    pad1L_m: number;
+    pad1B_m: number;
+    pad1D_mm: number;
+    pad2L_m: number;
+    pad2B_m: number;
+    pad2D_mm: number;
+    strapWidth_mm: number;
+    strapDepth_mm: number;
+    fck_MPa: number;
+  };
 }
 
 /**
@@ -3606,6 +3726,103 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
     checks,
     overallStatus: checks.every((c) => c.status !== 'FAIL') && R1_sls_kN > 0 && R2_sls_kN > 0 ? 'PASS' : 'FAIL',
   };
+}
+
+/**
+ * Optimizes exterior Pad 1, interior Pad 2, rigid strap beam dimensions, and concrete grade
+ * so that all IS 456 / IS 6403 bearing, punching, shear, flexure & equilibrium checks PASS.
+ */
+export function optimizeStrapFootingIS456(input: StrapFootingInput): StrapFootingResult {
+  const baseFck = Math.max(20, input.fck_MPa ?? 25);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 50].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const spacing = Math.max(1.0, input.colSpacing_m);
+  const c1 = input.col1;
+  const c2 = input.col2;
+  const pTot = Math.max(20, c1.P_kN + c2.P_kN);
+  const probeSbc = computeIS6403BearingCapacity(input.soil, 2.0, 2.5, input.Df_m ?? 1.5).qAllowableUsed;
+
+  let bestFallback: StrapFootingResult | null = null;
+  let bestRatio = Infinity;
+
+  for (const fck_MPa of fckTiers) {
+    for (let pad1L = Math.max(1.2, roundUp(c1.colB_mm / 1000 + 0.6, 0.1)); pad1L <= Math.min(4.2, spacing * 0.6); pad1L = roundUp(pad1L + 0.2, 0.1)) {
+      const estR1 = (c1.P_kN * spacing) / Math.max(0.5, spacing - (pad1L / 2 - c1.colB_mm / 2000));
+      const estR2 = Math.max(10, pTot - estR1);
+      const startB1 = Math.max(c1.colH_mm / 1000 + 0.6, roundUp((estR1 * 1.15) / Math.max(25, probeSbc * pad1L), 0.1));
+      const startS2 = Math.max(c2.colB_mm / 1000 + 0.6, roundUp(Math.sqrt((estR2 * 1.15) / Math.max(25, probeSbc)), 0.1));
+
+      for (let bGrow = 0; bGrow <= 2.8; bGrow += 0.2) {
+        const pad1B = roundUp(startB1 + bGrow, 0.1);
+        const pad2L = roundUp(startS2 + bGrow, 0.1);
+        const pad2B = pad2L;
+        if (pad1B > 8.5 || pad2L > 8.5) break;
+
+        for (const padD of [500, 600, 700, 800, 950, 1100, 1300]) {
+          for (const [sw, sd] of [
+            [Math.max(400, input.strapWidth_mm), Math.max(750, input.strapDepth_mm)],
+            [500, 950],
+            [600, 1150],
+            [700, 1350],
+            [800, 1600],
+          ]) {
+            const res = designStrapFootingIS456({
+              ...input,
+              pad1L_m: pad1L,
+              pad1B_m: pad1B,
+              pad1D_mm: padD,
+              pad2L_m: pad2L,
+              pad2B_m: pad2B,
+              pad2D_mm: padD,
+              strapWidth_mm: sw,
+              strapDepth_mm: sd,
+              fck_MPa,
+            });
+            if (res.overallStatus === 'PASS') {
+              return {
+                ...res,
+                optimizedParams: {
+                  pad1L_m: pad1L,
+                  pad1B_m: pad1B,
+                  pad1D_mm: padD,
+                  pad2L_m: pad2L,
+                  pad2B_m: pad2B,
+                  pad2D_mm: padD,
+                  strapWidth_mm: sw,
+                  strapDepth_mm: sd,
+                  fck_MPa,
+                },
+              };
+            }
+            const maxR = Math.max(...res.checks.map((c) => c.ratio));
+            if (maxR < bestRatio) {
+              bestRatio = maxR;
+              bestFallback = {
+                ...res,
+                optimizedParams: {
+                  pad1L_m: pad1L,
+                  pad1B_m: pad1B,
+                  pad1D_mm: padD,
+                  pad2L_m: pad2L,
+                  pad2B_m: pad2B,
+                  pad2D_mm: padD,
+                  strapWidth_mm: sw,
+                  strapDepth_mm: sd,
+                  fck_MPa,
+                },
+              };
+            }
+            const sbcFail = res.checks.some((c) => (c.id === 'strap-sbc-1' || c.id === 'strap-sbc-2') && c.status === 'FAIL');
+            if (sbcFail) break;
+          }
+          if (bestFallback && bestFallback.checks.some((c) => (c.id === 'strap-sbc-1' || c.id === 'strap-sbc-2') && c.status === 'FAIL') && padD >= 600) {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return bestFallback ?? designStrapFootingIS456(input);
 }
 
 // ---------------------------------------------------------------------------

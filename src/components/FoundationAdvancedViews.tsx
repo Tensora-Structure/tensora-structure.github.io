@@ -28,7 +28,9 @@ import {
 import {
   computeConsolidationTimeCurve,
   designRetainingWallIS14458,
+  optimizeRetainingWallIS14458,
   designSlopedFootingIS456,
+  optimizeSlopedFootingIS456,
   solvePiledRaftWinklerFEM,
   solveRaftEnvelopeFEM,
   type ConsolidationTimeResult,
@@ -580,6 +582,7 @@ export function PiledRaftView({
   const [L_m, setL_m] = useState<number>(initialDims.L);
   const [B_m, setB_m] = useState<number>(initialDims.B);
   const [D_mm, setD_mm] = useState<number>(Math.max(400, depthMm));
+  const [fckVal, setFckVal] = useState<number>(Math.max(20, fck));
   const [Df_m, setDf_m] = useState<number>(1.8);
   const [autoKs, setAutoKs] = useState<boolean>(true);
   const [ksInput, setKsInput] = useState<number>(18000);
@@ -676,7 +679,7 @@ export function PiledRaftView({
       piles,
       columns,
       soil,
-      fck,
+      fckVal,
       fy,
     ]
   );
@@ -695,7 +698,7 @@ export function PiledRaftView({
       lShapeCutout,
       nx: Math.round(clamp(nx, 8, 24)),
       nz: Math.round(clamp(nz, 8, 24)),
-      fck_MPa: fck,
+      fck_MPa: fckVal,
       fy_MPa: fy,
       cover_mm: 50,
       includeSelfWeight,
@@ -777,7 +780,7 @@ export function PiledRaftView({
           combos,
           nx: Math.round(clamp(nx, 8, 24)),
           nz: Math.round(clamp(nz, 8, 24)),
-          fck_MPa: fck,
+          fck_MPa: fckVal,
           fy_MPa: fy,
           cover_mm: 50,
           includeSelfWeight,
@@ -963,47 +966,83 @@ export function PiledRaftView({
   };
 
   const handleOptimizePiledRaft = () => {
+    let bestL = Math.max(2, L_m);
+    let bestB = Math.max(2, B_m);
     let bestD = Math.max(250, D_mm);
+    let bestFck = fckVal;
+    let bestPiles = piles;
     let bestRes = result;
-    const probeNx = Math.round(clamp(nx, 8, 14));
-    const probeNz = Math.round(clamp(nz, 8, 14));
-    for (let step = 0; step < 16 && bestRes.overallStatus !== 'PASS' && bestD < 1800; step++) {
-      bestD = Math.min(1800, bestD + 50);
-      bestRes = solvePiledRaftWinklerFEM({
-        L_m: Math.max(2, L_m),
-        B_m: Math.max(2, B_m),
-        D_mm: bestD,
-        Df_m: Math.max(0.4, Df_m),
-        columns,
-        piles,
-        soil,
-        ks_kNm3: autoKs ? undefined : Math.max(500, ksInput),
-        openings,
-        lShapeCutout,
-        nx: probeNx,
-        nz: probeNz,
-        fck_MPa: fck,
-        fy_MPa: fy,
-        cover_mm: 50,
-        includeSelfWeight,
-        autoGroupEfficiency,
+    const probeNx = Math.round(clamp(nx, 8, 12));
+    const probeNz = Math.round(clamp(nz, 8, 12));
+    const fckTiers = Array.from(new Set([fckVal, 25, 30, 35, 40, 45, 50].filter((g) => g >= fckVal))).sort((a, b) => a - b);
+
+    const runTrial = (tL: number, tB: number, tD: number, tFck: number, tPiles: RaftPileSpec[], fullMesh: boolean) =>
+      solvePiledRaftWinklerFEM({
+        L_m: tL, B_m: tB, D_mm: tD, Df_m: Math.max(0.4, Df_m), columns, piles: tPiles, soil,
+        ks_kNm3: autoKs ? undefined : Math.max(500, ksInput), openings, lShapeCutout,
+        nx: fullMesh ? Math.round(clamp(nx, 8, 24)) : probeNx,
+        nz: fullMesh ? Math.round(clamp(nz, 8, 24)) : probeNz,
+        fck_MPa: tFck, fy_MPa: fy, cover_mm: 50, includeSelfWeight, autoGroupEfficiency,
       });
+
+    outer: for (const tryFck of fckTiers) {
+      let curL = bestL;
+      let curB = bestB;
+      let curD = D_mm;
+      let curPiles = bestPiles;
+      for (let step = 0; step < 20; step++) {
+        const trial = runTrial(curL, curB, curD, tryFck, curPiles, false);
+        if (trial.overallStatus === 'PASS') {
+          const verified = runTrial(curL, curB, curD, tryFck, curPiles, true);
+          if (verified.overallStatus === 'PASS') {
+            bestL = curL; bestB = curB; bestD = curD; bestFck = tryFck; bestPiles = curPiles; bestRes = verified;
+            break outer;
+          }
+        }
+        bestL = curL; bestB = curB; bestD = curD; bestFck = tryFck; bestPiles = curPiles; bestRes = trial;
+        const pileFail = trial.checks.some((c) => c.status === 'FAIL' && /pile/i.test(`${c.category} ${c.name}`));
+        const bearingFail = trial.checks.some((c) => c.status === 'FAIL' && /bearing|pressure|uplift|settlement/i.test(`${c.category} ${c.name}`));
+        const capFail = trial.checks.some((c) => c.status === 'FAIL' && /punch|shear|flex|moment/i.test(`${c.category} ${c.name}`));
+        if (pileFail) {
+          curPiles = curPiles.map((pl) => ({
+            ...pl,
+            diaMm: Math.min(1500, pl.diaMm + 100),
+            lengthM: Math.min(35, pl.lengthM + 2),
+            qGeoAllowKN: Math.round(pl.qGeoAllowKN * 1.25),
+            qGeoUltKN: Math.round(pl.qGeoUltKN * 1.25),
+          }));
+        }
+        if (capFail || (!pileFail && !bearingFail)) {
+          curD = Math.min(2200, curD + 50);
+        }
+        if (bearingFail) {
+          curL = Math.min(45, Number((curL + 0.5).toFixed(1)));
+          curB = Math.min(45, Number((curB + 0.5).toFixed(1)));
+        }
+      }
     }
+
+    setL_m(bestL);
+    setB_m(bestB);
     setD_mm(bestD);
+    setFckVal(bestFck);
+    setPiles(bestPiles);
+    setEnvelopeState(null);
+    setDisplayEnvelope(false);
     if (onExportTakeoff) {
       onExportTakeoff({
         source: 'PiledRaftFEM',
-        label: `Piled-Raft ${fmt(L_m, 1)}×${fmt(B_m, 1)}m (${piles.length} piles, ${bestRes.overallStatus})`,
+        label: `Piled-Raft ${fmt(bestL, 1)}×${fmt(bestB, 1)}m M${bestFck} (${bestPiles.length} piles, ${bestRes.overallStatus})`,
         concreteVolM3: bestRes.concreteVol,
         pileConcreteVolM3: bestRes.pileConcreteVol,
         rebarWeightKg: bestRes.rebarWeightKg,
         bbsRows: bestRes.bbsRows,
         modelSync: {
           foundationType: 'Raft',
-          raftLengthM: Math.max(2, L_m),
-          raftWidthM: Math.max(2, B_m),
+          raftLengthM: bestL,
+          raftWidthM: bestB,
           depthMm: Math.round(bestD),
-          fck,
+          fck: bestFck,
           rebarDia: 16,
         },
       });
@@ -1093,7 +1132,7 @@ export function PiledRaftView({
                       raftLengthM: Math.max(2, L_m),
                       raftWidthM: Math.max(2, B_m),
                       depthMm: Math.round(D_mm),
-                      fck,
+                      fck: fckVal,
                       rebarDia: 16,
                     },
                   })
@@ -2271,6 +2310,7 @@ export function SlopedRetainingView({
   onExportTakeoff,
 }: SlopedRetainingViewProps) {
   const [mode, setMode] = useState<'sloped' | 'retaining'>('sloped');
+  const [fckVal, setFckVal] = useState<number>(Math.max(20, fck));
 
   // --- Sloped footing state ---
   const [sfL, setSfL] = useState<number>(2.6);
@@ -2324,7 +2364,7 @@ export function SlopedRetainingView({
       pedestalMargin_mm: sfMarginMm,
       colB_mm: Math.max(150, sfColB),
       colH_mm: Math.max(150, sfColH),
-      fck_MPa: fck,
+      fck_MPa: fckVal,
       fy_MPa: fy,
       cover_mm: Math.max(50, sfCover),
       barDiaX_mm: sfDiaX,
@@ -2335,7 +2375,7 @@ export function SlopedRetainingView({
       isLateral: sfIsLateral,
     };
     return designSlopedFootingIS456(input);
-  }, [sfL, sfB, sfEdgeMm, sfTotalMm, sfMarginMm, sfColB, sfColH, fck, fy, sfCover, sfDiaX, sfDiaZ, soil, sfDf, sfP, sfMx, sfMz, sfHx, sfHz, sfIsLateral]);
+  }, [sfL, sfB, sfEdgeMm, sfTotalMm, sfMarginMm, sfColB, sfColH, fckVal, fy, sfCover, sfDiaX, sfDiaZ, soil, sfDf, sfP, sfMx, sfMz, sfHx, sfHz, sfIsLateral]);
 
   const rwResult: RetainingWallResult = useMemo(() => {
     const input: RetainingWallInput = {
@@ -2357,13 +2397,100 @@ export function SlopedRetainingView({
       seismicKh: Math.max(0, rwKh),
       seismicKv: Math.max(0, rwKv),
       foundationSoil: soil,
-      fck_MPa: fck,
+      fck_MPa: fckVal,
       fy_MPa: fy,
       wallLength_m: Math.max(1.0, rwLen),
       includePassiveFront: rwPassiveFront,
     };
     return designRetainingWallIS14458(input);
-  }, [rwStemH, rwStemTop, rwStemBot, rwBaseW, rwToe, rwBaseThk, rwKeyDepth, rwKeyThk, rwGamma, rwPhi, rwCoh, rwSlope, rwSurch, rwGwt, rwWallDelta, rwKh, rwKv, soil, fck, fy, rwLen, rwPassiveFront]);
+  }, [rwStemH, rwStemTop, rwStemBot, rwBaseW, rwToe, rwBaseThk, rwKeyDepth, rwKeyThk, rwGamma, rwPhi, rwCoh, rwSlope, rwSurch, rwGwt, rwWallDelta, rwKh, rwKv, soil, fckVal, fy, rwLen, rwPassiveFront]);
+
+  const handleOptimizeSloped = () => {
+    const { input: optIn, result: optRes } = optimizeSlopedFootingIS456({
+      L_m: Math.max(0.8, sfL),
+      B_m: Math.max(0.8, sfB),
+      edgeDepth_mm: sfEdgeMm,
+      totalDepth_mm: Math.max(sfEdgeMm, sfTotalMm),
+      pedestalMargin_mm: sfMarginMm,
+      colB_mm: Math.max(150, sfColB),
+      colH_mm: Math.max(150, sfColH),
+      fck_MPa: fckVal,
+      fy_MPa: fy,
+      cover_mm: Math.max(50, sfCover),
+      barDiaX_mm: sfDiaX,
+      barDiaZ_mm: sfDiaZ,
+      soil,
+      Df_m: Math.max(0.5, sfDf),
+      sls: { P_kN: sfP, Mx_kNm: sfMx, Mz_kNm: sfMz, Hx_kN: sfHx, Hz_kN: sfHz },
+      isLateral: sfIsLateral,
+    });
+    setSfL(optIn.L_m);
+    setSfB(optIn.B_m);
+    setSfEdgeMm(optIn.edgeDepth_mm);
+    setSfTotalMm(optIn.totalDepth_mm);
+    setSfDiaX(optIn.barDiaX_mm);
+    setSfDiaZ(optIn.barDiaZ_mm);
+    setFckVal(optIn.fck_MPa);
+    onExportTakeoff?.({
+      source: 'SlopedFooting',
+      label: `Sloped Pad ${fmt(optRes.L_m, 2)}×${fmt(optRes.B_m, 2)}m M${optIn.fck_MPa} (${optRes.overallStatus})`,
+      concreteVolM3: optRes.frustumVol_m3,
+      rebarWeightKg: optRes.rebarWeightKg,
+      bbsRows: optRes.bbsRows,
+      modelSync: {
+        foundationType: 'Isolated',
+        isolatedWidthM: Math.max(optRes.L_m, optRes.B_m),
+        depthMm: Math.round(optIn.totalDepth_mm),
+        fck: optIn.fck_MPa,
+        rebarDia: Math.max(optIn.barDiaX_mm, optIn.barDiaZ_mm),
+      },
+    });
+  };
+
+  const handleOptimizeWall = () => {
+    const { input: optIn, result: optRes } = optimizeRetainingWallIS14458({
+      stemHeight_m: Math.max(1.0, rwStemH),
+      stemTopThk_mm: Math.max(150, rwStemTop),
+      stemBotThk_mm: Math.max(rwStemTop, rwStemBot),
+      baseWidth_m: Math.max(1.0, rwBaseW),
+      toeProj_m: clamp(rwToe, 0, Math.max(0, rwBaseW - rwStemBot / 1000)),
+      baseThk_mm: Math.max(200, rwBaseThk),
+      shearKeyDepth_mm: Math.max(0, rwKeyDepth),
+      shearKeyThk_mm: Math.max(200, rwKeyThk),
+      backfillGamma: Math.max(12, rwGamma),
+      backfillPhiDeg: clamp(rwPhi, 5, 48),
+      backfillCohesion: Math.max(0, rwCoh),
+      backfillSlopeDeg: clamp(rwSlope, 0, Math.max(0, rwPhi - 1)),
+      surcharge_kPa: Math.max(0, rwSurch),
+      gwtAboveBase_m: Math.max(0, rwGwt),
+      wallFrictionDeg: Math.max(0, rwWallDelta),
+      seismicKh: Math.max(0, rwKh),
+      seismicKv: Math.max(0, rwKv),
+      foundationSoil: soil,
+      fck_MPa: fckVal,
+      fy_MPa: fy,
+      wallLength_m: Math.max(1.0, rwLen),
+      includePassiveFront: rwPassiveFront,
+    });
+    setRwStemBot(optIn.stemBotThk_mm);
+    setRwBaseW(optIn.baseWidth_m);
+    setRwToe(optIn.toeProj_m);
+    setRwBaseThk(optIn.baseThk_mm);
+    setRwKeyDepth(optIn.shearKeyDepth_mm ?? 0);
+    setRwKeyThk(optIn.shearKeyThk_mm ?? rwKeyThk);
+    setFckVal(optIn.fck_MPa);
+    onExportTakeoff?.({
+      source: 'RetainingWall',
+      label: `Retaining Wall H=${fmt(optRes.geometry.stemHeight_m, 1)}m × ${fmt(optRes.geometry.wallLength_m, 1)}m M${optIn.fck_MPa} (${optRes.overallStatus})`,
+      concreteVolM3: optRes.quantities.totalConcreteVol_m3,
+      rebarWeightKg: optRes.quantities.totalRebarWeight_kg,
+      bbsRows: optRes.bbsRows,
+      modelSync: {
+        fck: optIn.fck_MPa,
+        depthMm: optIn.baseThk_mm,
+      },
+    });
+  };
 
   const padScene3D: FoundationScene3D = useMemo(() => {
     const dowelRow = slopedResult.bbsRows.find((r) => r.mark === 'SF-D');
@@ -2594,6 +2721,14 @@ export function SlopedRetainingView({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            onClick={mode === 'sloped' ? handleOptimizeSloped : handleOptimizeWall}
+            className="inline-flex items-center gap-1 rounded border border-[#004A99] bg-[#004A99] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#003a7a]"
+            title="Redesign dimensions, thickness, key & concrete grade until PASS & apply to model"
+          >
+            {mode === 'sloped' ? 'Optimize Sloped' : 'Optimize Wall'}
+          </button>
+          <button
+            type="button"
             onClick={handlePrintPdf}
             className="inline-flex items-center gap-1 rounded border border-[#D1D1D1] bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-[#E8F0FE] hover:text-[#004A99]"
           >
@@ -2626,7 +2761,7 @@ export function SlopedRetainingView({
                         foundationType: 'Isolated',
                         isolatedWidthM: Math.max(slopedResult.L_m, slopedResult.B_m),
                         depthMm: Math.round(sfTotalMm),
-                        fck,
+                        fck: fckVal,
                         rebarDia: Math.max(sfDiaX, sfDiaZ),
                       },
                     })

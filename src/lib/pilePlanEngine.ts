@@ -1969,6 +1969,39 @@ export function evaluatePileCapGroup(
   settings: PileSettings,
   optInput?: PileOption
 ): EvaluatedPileCapGroup {
+  const startCapDepthMm = Math.max(
+    Math.max(300, roundUpTo((optInput?.sizeMm ?? proposal.sizeMm) * 1.1 + 150, 50)),
+    450
+  );
+  let lastEval: EvaluatedPileCapGroup | null = null;
+  // Auto-deepen pile cap when structural shear/punching/flexure governs (IS 456 Cl. 31.6 / 34.2.4)
+  for (let depthMm = startCapDepthMm; depthMm <= 3500; depthMm += 100) {
+    const ev = evaluatePileCapGroupAtDepth(proposal, members, boreholes, settings, optInput, depthMm);
+    lastEval = ev;
+    const pileGeoFail = ev.maxCompUtilization > 1.0 + 1e-6 || ev.maxTensUtilization > 1.0 + 1e-6 || ev.maxLatUtilization > 1.0 + 1e-6;
+    if (pileGeoFail) {
+      return ev; // Deepening cap adds self-weight and cannot fix pile geotechnical capacity
+    }
+    const capStructuralFail = ev.checks.some(
+      (c) =>
+        c.status === 'FAIL' &&
+        (c.label.includes('Punching') || c.label.includes('One-Way Shear') || c.label.includes('Flexure'))
+    ) || ev.warnings.some((w) => w.includes('Mu > Mu,lim'));
+    if (!capStructuralFail) {
+      return ev;
+    }
+  }
+  return lastEval!;
+}
+
+function evaluatePileCapGroupAtDepth(
+  proposal: PileCapProposal,
+  members: PileLoadPoint[],
+  boreholes: Borehole[],
+  settings: PileSettings,
+  optInput: PileOption | undefined,
+  forcedCapDepthMm: number
+): EvaluatedPileCapGroup {
   const warnings: string[] = [];
   const checks: PileCapCheckItem[] = [];
   const fckCap = Math.max(20, settings.capConcreteGrade || 30);
@@ -2090,8 +2123,7 @@ export function evaluatePileCapGroup(
 
   // Cap plan geometry & minimum depth (IS 456 Cl. 34.1.2 & pile embedment)
   const pileEmbedmentMm = 100;
-  const minCapDepthMm = Math.max(300, roundUpTo(option.sizeMm * 1.1 + 150, 50));
-  const capDepthMm = Math.max(minCapDepthMm, 450);
+  const capDepthMm = Math.max(300, forcedCapDepthMm);
   const dEffMm = Math.max(150, capDepthMm - pileEmbedmentMm - 25);
   const edgeFromCenterM = Math.max(0.5 * D + 0.15, D);
 
@@ -2791,6 +2823,44 @@ export function optimizePilePlan(
     }
 
     candidates.sort((a, b) => a.costINR - b.costINR);
+    if (candidates.length === 0) {
+      // Escalate pile cap concrete grade (M30..M60) for heavy mega-columns where shear/punching/bearing governs
+      const baseGrade = Math.max(20, settings.capConcreteGrade || 30);
+      const gradeEscalations = [30, 35, 40, 45, 50, 60].filter((g) => g > baseGrade);
+      for (const escGrade of gradeEscalations) {
+        const escSettings: PileSettings = { ...settings, capConcreteGrade: escGrade };
+        const escCatalog = createDefaultPileCatalog(escSettings);
+        for (const baseOpt of escCatalog) {
+          for (const tipDepthM of tipDepths) {
+            const opt: PileOption = { ...baseOpt, id: `${baseOpt.id}_${tipDepthM}`, tipDepthM };
+            for (const pileCount of maxPileCounts) {
+              if (members.length > 1 && pileCount < 2) continue;
+              const proposal: PileCapProposal = {
+                id: `PC${gi + 1}`,
+                groupKey: grp.groupKey,
+                loadPointIds: grp.loadPointIds,
+                pileCount,
+                quarterTurns: 0,
+                sizeMm: opt.sizeMm,
+                shape: opt.shape,
+                pileType: opt.pileType,
+                tipDepthM,
+                spacingFactor: settings.spacingFactor,
+              };
+              const ev = evaluatePileCapGroup(proposal, members, boreholes, escSettings, opt);
+              if (ev.status !== 'FAIL') {
+                candidates.push(ev);
+              }
+            }
+          }
+        }
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => a.costINR - b.costINR);
+          notes.push(`Group ${grp.groupKey}: Upgraded pile cap concrete to M${escGrade} to clear IS 456 shear/punching.`);
+          break;
+        }
+      }
+    }
     feasiblePool.set(grp.groupKey, candidates);
 
     if (candidates.length > 0) {

@@ -54,6 +54,7 @@ import {
   designCombinedFootingIS456,
   optimizeCombinedFootingLayout,
   designStrapFootingIS456,
+  optimizeStrapFootingIS456,
   solveRaftWinklerFEM,
 } from '../lib/foundationStudioEngine';
 
@@ -971,24 +972,32 @@ export function IsolatedPadView({
     const nextL = Number(opt.geometry.L_m.toFixed(2));
     const nextB = Number(opt.geometry.B_m.toFixed(2));
     const nextD = Math.round(opt.geometry.D_mm);
+    const nextFck = opt.optimizedParams?.fck_MPa ?? fckVal;
+    const nextDiaX = opt.optimizedParams?.barDiaX_mm ?? opt.flexure.barsX.diaMm;
+    const nextDiaZ = opt.optimizedParams?.barDiaZ_mm ?? opt.flexure.barsZ.diaMm;
+    const nextSoilAbove = opt.optimizedParams?.soilAbove_m ?? soilAbove_m;
     setL(nextL);
     setB(nextB);
     setD(nextD);
     setCover(Math.round(opt.geometry.cover_mm));
+    setFck(nextFck);
+    setBarDiaX(nextDiaX);
+    setBarDiaZ(nextDiaZ);
+    setSoilAbove(Number(nextSoilAbove.toFixed(2)));
 
     // Immediately apply optimized isolated pad design back to the live structural model
     const sbcRounded = Number(opt.bearingCapacity.qAllowableUsed.toFixed(1));
-    const maxBarDia = Math.max(opt.flexure.barsX.diaMm, opt.flexure.barsZ.diaMm);
+    const maxBarDia = Math.max(nextDiaX, nextDiaZ);
     if (onSyncToApp) {
       onSyncToApp({
         L_m: nextL,
         B_m: nextB,
         D_mm: nextD,
         sbc_kPa: sbcRounded,
-        fck_MPa: fckVal,
+        fck_MPa: nextFck,
         fy_MPa: fyVal,
-        barDiaX_mm: opt.flexure.barsX.diaMm,
-        barDiaZ_mm: opt.flexure.barsZ.diaMm,
+        barDiaX_mm: nextDiaX,
+        barDiaZ_mm: nextDiaZ,
       });
     } else {
       onSoilChange({ ...soil, presumedSbc_kPa: sbcRounded });
@@ -998,7 +1007,7 @@ export function IsolatedPadView({
       const pccVol = Number(((nextL + 0.3) * (nextB + 0.3) * 0.1).toFixed(2));
       const boqRows = buildShallowBoqRows({
         memberLabel: `Isolated Pad (${selectedJointLabel})`,
-        fck_MPa: fckVal,
+        fck_MPa: nextFck,
         fy_MPa: fyVal,
         concreteVol_m3: opt.quantities.concreteVol_m3,
         excavationVol_m3: opt.quantities.excavationVol_m3,
@@ -1014,14 +1023,14 @@ export function IsolatedPadView({
         rebarWeightKg: opt.quantities.rebarWeightKg,
         pccVol_m3: pccVol,
         estimatedCostINR: boqRows.reduce((s, r) => s + r.amountINR, 0),
-        summary: `Isolated Pad ${fmt(nextL, 2)}×${fmt(nextB, 2)}×${fmtInt(nextD)} mm (${selectedJointLabel}, ${opt.overallStatus})`,
+        summary: `Isolated Pad ${fmt(nextL, 2)}×${fmt(nextB, 2)}×${fmtInt(nextD)} mm M${nextFck} (${selectedJointLabel}, ${opt.overallStatus})`,
         boqRows,
         bbsRows,
         modelSync: {
           foundationType: 'Isolated',
           isolatedWidthM: Math.max(nextL, nextB),
           depthMm: nextD,
-          fck: fckVal,
+          fck: nextFck,
           rebarDia: maxBarDia,
           sbc: sbcRounded,
         },
@@ -2029,17 +2038,23 @@ export function CombinedStrapView({
     const nextB = Number(opt.geometry.B_m.toFixed(2));
     const nextD = Math.round(opt.geometry.D_mm);
     const nextL = Number(opt.geometry.L_m.toFixed(2));
+    const nextFck = opt.optimizedParams?.fck_MPa ?? fckVal;
+    const nextDiaX = opt.optimizedParams?.barDiaX_mm ?? barDiaX;
+    const nextDiaZ = opt.optimizedParams?.barDiaZ_mm ?? barDiaZ;
     setLeftOH(Number(opt.geometry.leftOverhang_m.toFixed(2)));
     setRightOH(Number(opt.geometry.rightOverhang_m.toFixed(2)));
     setCombB(nextB);
     setCombD(nextD);
+    setFck(nextFck);
+    setBarDiaX(nextDiaX);
+    setBarDiaZ(nextDiaZ);
 
     // Immediately apply optimized combined footing to the live structural model
     if (onExportTakeoff) {
       const bbsRows = mapBbsToReport(opt.bbsRows, `Combined ${col1.id}-${col2.id}`);
       const boqRows = buildShallowBoqRows({
         memberLabel: `Combined Footing (${col1.id}-${col2.id})`,
-        fck_MPa: fckVal,
+        fck_MPa: nextFck,
         fy_MPa: fyVal,
         concreteVol_m3: opt.quantities.concreteVol_m3,
         excavationVol_m3: opt.quantities.excavationVol_m3,
@@ -2053,16 +2068,76 @@ export function CombinedStrapView({
         formworkArea_m2: 2 * (nextL + nextB) * (nextD / 1000),
         rebarWeightKg: opt.quantities.rebarWeightKg,
         pccVol_m3: (nextL + 0.3) * (nextB + 0.3) * 0.1,
-        summary: `${fmt(nextL, 2)}×${fmt(nextB, 2)}×${fmtInt(nextD)} mm (${opt.overallStatus})`,
+        summary: `${fmt(nextL, 2)}×${fmt(nextB, 2)}×${fmtInt(nextD)} mm M${nextFck} (${opt.overallStatus})`,
         boqRows,
         bbsRows,
         modelSync: {
           foundationType: 'Strip',
           stripWidthM: nextB,
           depthMm: nextD,
-          fck: fckVal,
+          fck: nextFck,
           rebarDia: Math.max(opt.flexure.barsXTop.diaMm, opt.flexure.barsXBot.diaMm),
           sbc: Number(opt.bearingCapacity.qAllowableUsed.toFixed(1)),
+        },
+      });
+    }
+  };
+
+  const handleOptimizeStrap = () => {
+    const opt = optimizeStrapFootingIS456(strapInput);
+    const op = opt.optimizedParams;
+    const nextFck = op?.fck_MPa ?? fckVal;
+    const p1L = op?.pad1L_m ?? pad1L;
+    const p1B = op?.pad1B_m ?? pad1B;
+    const p1D = op?.pad1D_mm ?? pad1D;
+    const p2L = op?.pad2L_m ?? pad2L;
+    const p2B = op?.pad2B_m ?? pad2B;
+    const p2D = op?.pad2D_mm ?? pad2D;
+    const sw = op?.strapWidth_mm ?? strapW;
+    const sd = op?.strapDepth_mm ?? strapD;
+    setPad1L(p1L);
+    setPad1B(p1B);
+    setPad1D(p1D);
+    setPad2L(p2L);
+    setPad2B(p2B);
+    setPad2D(p2D);
+    setStrapW(sw);
+    setStrapD(sd);
+    setFck(nextFck);
+
+    if (onExportTakeoff) {
+      const bbsRows = mapBbsToReport(opt.bbsRows, `Strap ${col1.id}-${col2.id}`);
+      const fw =
+        2 * (p1L + p1B) * (p1D / 1000) +
+        2 * (p2L + p2B) * (p2D / 1000) +
+        2 * Math.max(0.5, colSpacing_m) * (sd / 1000);
+      const pcc = ((p1L + 0.3) * (p1B + 0.3) + (p2L + 0.3) * (p2B + 0.3)) * 0.1;
+      const boqRows = buildShallowBoqRows({
+        memberLabel: `Strap Footing (${col1.id}-${col2.id})`,
+        fck_MPa: nextFck,
+        fy_MPa: fyVal,
+        concreteVol_m3: opt.quantities.concreteVol_m3,
+        excavationVol_m3: opt.quantities.excavationVol_m3,
+        rebarWeightKg: opt.quantities.rebarWeightKg,
+        formworkArea_m2: fw,
+        pccVol_m3: pcc,
+      });
+      onExportTakeoff({
+        module: `Strap Footing (${col1.id}-${col2.id})`,
+        concreteVol_m3: opt.quantities.concreteVol_m3,
+        excavationVol_m3: opt.quantities.excavationVol_m3,
+        formworkArea_m2: fw,
+        rebarWeightKg: opt.quantities.rebarWeightKg,
+        pccVol_m3: pcc,
+        summary: `P1 ${fmt(p1L, 2)}×${fmt(p1B, 2)} + P2 ${fmt(p2L, 2)}×${fmt(p2B, 2)} + Strap ${sw}×${sd} M${nextFck} (${opt.overallStatus})`,
+        boqRows,
+        bbsRows,
+        modelSync: {
+          foundationType: 'Strip',
+          stripWidthM: Math.max(p1B, p2B),
+          depthMm: Math.max(p1D, p2D, sd),
+          fck: nextFck,
+          rebarDia: Math.max(opt.strapBeam.topBarDiaMm, opt.strapBeam.botBarDiaMm),
         },
       });
     }
@@ -2333,14 +2408,25 @@ export function CombinedStrapView({
           </div>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
-          {mode === 'combined' && (
+          {mode === 'combined' ? (
             <button
               type="button"
               onClick={handleOptimizeCoG}
               className="h-6 px-2.5 rounded bg-[#004A99] hover:bg-[#003875] text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              title="Optimize overhangs, width, depth, concrete grade & bars until PASS, then apply to model"
             >
               <Sparkles className="w-3 h-3" />
-              Optimize CoG
+              Optimize &amp; Apply
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleOptimizeStrap}
+              className="h-6 px-2.5 rounded bg-[#004A99] hover:bg-[#003875] text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              title="Optimize Pad 1, Pad 2, strap beam & concrete grade until PASS, then apply to model"
+            >
+              <Sparkles className="w-3 h-3" />
+              Optimize Strap
             </button>
           )}
           <button
@@ -3256,7 +3342,7 @@ export function RaftMatView({
     exportFoundationBbsCsv(buildRaftReportData().bbsRows, `raft-mat-${fmt(L_m, 0)}x${fmt(B_m, 0)}-bbs.csv`);
   };
 
-  const pushRaftToModel = (res: ReturnType<typeof solveRaftWinklerFEM>, curL: number, curB: number, curD: number) => {
+  const pushRaftToModel = (res: ReturnType<typeof solveRaftWinklerFEM>, curL: number, curB: number, curD: number, curFck: number = fckVal) => {
     if (!onExportTakeoff) return;
     const coverEffMm = Math.max(40, cover_mm);
     const makeRow = (mark: string, member: string, spec: BarSpacingSpec, spanRunM: number, distSpanM: number): FoundationBbsRow => {
@@ -3288,7 +3374,7 @@ export function RaftMatView({
     const fw = 2 * (curL + curB) * (curD / 1000);
     const boqRows = buildShallowBoqRows({
       memberLabel: `Raft / Mat Foundation (${fmt(curL, 1)}×${fmt(curB, 1)}m)`,
-      fck_MPa: fckVal,
+      fck_MPa: curFck,
       fy_MPa: fyVal,
       concreteVol_m3: res.quantities.concreteVol_m3,
       excavationVol_m3: res.quantities.excavationVol_m3,
@@ -3308,7 +3394,7 @@ export function RaftMatView({
       formworkArea_m2: fw,
       rebarWeightKg: res.quantities.rebarWeightKg,
       pccVol_m3: (curL + 0.3) * (curB + 0.3) * 0.1,
-      summary: `${fmt(curL, 1)}×${fmt(curB, 1)}×${fmtInt(curD)} mm (${res.rigidity.classification}, ${res.overallStatus})`,
+      summary: `${fmt(curL, 1)}×${fmt(curB, 1)}×${fmtInt(curD)} mm M${curFck} (${res.rigidity.classification}, ${res.overallStatus})`,
       boqRows,
       bbsRows,
       modelSync: {
@@ -3316,7 +3402,7 @@ export function RaftMatView({
         raftLengthM: curL,
         raftWidthM: curB,
         depthMm: Math.round(curD),
-        fck: fckVal,
+        fck: curFck,
         rebarDia: maxDia,
         sbc: Number(res.bearingCapacity.qAllowableUsed.toFixed(1)),
       },
@@ -3327,45 +3413,63 @@ export function RaftMatView({
     let bestL = L_m;
     let bestB = B_m;
     let bestD = D_mm;
+    let bestFck = fckVal;
     let bestRes = result;
     const probeN = Math.min(meshN, 12);
     const ksOpt = Number.isFinite(ksNum) && ksNum >= 500 ? ksNum : undefined;
+    const fckTiers = Array.from(new Set([fckVal, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= fckVal))).sort((a, b) => a - b);
 
-    for (let step = 0; step < 18 && bestRes.overallStatus !== 'PASS'; step++) {
-      const bearingFail = bestRes.checks.some(
-        (c) => c.status === 'FAIL' && /bearing|pressure|uplift|settlement/i.test(`${c.category} ${c.name}`)
-      );
-      const nextL = bearingFail && bestL < 40 ? Number((bestL + 0.5).toFixed(1)) : bestL;
-      const nextB = bearingFail && bestB < 40 ? Number((bestB + 0.5).toFixed(1)) : bestB;
-      const shearOrFlexFail = bestRes.checks.some(
-        (c) => c.status === 'FAIL' && /punch|shear|flex|moment/i.test(`${c.category} ${c.name}`)
-      );
-      const nextD = shearOrFlexFail || !bearingFail ? Math.min(1800, bestD + 50) : bestD;
-      if (nextL === bestL && nextB === bestB && nextD === bestD) break;
-      bestL = nextL;
-      bestB = nextB;
-      bestD = nextD;
-      bestRes = solveRaftWinklerFEM({
-        L_m: bestL,
-        B_m: bestB,
-        D_mm: bestD,
-        Df_m,
-        columns,
-        soil,
-        ks_kNm3: ksOpt,
-        nx: probeN,
-        nz: probeN,
-        fck_MPa: fckVal,
-        fy_MPa: fyVal,
-        cover_mm,
-        includeSelfWeight,
-      });
+    outer: for (const tryFck of fckTiers) {
+      let curL = L_m;
+      let curB = B_m;
+      let curD = D_mm;
+      for (let step = 0; step < 28; step++) {
+        const trialRes = solveRaftWinklerFEM({
+          L_m: curL,
+          B_m: curB,
+          D_mm: curD,
+          Df_m,
+          columns,
+          soil,
+          ks_kNm3: ksOpt,
+          nx: step === 0 && tryFck === fckVal ? meshN : probeN,
+          nz: step === 0 && tryFck === fckVal ? meshN : probeN,
+          fck_MPa: tryFck,
+          fy_MPa: fyVal,
+          cover_mm,
+          includeSelfWeight,
+        });
+        if (trialRes.overallStatus === 'PASS') {
+          // Re-verify at exact displayed meshN so UI badge immediately shows PASS
+          const verifiedRes = probeN === meshN ? trialRes : solveRaftWinklerFEM({
+            L_m: curL, B_m: curB, D_mm: curD, Df_m, columns, soil, ks_kNm3: ksOpt,
+            nx: meshN, nz: meshN, fck_MPa: tryFck, fy_MPa: fyVal, cover_mm, includeSelfWeight,
+          });
+          if (verifiedRes.overallStatus === 'PASS') {
+            bestL = curL; bestB = curB; bestD = curD; bestFck = tryFck; bestRes = verifiedRes;
+            break outer;
+          }
+        }
+        bestL = curL; bestB = curB; bestD = curD; bestFck = tryFck; bestRes = trialRes;
+        const bearingFail = trialRes.checks.some(
+          (c) => c.status === 'FAIL' && /bearing|pressure|uplift|settlement/i.test(`${c.category} ${c.name}`)
+        );
+        const shearOrFlexFail = trialRes.checks.some(
+          (c) => c.status === 'FAIL' && /punch|shear|flex|moment/i.test(`${c.category} ${c.name}`)
+        );
+        const nextL = bearingFail && curL < 45 ? Number((curL + 0.5).toFixed(1)) : curL;
+        const nextB = bearingFail && curB < 45 ? Number((curB + 0.5).toFixed(1)) : curB;
+        const nextD = shearOrFlexFail || !bearingFail ? Math.min(2200, curD + 50) : curD;
+        if (nextL === curL && nextB === curB && nextD === curD) break;
+        curL = nextL; curB = nextB; curD = nextD;
+      }
     }
 
     setL(bestL);
     setB(bestB);
     setD(bestD);
-    pushRaftToModel(bestRes, bestL, bestB, bestD);
+    setFck(bestFck);
+    pushRaftToModel(bestRes, bestL, bestB, bestD, bestFck);
   };
 
   const rigidColor =
