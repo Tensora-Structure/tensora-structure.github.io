@@ -570,6 +570,25 @@ function sanitizeSvgAttributes(tagLower: string, attrSlice: string): string {
     seen.add(lowerName);
   }
 
+  // Synthesize viewBox on root <svg> when numeric width/height exist without viewBox
+  // so exported reports scale and center cleanly on A4 paper without clipping.
+  if (tagLower === 'svg' && !seen.has('viewbox')) {
+    const wAttr = parsed.find((a) => a.name.toLowerCase() === 'width')?.value?.trim() ?? '';
+    const hAttr = parsed.find((a) => a.name.toLowerCase() === 'height')?.value?.trim() ?? '';
+    const wMatch = wAttr.match(/^(\d+(?:\.\d+)?)(?:px)?$/i);
+    const hMatch = hAttr.match(/^(\d+(?:\.\d+)?)(?:px)?$/i);
+    if (wMatch && hMatch) {
+      const wNum = Number(wMatch[1]);
+      const hNum = Number(hMatch[1]);
+      if (Number.isFinite(wNum) && Number.isFinite(hNum) && wNum > 0 && hNum > 0) {
+        kept.push(`viewBox="0 0 ${wNum} ${hNum}"`);
+        if (!seen.has('preserveaspectratio')) {
+          kept.push('preserveAspectRatio="xMidYMid meet"');
+        }
+      }
+    }
+  }
+
   return kept.length > 0 ? ` ${kept.join(' ')}` : '';
 }
 
@@ -1764,7 +1783,7 @@ export function buildFoundationCalcReportHtml(data: FoundationCalcSheetInput): s
     .col-dia { width: 6%; }
     .col-sl { width: 5%; }
     .col-qty { width: 11%; }
-    .col-unit { width: 8%; }
+    .col-unit { width: 11%; white-space: nowrap; }
     .col-rate { width: 14%; }
     .col-amt { width: 16%; }
 
@@ -1848,6 +1867,7 @@ export function buildFoundationCalcReportHtml(data: FoundationCalcSheetInput): s
     }
 
     .diagram-frame svg {
+      width: 100%;
       max-width: 100%;
       max-height: 120mm;
       height: auto;

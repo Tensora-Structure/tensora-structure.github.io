@@ -1048,9 +1048,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
         </button>
       </div>
 
-      <div className="flex gap-3 h-[500px]">
+      <div className="flex flex-col lg:flex-row gap-3 min-h-[500px]">
         {/* Sidebar */}
-        <div className="w-1/4 bg-white border border-[#D1D1D1] rounded-sm flex flex-col">
+        <div className="w-full lg:w-1/4 lg:max-h-[680px] bg-white border border-[#D1D1D1] rounded-sm flex flex-col">
           <div className="flex border-b border-[#D1D1D1] text-[10px] font-bold">
             <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Column' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Column')}>RC Col</button>
             <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Beam' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Beam')}>RC Beam</button>
@@ -1130,8 +1130,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const maxSecDim = Math.max(c.B, c.D, 1);
             const secW = Math.max(66, Math.round((c.B / maxSecDim) * 116));
             const secH = Math.max(66, Math.round((c.D / maxSecDim) * 116));
-            const sx0 = Math.round((230 - secW) / 2);
-            const sy0 = Math.round((200 - secH) / 2) - 4;
+            const sx0 = Math.round((260 - secW) / 2);
+            const sy0 = Math.round((204 - secH) / 2) + 4;
             const covPx = Math.max(8, Math.min(14, (c.cover / Math.max(150, Math.min(c.B, c.D))) * Math.min(secW, secH)));
             const tieX = sx0 + covPx;
             const tieY = sy0 + covPx;
@@ -1182,10 +1182,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                 </div>
 
                 <div className="flex gap-6 items-start justify-center flex-wrap w-full">
-                  <svg width="310" height="370" viewBox="0 0 310 370" className="bg-white border border-slate-300 shadow-sm shrink-0">
+                  <svg width="360" height="370" viewBox="0 0 360 370" className="bg-white border border-slate-300 shadow-sm shrink-0 max-w-full h-auto">
                     {/* Floor level slabs */}
-                    <line x1="25" y1={colTopY} x2="185" y2={colTopY} stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,4" />
-                    <line x1="25" y1={colBotY} x2="185" y2={colBotY} stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,4" />
+                    <line x1="25" y1={colTopY} x2="162" y2={colTopY} stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,4" />
+                    <line x1="25" y1={colBotY} x2="162" y2={colBotY} stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,4" />
                     <text x="26" y={colTopY - 6} fontSize="8" fill="#64748b" fontWeight="bold">FLOOR LEVEL</text>
                     <text x="26" y={colBotY + 12} fontSize="8" fill="#64748b" fontWeight="bold">FLOOR LEVEL</text>
 
@@ -1271,16 +1271,19 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     <text x="170" y={Math.max(colTopY + 207, (lapTopY + colBotY) / 2 + 6)} fontSize="7.2" fill="#991b1b">
                       {c.isDuctileLap ? 'IS 13920 Ld tension lap' : 'IS 456 Cl. 26.2.1 lap'}
                     </text>
-                    <text x="170" y={colBotY - 12} fontSize="7.5" fill="#92400e" fontWeight="bold">
+                    <text x="170" y={colBotY - 18} fontSize="7.5" fill="#92400e" fontWeight="bold">
                       135° seismic hooks
                     </text>
-                    <text x="170" y={colBotY - 2} fontSize="7" fill="#64748b">
+                    <text x="170" y={colBotY - 8} fontSize="7" fill="#64748b">
                       (10d, min 75 mm)
                     </text>
                   </svg>
 
                   <div className="flex flex-col items-center gap-2">
-                    <svg width="240" height="230" viewBox="0 0 230 220" className="bg-white border border-slate-300 shadow-sm">
+                    <svg width="260" height="240" viewBox="0 0 260 240" className="bg-white border border-slate-300 shadow-sm max-w-full h-auto">
+                      <text x="130" y="16" fontSize="7.6" fill="#92400e" fontWeight="bold" textAnchor="middle">
+                        135° seismic hooks · {c.stirrupConfig === 'circular' ? 'Circular Hoop' : `${c.stirrupLegs}-Legged (${c.stirrupConfig})`}
+                      </text>
                       {c.isCircular ? (
                         <>
                           <circle cx={sx0 + secW / 2} cy={sy0 + secH / 2} r={Math.min(secW, secH) / 2} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
@@ -1294,9 +1297,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                         </>
                       )}
                       {/* 135° seismic hooks at top-left corner */}
-                      <line x1={tieX + 1} y1={tieY + 3} x2={tieX + 14} y2={tieY + 16} stroke="#b45309" strokeWidth="1.8" />
-                      <line x1={tieX + 3} y1={tieY + 1} x2={tieX + 16} y2={tieY + 14} stroke="#b45309" strokeWidth="1.8" />
-                      <text x={tieX + 20} y={tieY + 19} fontSize="6.8" fill="#92400e" fontWeight="bold">135° hooks · {c.stirrupConfig === 'circular' ? 'Hoop' : c.stirrupConfig}</text>
+                      <line x1={tieX + 1} y1={tieY + 3} x2={tieX + 12} y2={tieY + 14} stroke="#b45309" strokeWidth="1.8" />
+                      <line x1={tieX + 3} y1={tieY + 1} x2={tieX + 14} y2={tieY + 12} stroke="#b45309" strokeWidth="1.8" />
 
                       {/* Main longitudinal bars */}
                       {colBars.map((bar, idx) => (
@@ -1322,7 +1324,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                         D = {c.D} mm
                       </text>
 
-                      <text x="115" y="209" fontSize="8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
+                      <text x="130" y="226" fontSize="8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
                         SECTION ({c.B}×{c.D} mm) · Clear Cover {c.cover} mm
                       </text>
                     </svg>
@@ -1398,8 +1400,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const maxSec = Math.max(b.B, b.D, 1);
             const secW = Math.max(60, Math.round((b.B / maxSec) * 116));
             const secH = Math.max(76, Math.round((b.D / maxSec) * 142));
-            const sx0 = Math.round((210 - secW) / 2);
-            const sy0 = Math.round((192 - secH) / 2);
+            const sx0 = Math.round((240 - secW) / 2);
+            const sy0 = Math.round((196 - secH) / 2);
             const covPx = Math.max(8, Math.min(13, (b.cover / Math.max(150, b.B)) * secW));
             const stX = sx0 + covPx;
             const stY = sy0 + covPx;
@@ -1489,11 +1491,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     </text>
 
                     {/* Anchorage labels */}
-                    <text x="52" y={beamY0 + 36} fontSize="7.2" fill="#1e3a8a" fontWeight="bold">Ld - 2d (90° bend)</text>
-                    <text x="588" y={beamY1 - 28} fontSize="7.2" fill="#1e3a8a" fontWeight="bold" textAnchor="end">Ld - 2d (90° bend)</text>
+                    <text x="52" y={beamY0 + 36} fontSize="7.2" fill="#1e3a8a" fontWeight="bold" style={{ paintOrder: 'stroke' }} stroke="#ffffff" strokeWidth="3.5" strokeLinejoin="round">Ld - 2d (90° bend)</text>
+                    <text x="588" y={beamY1 - 28} fontSize="7.2" fill="#1e3a8a" fontWeight="bold" textAnchor="end" style={{ paintOrder: 'stroke' }} stroke="#ffffff" strokeWidth="3.5" strokeLinejoin="round">Ld - 2d (90° bend)</text>
 
                     {b.hasSideFace && (
-                      <text x="320" y={beamY0 + beamHpx / 2 + 3} fontSize="8" fill="#0f766e" fontWeight="bold" textAnchor="middle">
+                      <text x="320" y={beamY0 + beamHpx / 2 + 3} fontSize="8" fill="#0f766e" fontWeight="bold" textAnchor="middle" style={{ paintOrder: 'stroke' }} stroke="#ffffff" strokeWidth="3.5" strokeLinejoin="round">
                         SF: {b.sfTotalCount}-T{b.sfDia} ({b.sfBarsPerFace}/face @ {b.sfSpacingMm} c/c)
                       </text>
                     )}
@@ -1527,14 +1529,13 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                 </div>
 
                 <div className="flex gap-6 items-start justify-center flex-wrap">
-                  <svg width="215" height="225" viewBox="0 0 210 220" className="bg-white border border-slate-300 shadow-sm shrink-0">
+                  <svg width="240" height="235" viewBox="0 0 240 235" className="bg-white border border-slate-300 shadow-sm shrink-0 max-w-full h-auto">
                     <rect x={sx0} y={sy0} width={secW} height={secH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
                     <rect x={stX} y={stY} width={stW} height={stH} rx="3" fill="none" stroke="#b45309" strokeWidth="1.8" />
                     {renderInnerTiesSvg(stX, stY, stW, stH, b.stirrupLegs, 'Beam')}
                     {/* 135° stirrup hooks */}
-                    <line x1={stX + 1} y1={stY + 3} x2={stX + 13} y2={stY + 15} stroke="#b45309" strokeWidth="1.8" />
-                    <line x1={stX + 3} y1={stY + 1} x2={stX + 15} y2={stY + 13} stroke="#b45309" strokeWidth="1.8" />
-                    <text x={stX + 18} y={stY + 18} fontSize="6.8" fill="#92400e" fontWeight="bold">135° · {b.stirrupLegs}L</text>
+                    <line x1={stX + 1} y1={stY + 3} x2={stX + 11} y2={stY + 13} stroke="#b45309" strokeWidth="1.8" />
+                    <line x1={stX + 3} y1={stY + 1} x2={stX + 13} y2={stY + 11} stroke="#b45309" strokeWidth="1.8" />
 
                     {renderSectionBarsX(b.topCount, stX + 5, stX + stW - 5, stY + 5, 3.8)}
                     {renderSectionBarsX(b.botCount, stX + 5, stX + stW - 5, stY + stH - 5, 4.4)}
@@ -1553,8 +1554,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     <text x={sx0 + secW + 12} y={sy0 + secH / 2} fontSize="8" fill="#334155" fontWeight="bold" textAnchor="middle" transform={`rotate(-90 ${sx0 + secW + 12} ${sy0 + secH / 2})`}>
                       D = {b.D} mm
                     </text>
-                    <text x="105" y="210" fontSize="7.8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
-                      SECTION ({b.B}×{b.D} mm){b.hasSideFace ? ' · Side-Face Shown' : ''}
+                    <text x="120" y="212" fontSize="7.6" fill="#92400e" fontWeight="bold" textAnchor="middle">
+                      135° seismic hooks · {b.stirrupLegs}-Legged ({b.stirrupConfig})
+                    </text>
+                    <text x="120" y="224" fontSize="7.8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
+                      SECTION ({b.B}×{b.D} mm){b.hasSideFace ? ' · Side-Face' : ''}
                     </text>
                   </svg>
 
@@ -1626,27 +1630,27 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-4 w-full">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 w-full">
                 {/* 1. True-to-Shape Steel Cross Section */}
                 <div className="bg-white border border-slate-300 rounded p-2.5 flex flex-col items-center shadow-sm">
                   <h5 className="font-bold text-[10px] mb-1 text-slate-700 uppercase">Cross-Section Profile</h5>
-                  <svg width="170" height="190" viewBox="0 0 170 190" className="bg-slate-50 border border-slate-200">
+                  <svg viewBox="0 0 220 195" className="w-full max-w-[220px] h-auto bg-slate-50 border border-slate-200">
                     {(() => {
                       const scale = Math.min(95 / Math.max(40, currentSteel.bMm), 120 / Math.max(40, currentSteel.hMm));
                       const w = Math.max(24, currentSteel.bMm * scale);
                       const h = Math.max(24, currentSteel.hMm * scale);
                       const tw = Math.max(4, currentSteel.twMm * scale);
                       const tf = Math.max(4, currentSteel.tfMm * scale);
-                      const x0 = (170 - w) / 2;
-                      const y0 = (170 - h) / 2;
+                      const x0 = (220 - w) / 2;
+                      const y0 = (165 - h) / 2;
                       const sh = currentSteel.section.shape;
                       if (sh === 'HollowCirc') {
                         const r = h / 2;
                         const ri = Math.max(4, r - tw);
                         return (
                           <>
-                            <circle cx="85" cy="85" r={r} fill="#0284c7" fillOpacity="0.25" stroke="#0f172a" strokeWidth="2" />
-                            <circle cx="85" cy="85" r={ri} fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
+                            <circle cx="110" cy="82.5" r={r} fill="#0284c7" fillOpacity="0.25" stroke="#0f172a" strokeWidth="2" />
+                            <circle cx="110" cy="82.5" r={ri} fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
                           </>
                         );
                       }
@@ -1667,11 +1671,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                         return <path d={dPath} fill="#0284c7" fillOpacity="0.3" stroke="#0f172a" strokeWidth="1.8" />;
                       }
                       // Default I-Shape
-                      const cx = 85;
+                      const cx = 110;
                       const dPath = `M ${x0} ${y0} H ${x0 + w} V ${y0 + tf} H ${cx + tw / 2} V ${y0 + h - tf} H ${x0 + w} V ${y0 + h} H ${x0} V ${y0 + h - tf} H ${cx - tw / 2} V ${y0 + tf} H ${x0} Z`;
                       return <path d={dPath} fill="#0284c7" fillOpacity="0.3" stroke="#0f172a" strokeWidth="1.8" />;
                     })()}
-                    <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
+                    <text x="110" y="180" fontSize="8" fill="#1e293b" textAnchor="middle" fontWeight="bold">
                       {currentSteel.hMm} × {currentSteel.bMm} mm (tw={currentSteel.twMm}, tf={currentSteel.tfMm})
                     </text>
                   </svg>
@@ -1690,29 +1694,29 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   <h5 className="font-bold text-[10px] mb-1 text-slate-700 uppercase">
                     {currentSteel.type === 'Brace' ? 'Gusset Bolted Splice' : 'Bolted End-Plate Connection'}
                   </h5>
-                  <svg width="170" height="190" viewBox="0 0 170 190" className="bg-slate-50 border border-slate-200">
+                  <svg viewBox="0 0 220 195" className="w-full max-w-[220px] h-auto bg-slate-50 border border-slate-200">
                     {/* Supporting Column */}
-                    <rect x="20" y="20" width="28" height="145" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+                    <rect x="44" y="20" width="28" height="145" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
                     {/* End plate / gusset */}
-                    <rect x="48" y="34" width="10" height="115" fill="#3b82f6" fillOpacity="0.45" stroke="#1e3a8a" strokeWidth="1.5" />
+                    <rect x="72" y="34" width="10" height="115" fill="#3b82f6" fillOpacity="0.45" stroke="#1e3a8a" strokeWidth="1.5" />
                     {/* Incoming steel beam/brace */}
-                    <rect x="58" y="45" width="95" height="90" fill="#94a3b8" fillOpacity="0.35" stroke="#0f172a" strokeWidth="1.5" />
-                    <line x1="58" y1="56" x2="153" y2="56" stroke="#334155" strokeWidth="1.5" />
-                    <line x1="58" y1="124" x2="153" y2="124" stroke="#334155" strokeWidth="1.5" />
+                    <rect x="82" y="45" width="95" height="90" fill="#94a3b8" fillOpacity="0.35" stroke="#0f172a" strokeWidth="1.5" />
+                    <line x1="82" y1="56" x2="177" y2="56" stroke="#334155" strokeWidth="1.5" />
+                    <line x1="82" y1="124" x2="177" y2="124" stroke="#334155" strokeWidth="1.5" />
                     {/* HSFG Bolts */}
                     {Array.from({ length: currentSteel.boltRows }).map((_, idx) => {
                       const by = 52 + idx * (74 / Math.max(1, currentSteel.boltRows - 1));
                       return (
                         <g key={idx}>
-                          <line x1="36" y1={by} x2="66" y2={by} stroke="#dc2626" strokeWidth="2.5" />
-                          <rect x="33" y={by - 3} width="4" height="6" fill="#991b1b" />
-                          <rect x="64" y={by - 3} width="4" height="6" fill="#991b1b" />
+                          <line x1="60" y1={by} x2="90" y2={by} stroke="#dc2626" strokeWidth="2.5" />
+                          <rect x="57" y={by - 3} width="4" height="6" fill="#991b1b" />
+                          <rect x="88" y={by - 3} width="4" height="6" fill="#991b1b" />
                         </g>
                       );
                     })}
                     {/* Fillet weld callout */}
-                    <path d="M 58 45 L 64 45 L 58 39 Z" fill="#f59e0b" />
-                    <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
+                    <path d="M 82 45 L 88 45 L 82 39 Z" fill="#f59e0b" />
+                    <text x="110" y="180" fontSize="8" fill="#1e293b" textAnchor="middle" fontWeight="bold">
                       {currentSteel.boltRows * 2}-M{currentSteel.boltDia} Gr 8.8 HSFG · {currentSteel.endPlateThickMm}mm Plate
                     </text>
                   </svg>
@@ -1725,28 +1729,28 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                 {/* 3. Column Base Plate & Anchor Bolts */}
                 <div className="bg-white border border-slate-300 rounded p-2.5 flex flex-col items-center shadow-sm">
                   <h5 className="font-bold text-[10px] mb-1 text-slate-700 uppercase">Base Plate &amp; Anchor Plan</h5>
-                  <svg width="170" height="190" viewBox="0 0 170 190" className="bg-slate-50 border border-slate-200">
+                  <svg viewBox="0 0 220 195" className="w-full max-w-[220px] h-auto bg-slate-50 border border-slate-200">
                     {/* Pedestal outline */}
-                    <rect x="20" y="20" width="130" height="140" fill="#f1f5f9" stroke="#64748b" strokeWidth="1" strokeDasharray="4,3" />
+                    <rect x="45" y="18" width="130" height="140" fill="#f1f5f9" stroke="#64748b" strokeWidth="1" strokeDasharray="4,3" />
                     {/* Steel Base Plate */}
-                    <rect x="32" y="32" width="106" height="116" fill="#e2e8f0" stroke="#0f172a" strokeWidth="2" />
+                    <rect x="57" y="30" width="106" height="116" fill="#e2e8f0" stroke="#0f172a" strokeWidth="2" />
                     {/* Column footprint */}
-                    <rect x="55" y="48" width="60" height="8" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
-                    <rect x="55" y="124" width="60" height="8" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
-                    <rect x="81" y="56" width="8" height="68" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
+                    <rect x="80" y="46" width="60" height="8" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
+                    <rect x="80" y="122" width="60" height="8" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
+                    <rect x="106" y="54" width="8" height="68" fill="#0284c7" stroke="#0f172a" strokeWidth="1" />
                     {/* Anchor bolts */}
                     {[
-                      [42, 42],
-                      [128, 42],
-                      [42, 138],
-                      [128, 138],
+                      [67, 40],
+                      [153, 40],
+                      [67, 136],
+                      [153, 136],
                     ].map(([cx, cy], idx) => (
                       <g key={idx}>
                         <circle cx={cx} cy={cy} r="5" fill="#dc2626" fillOpacity="0.2" stroke="#dc2626" strokeWidth="1.5" />
                         <circle cx={cx} cy={cy} r="2" fill="#991b1b" />
                       </g>
                     ))}
-                    <text x="85" y="176" fontSize="8.5" fill="#1e293b" textAnchor="middle" fontWeight="bold">
+                    <text x="110" y="180" fontSize="8" fill="#1e293b" textAnchor="middle" fontWeight="bold">
                       BP {currentSteel.bpLengthMm}×{currentSteel.bpWidthMm}×{currentSteel.bpThickMm}mm · 4-M{currentSteel.boltDia} Gr 8.8
                     </text>
                   </svg>
@@ -1819,7 +1823,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
                     SECTION ALONG SHORT SPAN (Lx = {shortS.toFixed(2)} m, D = {effSlabD} mm, c = {slabCoverMm} mm)
                   </h5>
-                  <svg width="100%" height="155" viewBox="0 0 600 155" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
+                  <svg width="100%" height="155" viewBox="0 0 600 155" className="bg-white border border-slate-300 shadow-sm max-w-2xl h-auto" preserveAspectRatio="xMidYMid meet">
                     <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
                     <line x1="20" y1="50" x2="20" y2="112" stroke="#333" strokeWidth="3" strokeDasharray="5" />
                     <line x1="580" y1="50" x2="580" y2="112" stroke="#333" strokeWidth="3" strokeDasharray="5" />
@@ -1845,7 +1849,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
                     SECTION ALONG LONG SPAN (Ly = {longS.toFixed(2)} m) {isTwoWay ? '(Two-Way Slab)' : '(One-Way Slab)'}
                   </h5>
-                  <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm max-w-2xl" preserveAspectRatio="xMidYMid meet">
+                  <svg width="100%" height="150" viewBox="0 0 600 150" className="bg-white border border-slate-300 shadow-sm max-w-2xl h-auto" preserveAspectRatio="xMidYMid meet">
                     <rect x="20" y="50" width="560" height="40" fill="#f8fafc" stroke="#333" strokeWidth="2" />
                     <line x1="20" y1="50" x2="20" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
                     <line x1="580" y1="50" x2="580" y2="110" stroke="#333" strokeWidth="3" strokeDasharray="5" />
@@ -1885,7 +1889,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">
                       PLAN — CORNER TORSION MESH (IS 456:2000 ANNEX D-1.8)
                     </h5>
-                    <svg width="380" height="255" viewBox="0 0 380 255" className="bg-white border border-slate-300 shadow-sm">
+                    <svg width="380" height="255" viewBox="0 0 380 255" className="bg-white border border-slate-300 shadow-sm max-w-full h-auto" preserveAspectRatio="xMidYMid meet">
                       <rect x={px0} y={py0} width={pW} height={pH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
                       {/* Centerlines */}
                       <line x1={px0} y1={py0 + pH / 2} x2={px0 + pW} y2={py0 + pH / 2} stroke="#94a3b8" strokeWidth="1" strokeDasharray="4,4" />
@@ -1958,11 +1962,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const elevScaleW = 280 / Math.max(0.5, totalPlanLenM);
             const eFootingW = Math.max(150, Math.min(270, footingLenM * elevScaleW));
             const ePccPad = Math.max(14, Math.min(24, pccMarginM * elevScaleW));
-            const eX0 = Math.round((430 - eFootingW) / 2);
+            const eX0 = Math.round((470 - eFootingW) / 2);
             const eX1 = eX0 + eFootingW;
             const eColW = Math.max(24, Math.min(eFootingW * 0.36, fdnColDepM * elevScaleW));
-            const eColX0 = 215 - eColW / 2;
-            const eColX1 = 215 + eColW / 2;
+            const eColX0 = 235 - eColW / 2;
+            const eColX1 = 235 + eColW / 2;
             const eBaseY = 200;
             const eEdgeH = fdnDepthMm >= 300 ? 28 : 48;
             const eTopY = fdnDepthMm >= 300 ? 124 : eBaseY - eEdgeH;
@@ -2020,7 +2024,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                 <div className="flex gap-6 items-start justify-center flex-wrap w-full">
                   <div className="flex flex-col items-center">
                     <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">ELEVATION (CROSS SECTION)</h5>
-                    <svg width="430" height="270" viewBox="0 0 430 270" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
+                    <svg width="470" height="270" viewBox="0 0 470 270" className="bg-white border border-slate-300 shadow-sm max-w-full h-auto" preserveAspectRatio="xMidYMid meet">
                       <defs>
                         <pattern id="pcc-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                           <rect width="8" height="8" fill="#e2e8f0" />
@@ -2029,12 +2033,12 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       </defs>
 
                       {/* Ground level */}
-                      <line x1="20" y1="30" x2="410" y2="30" stroke="#7c3aed" strokeWidth="1.2" strokeDasharray="7,6" />
+                      <line x1="20" y1="30" x2="450" y2="30" stroke="#7c3aed" strokeWidth="1.2" strokeDasharray="7,6" />
                       <text x="24" y="24" fontSize="8.5" fill="#7c3aed" fontWeight="bold">GL (Ground Level)</text>
 
                       {/* PCC Blinding: 100 mm M10 (1:4:8), +150 mm each side */}
                       <rect x={eX0 - ePccPad} y={eBaseY} width={eFootingW + 2 * ePccPad} height="16" fill="url(#pcc-hatch)" stroke="#475569" strokeWidth="1.4" />
-                      <text x="215" y={eBaseY + 28} fontSize="7.8" fill="#334155" fontWeight="bold" textAnchor="middle">
+                      <text x="235" y={eBaseY + 28} fontSize="7.8" fill="#334155" fontWeight="bold" textAnchor="middle">
                         100 mm M10 (1:4:8) PCC Blinding (+150 mm projection each side)
                       </text>
 
@@ -2089,11 +2093,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       </text>
 
                       {/* 50 mm clear cover callout */}
-                      <line x1={eX0 - 8} y1={eBaseY - 12} x2={eX0 - 8} y2={eBaseY} stroke="#0f766e" strokeWidth="1.2" />
-                      <line x1={eX0 - 12} y1={eBaseY - 12} x2={eX0 - 4} y2={eBaseY - 12} stroke="#0f766e" strokeWidth="1" />
-                      <line x1={eX0 - 12} y1={eBaseY} x2={eX0 - 4} y2={eBaseY} stroke="#0f766e" strokeWidth="1" />
-                      <text x={eX0 - 14} y={eBaseY - 4} fontSize="7" fill="#0f766e" fontWeight="bold" textAnchor="end">c=50</text>
-                      <text x={eX0 - 14} y={eBaseY + 6} fontSize="6.5" fill="#0f766e" textAnchor="end">Cl.26.4.2.2</text>
+                      <line x1={eX0 - ePccPad - 6} y1={eBaseY - 12} x2={eX0 - ePccPad - 6} y2={eBaseY} stroke="#0f766e" strokeWidth="1.2" />
+                      <line x1={eX0 - ePccPad - 10} y1={eBaseY - 12} x2={eX0 - ePccPad - 2} y2={eBaseY - 12} stroke="#0f766e" strokeWidth="1" />
+                      <line x1={eX0 - ePccPad - 10} y1={eBaseY} x2={eX0 - ePccPad - 2} y2={eBaseY} stroke="#0f766e" strokeWidth="1" />
+                      <text x={eX0 - ePccPad - 13} y={eBaseY - 4} fontSize="7" fill="#0f766e" fontWeight="bold" textAnchor="end">c=50</text>
+                      <text x={eX0 - ePccPad - 13} y={eBaseY + 6} fontSize="6.5" fill="#0f766e" textAnchor="end">Cl.26.4.2.2</text>
 
                       {/* Depth dimension */}
                       <line x1={eX1 + 28} y1={eTopY} x2={eX1 + 28} y2={eBaseY} stroke="#475569" strokeWidth="1" />
@@ -2102,10 +2106,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       <text x={eX1 + 36} y={(eTopY + eBaseY) / 2 + 3} fontSize="7.8" fill="#334155" fontWeight="bold">D={fdnDepthMm}</text>
 
                       {/* Bottom mesh exact bar count callouts */}
-                      <text x="215" y="244" fontSize="8.5" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
+                      <text x="235" y="244" fontSize="8.5" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
                         X: {fdnBarsAlongB}-T{footingRebarDia} @ {footingSpacingMm} c/c · Y: {fdnBarsAlongL}-T{footingRebarDia} @ {footingSpacingMm} c/c
                       </text>
-                      <text x="215" y="256" fontSize="7.2" fill="#475569" textAnchor="middle">
+                      <text x="235" y="256" fontSize="7.2" fill="#475569" textAnchor="middle">
                         Clear Cover = 50 mm (IS 456 Cl. 26.4.2.2) · Col {Math.round(fdnColDepM * 1000)}×{Math.round(fdnColWidM * 1000)} mm
                       </text>
                     </svg>
@@ -2113,7 +2117,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
                   <div className="flex flex-col items-center">
                     <h5 className="font-bold text-[10px] mb-1.5 text-slate-700">PLAN VIEW (TRUE-SCALE COLUMN &amp; MESH)</h5>
-                    <svg width="280" height="270" viewBox="0 0 280 270" className="bg-white border border-slate-300 shadow-sm" preserveAspectRatio="xMidYMid meet">
+                    <svg width="280" height="270" viewBox="0 0 280 270" className="bg-white border border-slate-300 shadow-sm max-w-full h-auto" preserveAspectRatio="xMidYMid meet">
                       {/* PCC blinding outline (+150 mm projection) */}
                       <rect
                         x={x0 - pccPx}

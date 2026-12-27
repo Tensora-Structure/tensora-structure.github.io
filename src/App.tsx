@@ -4652,27 +4652,28 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 parseFloat(r.totalWeight.toFixed(1))
               ]);
               
-              const imgBase64 = await shapeToPngBase64(r.is2502ShapeCode);
+              const imgBase64 = await shapeToPngBase64(r.is2502ShapeCode, r.stirrupConfig);
               if (imgBase64) {
                 const imageId = wb.addImage({
                   base64: imgBase64.replace(/^data:image\/\w+;base64,/, ''),
                   extension: 'png',
                 });
-                
+
                 wsBBS.addImage(imageId, {
-                  tl: { col: 3, row: row.number - 1 },
-                  ext: { width: 100, height: 60 }
+                  tl: { col: 3.14, row: row.number - 1 + 0.095 },
+                  ext: { width: 90, height: 54 },
                 });
-                row.height = 50; // adjust row height for the image
+                row.height = 50; // 50pt (~66.7px) — centered sketch margin top & bottom
               }
+              row.alignment = { vertical: 'middle' };
             }
-            
+
             // Adjust column widths for BBS
             wsBBS.columns = [
               { width: 25 },
               { width: 30 },
               { width: 25 },
-              { width: 15 },
+              { width: 17 },
               { width: 10 },
               { width: 15 },
               { width: 10 },
@@ -5496,11 +5497,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           </thead>
                           <tbody>
                             {bbsRows.map((r, idx) => (
-                              <tr key={idx} className="border-b border-slate-200 hover:bg-slate-50">
-                                <td className="p-2 font-bold text-slate-900 font-sans">{r.member}</td>
-                                <td className="p-2 text-amber-900 font-bold">{r.shapeCode} <span className="text-[9px] text-slate-500 block font-normal font-sans">{r.shapeName}</span></td>
-                                <td className="p-2 text-slate-600 font-mono text-[9px]">{r.bendingFormula}</td>
-                                <td className="p-2 text-center bg-slate-50/50"><div className="w-16 h-8 mx-auto flex items-center justify-center"><BbsShapeSketch shapeCode={r.is2502ShapeCode} /></div></td>
+                              <tr key={idx} className="border-b border-slate-200 hover:bg-slate-50 align-middle">
+                                <td className="p-2 font-bold text-slate-900 font-sans align-middle">{r.member}</td>
+                                <td className="p-2 text-amber-900 font-bold align-middle">{r.shapeCode} <span className="text-[9px] text-slate-500 block font-normal font-sans">{r.shapeName}</span></td>
+                                <td className="p-2 text-slate-600 font-mono text-[9px] align-middle">{r.bendingFormula}</td>
+                                <td className="p-1.5 text-center align-middle bg-slate-50/50"><div className="w-16 h-10 mx-auto flex items-center justify-center overflow-hidden"><BbsShapeSketch shapeCode={r.is2502ShapeCode} stirrupConfig={r.stirrupConfig} /></div></td>
                                 <td className="p-2 text-center font-bold text-slate-800">{r.dia}</td>
                                 <td className="p-2 text-slate-600 font-sans">{r.spacingOrCount}</td>
                                 <td className="p-2 text-right font-bold text-slate-900">{r.cutLength.toFixed(2)}</td>

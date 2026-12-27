@@ -1845,6 +1845,8 @@ export function PilePlanStudioView({
               ref={planSvgRef}
               width={canvasSize.width}
               height={canvasSize.height}
+              viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
+              preserveAspectRatio="xMidYMid meet"
               className="block w-full h-full cursor-grab active:cursor-grabbing"
               onWheel={handleWheel}
               onPointerDown={handlePointerDown}

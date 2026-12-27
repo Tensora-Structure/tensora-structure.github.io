@@ -229,10 +229,18 @@ export function generateBimSheet(
     svgParts.push(`<g transform="translate(${W - 58},56)"><circle cx="0" cy="0" r="18" fill="#ffffff" stroke="#004A99" stroke-width="1.4" /><polygon points="0,-14 -5,4 0,0 5,4" fill="#004A99" /><text x="0" y="13" font-size="8" font-weight="bold" fill="#004A99" text-anchor="middle" font-family="sans-serif">N</text></g>`);
   }
 
-  // Overall dimension strings
-  const dimLabel = `${(bb.max.x - bb.min.x).toFixed(2)} m`;
-  drawLine(bb.min.x, vMin + 0.1, bb.max.x, vMin + 0.1, '#004A99', 'TEXT', 0.9);
-  drawText((bb.min.x + bb.max.x) * 0.5, vMin - 0.15, isEastWest ? `${(bb.max.z - bb.min.z).toFixed(2)} m` : dimLabel, 9, '#004A99', 'middle', true);
+  // Overall dimension strings (use Z span on east/west/section_z views, clamped strictly above title block)
+  const tbY = H - 72;
+  const dimU1 = isEastWest ? bb.min.z : bb.min.x;
+  const dimU2 = isEastWest ? bb.max.z : bb.max.x;
+  const dimLabel = `${(dimU2 - dimU1).toFixed(2)} m`;
+  const dimLineY = Math.min(tbY - 18, sy(vMin + 0.1));
+  const dimX1 = sx(dimU1);
+  const dimX2 = sx(dimU2);
+  svgParts.push(`<line x1="${dimX1.toFixed(1)}" y1="${dimLineY.toFixed(1)}" x2="${dimX2.toFixed(1)}" y2="${dimLineY.toFixed(1)}" stroke="#004A99" stroke-width="0.9" />`);
+  svgParts.push(`<line x1="${dimX1.toFixed(1)}" y1="${(dimLineY - 4).toFixed(1)}" x2="${dimX1.toFixed(1)}" y2="${(dimLineY + 4).toFixed(1)}" stroke="#004A99" stroke-width="0.9" />`);
+  svgParts.push(`<line x1="${dimX2.toFixed(1)}" y1="${(dimLineY - 4).toFixed(1)}" x2="${dimX2.toFixed(1)}" y2="${(dimLineY + 4).toFixed(1)}" stroke="#004A99" stroke-width="0.9" />`);
+  svgParts.push(`<text x="${((dimX1 + dimX2) * 0.5).toFixed(1)}" y="${Math.min(tbY - 6, dimLineY + 11).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-family="monospace" font-weight="bold">${escXml(dimLabel)}</text>`);
 
   const labels: Record<DrawingSheetKind, { title: string; num: string }> = {
     plan: { title: `FLOOR PLAN — ${storey?.name || 'Level 0'}`, num: 'A-101' },
@@ -248,14 +256,13 @@ export function generateBimSheet(
   const scaleLabel = `1:${scaleDenom}`;
 
   // Engineering Title Block at bottom
-  const tbY = H - 72;
   svgParts.push(`<rect x="18" y="${tbY}" width="${W - 36}" height="54" fill="#f8fafc" stroke="#0f172a" stroke-width="1.2" />`);
-  svgParts.push(`<line x1="${W - 260}" y1="${tbY}" x2="${W - 260}" y2="${tbY + 54}" stroke="#0f172a" stroke-width="1" />`);
+  svgParts.push(`<line x1="${W - 320}" y1="${tbY}" x2="${W - 320}" y2="${tbY + 54}" stroke="#0f172a" stroke-width="1" />`);
   svgParts.push(`<line x1="${W - 120}" y1="${tbY}" x2="${W - 120}" y2="${tbY + 54}" stroke="#0f172a" stroke-width="1" />`);
   svgParts.push(`<text x="30" y="${tbY + 20}" font-size="11" font-weight="bold" fill="#004A99" font-family="sans-serif">${escXml(model.metadata.projectName)} — ${escXml(info.title)}</text>`);
   svgParts.push(`<text x="30" y="${tbY + 38}" font-size="9" fill="#475569" font-family="monospace">Elements: ${model.stats.totalElements} · GFA: ${model.stats.totalGrossFloorAreaM2} m² · Concrete: ${model.stats.totalConcreteM3} m³ · Steel: ${model.stats.totalSteelKg} kg</text>`);
-  svgParts.push(`<text x="${W - 250}" y="${tbY + 20}" font-size="9" fill="#64748b" font-family="sans-serif">DRAWN BY: TENSORA BIM STUDIO</text>`);
-  svgParts.push(`<text x="${W - 250}" y="${tbY + 38}" font-size="9" fill="#334155" font-family="monospace">DATE: ${new Date().toISOString().split('T')[0]} · SCALE: ${scaleLabel}</text>`);
+  svgParts.push(`<text x="${W - 310}" y="${tbY + 20}" font-size="8.5" fill="#64748b" font-family="sans-serif">DRAWN BY: TENSORA BIM STUDIO</text>`);
+  svgParts.push(`<text x="${W - 310}" y="${tbY + 38}" font-size="8.5" fill="#334155" font-family="monospace">DATE: ${new Date().toISOString().split('T')[0]} · SCALE: ${scaleLabel}</text>`);
   svgParts.push(`<text x="${W - 69}" y="${tbY + 33}" font-size="16" font-weight="bold" fill="#004A99" text-anchor="middle" font-family="monospace">${info.num}</text>`);
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" height="100%">${svgParts.join('')}</svg>`;
@@ -282,7 +289,8 @@ export function generateSheetPackHtml(model: BimModel): string {
 <style>
   @page { size: A3 landscape; margin: 6mm; }
   body { margin: 0; background: #cbd5e1; font-family: sans-serif; }
-  .sheet { background: #fff; margin: 12px auto; max-width: 1120px; padding: 4px; page-break-after: always; box-shadow: 0 2px 12px rgba(0,0,0,0.2); }
-  @media print { body { background: #fff; } .sheet { margin: 0; box-shadow: none; } }
+  .sheet { background: #fff; margin: 12px auto; max-width: 1120px; padding: 8px; page-break-after: always; box-shadow: 0 2px 12px rgba(0,0,0,0.2); display: flex; align-items: center; justify-content: center; }
+  .sheet svg { width: 100%; height: auto; display: block; margin: 0 auto; }
+  @media print { body { background: #fff; } .sheet { margin: 0 auto; box-shadow: none; padding: 0; } }
 </style></head><body>${pages.join('')}</body></html>`;
 }

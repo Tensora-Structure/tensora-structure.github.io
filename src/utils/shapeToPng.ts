@@ -1,24 +1,48 @@
-export const shapeToPngBase64 = (shapeCode: number): Promise<string> => {
+export const shapeToPngBase64 = (
+  shapeCode: number,
+  stirrupConfig?: 'circular' | '2L' | '4L' | '6L' | '8L'
+): Promise<string> => {
   return new Promise((resolve) => {
-    let svgStr = "";
-    const strokeColor = "#1e3a8a";
-    const strokeWidth = 4;
-    
+    const strokeColor = '#1e3a8a';
+    const innerColor = '#0f766e';
+    const sw = 3.5;
+    let body = '';
+
     switch (shapeCode) {
       case 20:
-        svgStr = `<svg width="100" height="60" preserveAspectRatio="xMidYMid meet" viewBox="0 0 100 20" xmlns="http://www.w3.org/2000/svg"><line x1="10" y1="10" x2="90" y2="10" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="round" /></svg>`;
+        body = `<line x1="12" y1="30" x2="88" y2="30" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
       case 37:
-        svgStr = `<svg width="100" height="60" preserveAspectRatio="xMidYMid meet" viewBox="0 0 100 30" xmlns="http://www.w3.org/2000/svg"><path d="M 20 22 A 6 6 0 0 1 14 16 A 6 6 0 0 1 20 10 L 80 10 A 6 6 0 0 1 86 16 A 6 6 0 0 1 80 22" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="round" /></svg>`;
+        body = `<path d="M 20 38 A 8 8 0 0 1 12 30 A 8 8 0 0 1 20 22 L 80 22 A 8 8 0 0 1 88 30 A 8 8 0 0 1 80 38" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
       case 41:
-        svgStr = `<svg width="100" height="60" preserveAspectRatio="xMidYMid meet" viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><path d="M 15 8 L 15 26 Q 15 32 21 32 L 79 32 Q 85 32 85 26 L 85 8" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="round" /></svg>`;
+        body = `<path d="M 16 14 L 16 39 Q 16 45 22 45 L 78 45 Q 84 45 84 39 L 84 14" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
       case 24:
-        svgStr = `<svg width="100" height="60" preserveAspectRatio="xMidYMid meet" viewBox="0 0 100 50" xmlns="http://www.w3.org/2000/svg"><path d="M 15 8 L 15 22 Q 15 28 21 28 L 79 28 Q 85 28 85 34 L 85 48" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="round" /></svg>`;
+        body = `<path d="M 16 12 L 16 24 Q 16 30 22 30 L 78 30 Q 84 30 84 36 L 84 48" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
       case 61:
-        svgStr = `<svg width="100" height="60" preserveAspectRatio="xMidYMid meet" viewBox="0 0 100 60" xmlns="http://www.w3.org/2000/svg"><path d="M 30 15 L 70 15 Q 75 15 75 20 L 75 40 Q 75 45 70 45 L 30 45 Q 25 45 25 40 L 25 20 Q 25 15 30 15" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="round" /><path d="M 30 15 L 42 27 M 25 20 L 37 32" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="round" /></svg>`;
+        if (stirrupConfig === 'circular') {
+          body =
+            `<circle cx="50" cy="30" r="20" fill="none" stroke="${strokeColor}" stroke-width="${sw}" />` +
+            `<path d="M 36 16 L 44 24 M 33 20 L 41 28" fill="none" stroke="${strokeColor}" stroke-width="2.8" stroke-linecap="round" />`;
+        } else {
+          body =
+            `<path d="M 24 12 L 76 12 Q 82 12 82 18 L 82 42 Q 82 48 76 48 L 24 48 Q 18 48 18 42 L 18 18 Q 18 12 24 12" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />` +
+            `<path d="M 24 12 L 34 22 M 18 18 L 28 28" fill="none" stroke="${strokeColor}" stroke-width="2.8" stroke-linecap="round" />`;
+          if (stirrupConfig === '4L') {
+            body += `<polygon points="50,13 80,30 50,47 20,30" fill="none" stroke="${innerColor}" stroke-width="2.2" stroke-dasharray="3,2" />`;
+          } else if (stirrupConfig === '6L') {
+            body +=
+              `<rect x="30" y="13" width="24" height="34" rx="2" fill="none" stroke="${innerColor}" stroke-width="2" stroke-dasharray="3,2" />` +
+              `<rect x="46" y="13" width="24" height="34" rx="2" fill="none" stroke="#7c3aed" stroke-width="2" stroke-dasharray="3,2" />`;
+          } else if (stirrupConfig === '8L') {
+            body +=
+              `<rect x="26" y="13" width="18" height="34" rx="2" fill="none" stroke="${innerColor}" stroke-width="1.8" stroke-dasharray="2.5,1.5" />` +
+              `<rect x="41" y="13" width="18" height="34" rx="2" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="2.5,1.5" />` +
+              `<rect x="56" y="13" width="18" height="34" rx="2" fill="none" stroke="${innerColor}" stroke-width="1.8" stroke-dasharray="2.5,1.5" />`;
+          }
+        }
         break;
       default:
         return resolve('');
@@ -26,17 +50,18 @@ export const shapeToPngBase64 = (shapeCode: number): Promise<string> => {
 
     const width = 100;
     const height = 60;
+    const svgStr = `<svg width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">${body}</svg>`;
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = width * 2;
+    canvas.height = height * 2;
     const ctx = canvas.getContext('2d');
     if (!ctx) return resolve('');
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const img = new Image();
     img.onload = () => {
-      ctx.drawImage(img, 0, 0, width, height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       resolve(canvas.toDataURL('image/png'));
     };
     img.onerror = () => resolve('');

@@ -53,3 +53,30 @@ input[type="number"]:focus, input[type="text"]:focus, select:focus {
   outline: none !important;
   box-shadow: 0 0 0 1px #004A99 !important;
 }
+
+@media print {
+  .screen-only,
+  #close-report-btn {
+    display: none !important;
+  }
+  #design-report-backdrop {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  #design-report-modal {
+    max-width: none !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+  #design-report-modal > div {
+    overflow: visible !important;
+  }
+  svg {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
