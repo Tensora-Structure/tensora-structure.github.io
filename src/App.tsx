@@ -3497,6 +3497,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 if (vals.fck !== undefined) setFootingConcreteGrade(Math.max(20, Math.round(vals.fck)));
                 if (vals.rebarDia !== undefined) setFootingRebarDia(Math.max(10, Math.round(vals.rebarDia)));
                 if (vals.foundationType !== undefined) setFoundationType(vals.foundationType);
+                if (vals.isolatedWidthM !== undefined) setIsolatedWidthManual(Math.max(0.5, Number(vals.isolatedWidthM.toFixed(2))));
+                if (vals.stripWidthM !== undefined) setStripWidthManual(Math.max(0.5, Number(vals.stripWidthM.toFixed(2))));
+                if (vals.raftLengthM !== undefined) setRaftLengthManual(Math.max(1.0, Number(vals.raftLengthM.toFixed(2))));
+                if (vals.raftWidthM !== undefined) setRaftWidthManual(Math.max(1.0, Number(vals.raftWidthM.toFixed(2))));
               }}
               onBackToModel={() => setViewMode('Model')}
             />

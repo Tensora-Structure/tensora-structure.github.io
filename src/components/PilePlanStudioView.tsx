@@ -79,6 +79,17 @@ export interface PilePlanTakeoffPayload {
   summary: string;
   boqRows: FoundationBoqRow[];
   bbsRows: FoundationBbsRow[];
+  modelSync?: {
+    sbc?: number;
+    depthMm?: number;
+    fck?: number;
+    rebarDia?: number;
+    foundationType?: string;
+    isolatedWidthM?: number;
+    stripWidthM?: number;
+    raftLengthM?: number;
+    raftWidthM?: number;
+  };
 }
 
 export interface PilePlanStudioViewProps {
@@ -665,6 +676,193 @@ export function PilePlanStudioView({
     [evaluatedGroups, pileMarks]
   );
 
+  const buildTakeoffFromGroups = useCallback(
+    (groups: EvaluatedPileCapGroup[], totalCostOverride?: number): PilePlanTakeoffPayload => {
+      let pileConcreteVol = 0;
+      let pileRebarKg = 0;
+      let capConcreteVol = 0;
+      let capRebarKg = 0;
+      let excavationVol = 0;
+      let pileConcreteINR = 0;
+      let pileDrillingINR = 0;
+      let pileRebarINR = 0;
+      let capConcreteINR = 0;
+      let capRebarINR = 0;
+      let excavationINR = 0;
+      let totalDrillM = 0;
+      let totalPiles = 0;
+      let maxCapDepthMm = 600;
+      let maxCapBarDiaMm = 16;
+      const bbsRows: FoundationBbsRow[] = [];
+
+      for (const g of groups) {
+        pileConcreteVol += g.cost.pileConcreteVolM3;
+        pileRebarKg += g.cost.pileRebarKg;
+        capConcreteVol += g.cost.capConcreteVolM3;
+        capRebarKg += g.cost.capRebarKg;
+        excavationVol += g.cost.excavationM3;
+        pileConcreteINR += g.cost.pileConcreteINR;
+        pileDrillingINR += g.cost.pileDrillingINR;
+        pileRebarINR += g.cost.pileRebarINR;
+        capConcreteINR += g.cost.capConcreteINR;
+        capRebarINR += g.cost.capRebarINR;
+        excavationINR += g.cost.excavationINR;
+        totalPiles += g.piles.length;
+        totalDrillM += g.piles.length * Math.max(0.5, g.proposal.tipDepthM - settings.cutOffLevelM);
+
+        const cd = g.capDesign;
+        maxCapDepthMm = Math.max(maxCapDepthMm, cd.capDepthMm);
+        maxCapBarDiaMm = Math.max(maxCapBarDiaMm, cd.barDiaX_mm, cd.barDiaZ_mm);
+        const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
+        const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
+        const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
+        const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
+        const cutX = Math.max(0.5, cd.capLengthX_m + 0.5);
+        const cutZ = Math.max(0.5, cd.capWidthZ_m + 0.5);
+        bbsRows.push({
+          mark: `${g.proposal.id}-BX`,
+          member: `Cap ${g.proposal.id} Bottom X`,
+          shapeCode: 'IS-2502: 41',
+          diaMm: cd.barDiaX_mm,
+          spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
+          cutLengthM: cutX,
+          totalCount: cntX,
+          totalLengthM: cntX * cutX,
+          unitWtKgM: unitWtX,
+          totalWeightKg: cntX * cutX * unitWtX,
+        });
+        bbsRows.push({
+          mark: `${g.proposal.id}-BZ`,
+          member: `Cap ${g.proposal.id} Bottom Z`,
+          shapeCode: 'IS-2502: 41',
+          diaMm: cd.barDiaZ_mm,
+          spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
+          cutLengthM: cutZ,
+          totalCount: cntZ,
+          totalLengthM: cntZ * cutZ,
+          unitWtKgM: unitWtZ,
+          totalWeightKg: cntZ * cutZ * unitWtZ,
+        });
+        const pLen = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM);
+        const pAreaMm2 = g.proposal.shape === 'Square'
+          ? g.proposal.sizeMm * g.proposal.sizeMm
+          : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
+        const minPct = g.proposal.pileType === 'PrecastSquare' ? 0.008 : 0.004;
+        const mainDia = g.proposal.sizeMm >= 750 ? 20 : 16;
+        const mainBarArea = (Math.PI * mainDia * mainDia) / 4;
+        const barsPerPile = Math.max(6, Math.ceil((minPct * pAreaMm2) / mainBarArea));
+        const mainCutLen = pLen + 0.75;
+        const mainUw = ((Math.PI * mainDia * mainDia) / 4 / 1e6) * 7850;
+        const totalMainCount = barsPerPile * g.proposal.pileCount;
+        bbsRows.push({
+          mark: `${g.proposal.id}-PM`,
+          member: `Cap ${g.proposal.id} Pile Main Cage`,
+          shapeCode: 'IS-2502: 24',
+          diaMm: mainDia,
+          spacingOrCount: `${barsPerPile}x${g.proposal.pileCount} Nos`,
+          cutLengthM: mainCutLen,
+          totalCount: totalMainCount,
+          totalLengthM: totalMainCount * mainCutLen,
+          unitWtKgM: mainUw,
+          totalWeightKg: totalMainCount * mainCutLen * mainUw,
+        });
+        const tieDia = 8;
+        const tieUw = ((Math.PI * tieDia * tieDia) / 4 / 1e6) * 7850;
+        const tiesPerPile = Math.ceil(pLen / 0.15) + 1;
+        const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.10);
+        const tieCutLen = g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
+        const totalTieCount = tiesPerPile * g.proposal.pileCount;
+        bbsRows.push({
+          mark: `${g.proposal.id}-PT`,
+          member: `Cap ${g.proposal.id} Pile Spiral/Ties`,
+          shapeCode: 'IS-2502: 61',
+          diaMm: tieDia,
+          spacingOrCount: '@150 c/c',
+          cutLengthM: tieCutLen,
+          totalCount: totalTieCount,
+          totalLengthM: totalTieCount * tieCutLen,
+          unitWtKgM: tieUw,
+          totalWeightKg: totalTieCount * tieCutLen * tieUw,
+        });
+      }
+
+      const capCount = groups.length;
+      const boqRows: FoundationBoqRow[] = [
+        {
+          item: 'Pile Boring / Driving',
+          spec: `${totalPiles} piles (IS 2911 Pt 1)`,
+          quantity: Number(totalDrillM.toFixed(1)),
+          unit: 'm',
+          rateINR: totalDrillM > 0 ? Math.round(pileDrillingINR / totalDrillM) : 0,
+          amountINR: Math.round(pileDrillingINR),
+        },
+        {
+          item: 'Pile Shaft Concrete',
+          spec: 'Tremie / cast-in-situ concrete',
+          quantity: Number(pileConcreteVol.toFixed(2)),
+          unit: 'm³',
+          rateINR: pileConcreteVol > 0 ? Math.round(pileConcreteINR / pileConcreteVol) : 0,
+          amountINR: Math.round(pileConcreteINR),
+        },
+        {
+          item: `Pile Reinforcement (Fe${settings.steelGrade})`,
+          spec: 'Main cage + helical/lateral ties',
+          quantity: Number(pileRebarKg.toFixed(1)),
+          unit: 'kg',
+          rateINR: pileRebarKg > 0 ? Math.round(pileRebarINR / pileRebarKg) : 0,
+          amountINR: Math.round(pileRebarINR),
+        },
+        {
+          item: 'Pile Cap Excavation',
+          spec: 'Pit excavation incl. cut-off dressing',
+          quantity: Number(excavationVol.toFixed(2)),
+          unit: 'm³',
+          rateINR: excavationVol > 0 ? Math.round(excavationINR / excavationVol) : 0,
+          amountINR: Math.round(excavationINR),
+        },
+        {
+          item: `Pile Cap Concrete (M${settings.capConcreteGrade})`,
+          spec: `${capCount} caps per IS 456:2000`,
+          quantity: Number(capConcreteVol.toFixed(2)),
+          unit: 'm³',
+          rateINR: capConcreteVol > 0 ? Math.round(capConcreteINR / capConcreteVol) : 0,
+          amountINR: Math.round(capConcreteINR),
+        },
+        {
+          item: `Pile Cap Reinforcement (Fe${settings.steelGrade})`,
+          spec: 'Bottom main mats, top dist. & hangers',
+          quantity: Number(capRebarKg.toFixed(1)),
+          unit: 'kg',
+          rateINR: capRebarKg > 0 ? Math.round(capRebarINR / capRebarKg) : 0,
+          amountINR: Math.round(capRebarINR),
+        },
+      ];
+      const totalCostINR = totalCostOverride ?? boqRows.reduce((s, r) => s + r.amountINR, 0);
+      const bbsRebarSum = bbsRows.reduce((s, r) => s + r.totalWeightKg, 0);
+      return {
+        module: 'Pile Plan Studio',
+        capCount,
+        totalPiles,
+        concreteVol_m3: pileConcreteVol + capConcreteVol,
+        pileConcreteVol_m3: pileConcreteVol,
+        capConcreteVol_m3: capConcreteVol,
+        excavationVol_m3: excavationVol,
+        rebarWeightKg: Math.max(pileRebarKg + capRebarKg, bbsRebarSum),
+        totalCostINR,
+        summary: `${capCount} pile caps, ${totalPiles} piles — ${formatINR(totalCostINR)}`,
+        boqRows,
+        bbsRows,
+        modelSync: {
+          foundationType: 'Pile',
+          depthMm: Math.round(maxCapDepthMm),
+          fck: Math.round(settings.capConcreteGrade),
+          rebarDia: Math.round(maxCapBarDiaMm),
+        },
+      };
+    },
+    [settings.capConcreteGrade, settings.cutOffLevelM, settings.steelGrade]
+  );
+
   // Run optimizer handler
   const handleOptimize = useCallback(() => {
     if (loadPoints.length === 0) {
@@ -682,15 +880,18 @@ export function PilePlanStudioView({
           existingMarks: prev,
         })
       );
+      if (onExportTakeoff) {
+        onExportTakeoff(buildTakeoffFromGroups(res.evaluatedGroups, res.totalCostINR));
+      }
     }
     const deltaPct =
       res.optimalCostRefINR > 0
         ? ((res.totalCostINR - res.optimalCostRefINR) / res.optimalCostRefINR) * 100
         : 0;
     notify(
-      `Optimized ${res.summary.groupCount} cap(s), ${res.summary.totalPiles} piles — ${formatINRCompact(res.totalCostINR)} (${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(1)}% vs ref)`
+      `Optimized & applied ${res.summary.groupCount} cap(s), ${res.summary.totalPiles} piles to model — ${formatINRCompact(res.totalCostINR)} (${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(1)}% vs ref)`
     );
-  }, [loadPoints, boreholes, settings, proposals, numberingOpts, notify]);
+  }, [buildTakeoffFromGroups, loadPoints, boreholes, settings, proposals, numberingOpts, notify, onExportTakeoff]);
 
   // Update a single group's proposal field
   const updateSelectedProposal = useCallback(
@@ -1003,101 +1204,9 @@ export function PilePlanStudioView({
 
   const handleExportTakeoff = useCallback(() => {
     if (!onExportTakeoff) return;
-    const agg = buildPileAggregates();
-    const bbsRows: FoundationBbsRow[] = [];
-    for (const g of evaluatedGroups) {
-      const cd = g.capDesign;
-      const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
-      const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
-      const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
-      const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
-      const cutX = Math.max(0.5, cd.capLengthX_m + 0.5);
-      const cutZ = Math.max(0.5, cd.capWidthZ_m + 0.5);
-      bbsRows.push({
-        mark: `${g.proposal.id}-BX`,
-        member: `Cap ${g.proposal.id} Bottom X`,
-        shapeCode: 'IS-2502: 41',
-        diaMm: cd.barDiaX_mm,
-        spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
-        cutLengthM: cutX,
-        totalCount: cntX,
-        totalLengthM: cntX * cutX,
-        unitWtKgM: unitWtX,
-        totalWeightKg: cntX * cutX * unitWtX,
-      });
-      bbsRows.push({
-        mark: `${g.proposal.id}-BZ`,
-        member: `Cap ${g.proposal.id} Bottom Z`,
-        shapeCode: 'IS-2502: 41',
-        diaMm: cd.barDiaZ_mm,
-        spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
-        cutLengthM: cutZ,
-        totalCount: cntZ,
-        totalLengthM: cntZ * cutZ,
-        unitWtKgM: unitWtZ,
-        totalWeightKg: cntZ * cutZ * unitWtZ,
-      });
-      // IS 2911 Pile Cage Longitudinal Main Bars (0.4% bored / 0.8% precast) + Spiral/Lateral Ties
-      const pLen = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM);
-      const pAreaMm2 = g.proposal.shape === 'Square'
-        ? g.proposal.sizeMm * g.proposal.sizeMm
-        : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
-      const minPct = g.proposal.pileType === 'PrecastSquare' ? 0.008 : 0.004;
-      const mainDia = g.proposal.sizeMm >= 750 ? 20 : 16;
-      const mainBarArea = (Math.PI * mainDia * mainDia) / 4;
-      const barsPerPile = Math.max(6, Math.ceil((minPct * pAreaMm2) / mainBarArea));
-      const mainCutLen = pLen + 0.75; // anchorage into pile cap
-      const mainUw = ((Math.PI * mainDia * mainDia) / 4 / 1e6) * 7850;
-      const totalMainCount = barsPerPile * g.proposal.pileCount;
-      bbsRows.push({
-        mark: `${g.proposal.id}-PM`,
-        member: `Cap ${g.proposal.id} Pile Main Cage`,
-        shapeCode: 'IS-2502: 24',
-        diaMm: mainDia,
-        spacingOrCount: `${barsPerPile}x${g.proposal.pileCount} Nos`,
-        cutLengthM: mainCutLen,
-        totalCount: totalMainCount,
-        totalLengthM: totalMainCount * mainCutLen,
-        unitWtKgM: mainUw,
-        totalWeightKg: totalMainCount * mainCutLen * mainUw,
-      });
-      const tieDia = 8;
-      const tieUw = ((Math.PI * tieDia * tieDia) / 4 / 1e6) * 7850;
-      const tiePitchM = 0.15;
-      const tiesPerPile = Math.ceil(pLen / tiePitchM) + 1;
-      const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.10);
-      const tieCutLen = g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
-      const totalTieCount = tiesPerPile * g.proposal.pileCount;
-      bbsRows.push({
-        mark: `${g.proposal.id}-PT`,
-        member: `Cap ${g.proposal.id} Pile Spiral/Ties`,
-        shapeCode: 'IS-2502: 61',
-        diaMm: tieDia,
-        spacingOrCount: `@150 c/c`,
-        cutLengthM: tieCutLen,
-        totalCount: totalTieCount,
-        totalLengthM: totalTieCount * tieCutLen,
-        unitWtKgM: tieUw,
-        totalWeightKg: totalTieCount * tieCutLen * tieUw,
-      });
-    }
-    const bbsRebarSum = bbsRows.reduce((s, r) => s + r.totalWeightKg, 0);
-    onExportTakeoff({
-      module: 'Pile Plan Studio',
-      capCount: kpis.capCount,
-      totalPiles: kpis.totalPiles,
-      concreteVol_m3: agg.concreteVol,
-      pileConcreteVol_m3: agg.pileConcreteVol,
-      capConcreteVol_m3: agg.capConcreteVol,
-      excavationVol_m3: agg.excavationVol,
-      rebarWeightKg: Math.max(agg.rebarWeightKg, bbsRebarSum),
-      totalCostINR: kpis.totalCostINR,
-      summary: `${kpis.capCount} pile caps, ${kpis.totalPiles} piles — ${formatINR(kpis.totalCostINR)}`,
-      boqRows: agg.boqRows,
-      bbsRows,
-    });
-    notify('Sent pile plan quantities, BOQ & per-bar BBS to takeoff');
-  }, [buildPileAggregates, evaluatedGroups, kpis.capCount, kpis.totalCostINR, kpis.totalPiles, notify, onExportTakeoff, settings.cutOffLevelM]);
+    onExportTakeoff(buildTakeoffFromGroups(evaluatedGroups, kpis.totalCostINR));
+    notify('Sent pile plan quantities, BOQ & per-bar BBS to main model');
+  }, [buildTakeoffFromGroups, evaluatedGroups, kpis.totalCostINR, notify, onExportTakeoff]);
 
   const pileScene3D = useMemo(
     () => ({

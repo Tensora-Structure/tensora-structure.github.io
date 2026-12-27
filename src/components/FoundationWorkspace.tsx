@@ -79,6 +79,10 @@ export interface FoundationWorkspaceProps {
     fck?: number;
     rebarDia?: number;
     foundationType?: string;
+    isolatedWidthM?: number;
+    stripWidthM?: number;
+    raftLengthM?: number;
+    raftWidthM?: number;
   }) => void;
   onSyncFoundationTakeoff?: (override: SyncedFoundationOverride | null) => void;
   onBackToModel?: () => void;
@@ -348,7 +352,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       : modLower.includes('combined') || modLower.includes('strap')
         ? 'Strip'
         : 'Isolated';
-    onSyncToApp?.({ foundationType: mappedType });
+    onSyncToApp?.({ foundationType: mappedType, ...(p.modelSync || {}) });
     onSyncFoundationTakeoff({
       bbsRows,
       concreteVolM3: p.concreteVol_m3,
@@ -363,7 +367,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
         notes: p.summary,
       },
     });
-    triggerSyncFlash(`Synced ${p.module} BOQ, BBS & BIM type`);
+    triggerSyncFlash(`Applied ${p.module} to Model, BOQ & BIM`);
   };
 
   const handleAdvancedTakeoff = (p: AdvancedTakeoffPayload) => {
@@ -389,9 +393,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
           },
         ];
     if (p.source === 'PiledRaftFEM') {
-      onSyncToApp?.({ foundationType: 'Raft' });
+      onSyncToApp?.({ foundationType: 'Raft', ...(p.modelSync || {}) });
     } else if (p.source === 'SlopedFooting') {
-      onSyncToApp?.({ foundationType: 'Isolated' });
+      onSyncToApp?.({ foundationType: 'Isolated', ...(p.modelSync || {}) });
+    } else if (p.modelSync) {
+      onSyncToApp?.(p.modelSync);
     }
     onSyncFoundationTakeoff({
       bbsRows,
@@ -415,7 +421,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     const bbsRows = p.bbsRows && p.bbsRows.length > 0
       ? convertExporterBbsRows(p.bbsRows, 'Pile Plan')
       : [];
-    onSyncToApp?.({ foundationType: 'Pile' });
+    onSyncToApp?.({ foundationType: 'Pile', ...(p.modelSync || {}) });
     onSyncFoundationTakeoff({
       bbsRows,
       concreteVolM3: p.concreteVol_m3,
@@ -551,8 +557,9 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
                 sbc: v.sbc_kPa,
                 depthMm: v.D_mm,
                 fck: v.fck_MPa,
-                rebarDia: v.barDiaX_mm,
+                rebarDia: Math.max(v.barDiaX_mm, v.barDiaZ_mm),
                 foundationType: 'Isolated',
+                isolatedWidthM: Math.max(v.L_m, v.B_m),
               })
             }
           />

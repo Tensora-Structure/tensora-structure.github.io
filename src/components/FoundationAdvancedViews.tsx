@@ -71,6 +71,17 @@ export interface FoundationTakeoffPayload {
   rebarWeightKg: number;
   pileConcreteVolM3?: number;
   bbsRows?: BbsRow[];
+  modelSync?: {
+    sbc?: number;
+    depthMm?: number;
+    fck?: number;
+    rebarDia?: number;
+    foundationType?: string;
+    isolatedWidthM?: number;
+    stripWidthM?: number;
+    raftLengthM?: number;
+    raftWidthM?: number;
+  };
 }
 
 export interface PiledRaftViewProps {
@@ -951,6 +962,54 @@ export function PiledRaftView({
     if (onSoilChange) onSoilChange({ ...soil, [key]: val });
   };
 
+  const handleOptimizePiledRaft = () => {
+    let bestD = Math.max(250, D_mm);
+    let bestRes = result;
+    const probeNx = Math.round(clamp(nx, 8, 14));
+    const probeNz = Math.round(clamp(nz, 8, 14));
+    for (let step = 0; step < 16 && bestRes.overallStatus !== 'PASS' && bestD < 1800; step++) {
+      bestD = Math.min(1800, bestD + 50);
+      bestRes = solvePiledRaftWinklerFEM({
+        L_m: Math.max(2, L_m),
+        B_m: Math.max(2, B_m),
+        D_mm: bestD,
+        Df_m: Math.max(0.4, Df_m),
+        columns,
+        piles,
+        soil,
+        ks_kNm3: autoKs ? undefined : Math.max(500, ksInput),
+        openings,
+        lShapeCutout,
+        nx: probeNx,
+        nz: probeNz,
+        fck_MPa: fck,
+        fy_MPa: fy,
+        cover_mm: 50,
+        includeSelfWeight,
+        autoGroupEfficiency,
+      });
+    }
+    setD_mm(bestD);
+    if (onExportTakeoff) {
+      onExportTakeoff({
+        source: 'PiledRaftFEM',
+        label: `Piled-Raft ${fmt(L_m, 1)}×${fmt(B_m, 1)}m (${piles.length} piles, ${bestRes.overallStatus})`,
+        concreteVolM3: bestRes.concreteVol,
+        pileConcreteVolM3: bestRes.pileConcreteVol,
+        rebarWeightKg: bestRes.rebarWeightKg,
+        bbsRows: bestRes.bbsRows,
+        modelSync: {
+          foundationType: 'Raft',
+          raftLengthM: Math.max(2, L_m),
+          raftWidthM: Math.max(2, B_m),
+          depthMm: Math.round(bestD),
+          fck,
+          rebarDia: 16,
+        },
+      });
+    }
+  };
+
   return (
     <div className="flex min-h-full flex-col gap-2 bg-[#F3F3F3] p-2 text-slate-800">
       {/* Top Toolbar */}
@@ -1010,23 +1069,41 @@ export function PiledRaftView({
             BBS CSV
           </button>
           {onExportTakeoff ? (
-            <button
-              type="button"
-              onClick={() =>
-                onExportTakeoff({
-                  source: 'PiledRaftFEM',
-                  label: `Piled-Raft ${fmt(L_m, 1)}×${fmt(B_m, 1)}m (${piles.length} piles)`,
-                  concreteVolM3: result.concreteVol,
-                  pileConcreteVolM3: result.pileConcreteVol,
-                  rebarWeightKg: result.rebarWeightKg,
-                  bbsRows: result.bbsRows,
-                })
-              }
-              className="inline-flex items-center gap-1 rounded border border-emerald-600 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
-            >
-              <Download className="h-3 w-3" />
-              Sync BOQ
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleOptimizePiledRaft}
+                className="inline-flex items-center gap-1 rounded border border-[#004A99] bg-[#004A99] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#003a7a]"
+                title="Step mat thickness until PASS & immediately apply to the main model"
+              >
+                Optimize Mat
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onExportTakeoff({
+                    source: 'PiledRaftFEM',
+                    label: `Piled-Raft ${fmt(L_m, 1)}×${fmt(B_m, 1)}m (${piles.length} piles)`,
+                    concreteVolM3: result.concreteVol,
+                    pileConcreteVolM3: result.pileConcreteVol,
+                    rebarWeightKg: result.rebarWeightKg,
+                    bbsRows: result.bbsRows,
+                    modelSync: {
+                      foundationType: 'Raft',
+                      raftLengthM: Math.max(2, L_m),
+                      raftWidthM: Math.max(2, B_m),
+                      depthMm: Math.round(D_mm),
+                      fck,
+                      rebarDia: 16,
+                    },
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded border border-emerald-600 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+              >
+                <Download className="h-3 w-3" />
+                Sync BOQ
+              </button>
+            </>
           ) : null}
         </div>
       </div>
@@ -2545,6 +2622,13 @@ export function SlopedRetainingView({
                       concreteVolM3: slopedResult.frustumVol_m3,
                       rebarWeightKg: slopedResult.rebarWeightKg,
                       bbsRows: slopedResult.bbsRows,
+                      modelSync: {
+                        foundationType: 'Isolated',
+                        isolatedWidthM: Math.max(slopedResult.L_m, slopedResult.B_m),
+                        depthMm: Math.round(sfTotalMm),
+                        fck,
+                        rebarDia: Math.max(sfDiaX, sfDiaZ),
+                      },
                     })
                   : onExportTakeoff({
                       source: 'RetainingWall',
