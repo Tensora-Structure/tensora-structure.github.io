@@ -2,6 +2,7 @@ import type { AnalysisResults, Frame, GridSettings, Joint, Material, Section, Sl
 import type { FoundationReport } from '../lib/foundationEngine';
 import type { BBSRecord } from '../lib/projectReportEngine';
 import { getSectionProperties3D } from '../lib/designEngine';
+import { groupShearWallPanels } from '../lib/lateralSystemGenerator';
 import {
   computeAssemblyProps,
   DEFAULT_BIM_MATERIALS,
@@ -379,8 +380,98 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
 
   const elements: BimElement[] = [];
 
-  // 2. Convert Structural Frames -> IfcColumn / IfcBeam / IfcMember
+  // 2a. Convert paired SW_* equivalent shear-wall solver struts into TRUE solid load-bearing IfcWall elements
+  const { panels: shearWallPanels, frameIds: shearWallFrameIds } = groupShearWallPanels(frames, joints, sections);
+  for (const panel of shearWallPanels) {
+    const start: Vec3 = { x: panel.bI.x, y: panel.bI.y, z: panel.bI.z || 0 };
+    const end: Vec3 = { x: panel.bJ.x, y: panel.bJ.y, z: panel.bJ.z || 0 };
+    const wallLen = Math.hypot(end.x - start.x, end.z - start.z);
+    const wallH = Math.max(0.5, panel.tI.y - panel.bI.y);
+    if (wallLen < 0.05) continue;
+    const thick = panel.thicknessM;
+    const nx = -(end.z - start.z) / wallLen;
+    const nz = (end.x - start.x) / wallLen;
+    const xs = [start.x - nx * thick * 0.5, start.x + nx * thick * 0.5, end.x - nx * thick * 0.5, end.x + nx * thick * 0.5];
+    const zs = [start.z - nz * thick * 0.5, start.z + nz * thick * 0.5, end.z - nz * thick * 0.5, end.z + nz * thick * 0.5];
+    const bbox: Aabb3 = {
+      min: { x: Math.min(...xs), y: start.y, z: Math.min(...zs) },
+      max: { x: Math.max(...xs), y: start.y + wallH, z: Math.max(...zs) },
+    };
+    const areaM2 = wallLen * wallH;
+    const vol = areaM2 * thick;
+    const storey = findNearestStorey(start.y);
+    const sec = sectionById.get(panel.sectionId);
+    const mat = sec ? matById.get(sec.materialId) : undefined;
+    const dA = results.isAnalyzed ? results.frameForces[panel.frameIds[0]]?.design : undefined;
+    const dB = results.isAnalyzed ? results.frameForces[panel.frameIds[1]]?.design : undefined;
+    const govDesign = (dA?.ratio ?? 0) >= (dB?.ratio ?? 0) ? dA : dB;
+
+    const el: BimElement = {
+      id: `BIM_${panel.key}`,
+      globalId: generateIfcGlobalId(`SHEARWALL:${panel.key}`),
+      name: `RCC Shear Wall ${panel.key} (t=${panel.thicknessMm}mm)`,
+      tag: panel.key,
+      category: 'IfcWall',
+      discipline: 'Structural',
+      storeyId: storey.id,
+      storeyElevation: storey.elevation,
+      materialName: `M${mat?.f_yield_or_c ?? 40} RCC Shear Wall (IS 13920)`,
+      materialType: 'Concrete',
+      colorHex: '#64748b',
+      source: 'structural',
+      linkedFrameId: panel.frameIds[0],
+      geomType: 'wall',
+      wallStart: start,
+      wallEnd: end,
+      wallHeight: wallH,
+      wallThickness: thick,
+      bbox,
+      centroid: bboxCentroid(bbox),
+      designRatio: govDesign?.ratio,
+      designStatus: govDesign?.status,
+      loadBearing: true,
+      fireRating: 'REI 240',
+      propertySets: [
+        {
+          name: 'Pset_WallCommon',
+          properties: {
+            Reference: `RC Shear Wall t=${panel.thicknessMm}mm (IS 13920 Cl. 10)`,
+            LoadBearing: true,
+            IsExternal: false,
+            FireRating: 'REI 240',
+          },
+        },
+        {
+          name: 'Pset_StructuralAnalysis',
+          properties: {
+            AnalyticalId: panel.frameIds.join(' + '),
+            MaterialGradeMPa: mat?.f_yield_or_c ?? 40,
+            ThicknessMm: panel.thicknessMm,
+            DesignStatus: govDesign?.status || 'Unchecked',
+            UnityRatio: govDesign ? Number(govDesign.ratio.toFixed(3)) : 'N/A',
+          },
+        },
+        {
+          name: 'Qto_WallBaseQuantities',
+          properties: {
+            Length: Number(wallLen.toFixed(3)),
+            Height: Number(wallH.toFixed(3)),
+            Width: Number(thick.toFixed(3)),
+            GrossSideArea: Number(areaM2.toFixed(3)),
+            NetSideArea: Number(areaM2.toFixed(3)),
+            NetVolume: Number(vol.toFixed(3)),
+          },
+        },
+      ],
+      quantities: { lengthM: wallLen, areaM2, volumeM3: vol, weightKg: vol * 2500 },
+    };
+    storey.elementIds.push(el.id);
+    elements.push(el);
+  }
+
+  // 2b. Convert Structural Frames -> IfcColumn / IfcBeam / IfcMember (skip paired SW_* struts emitted above as IfcWall)
   for (const f of frames) {
+    if (shearWallFrameIds.has(f.id)) continue;
     const nI = jointById.get(f.nodeI);
     const nJ = jointById.get(f.nodeJ);
     if (!nI || !nJ) continue;
@@ -1394,7 +1485,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       let hangerCount: number | undefined;
       let flangeCount: number | undefined;
 
-      if (el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcSlab' || el.category === 'IfcFooting' || el.category === 'IfcPile' || el.category === 'IfcStair')) {
+      if (el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcSlab' || el.category === 'IfcFooting' || el.category === 'IfcPile' || el.category === 'IfcStair' || el.category === 'IfcWall')) {
         let exactRebarFound = false;
         if (el.linkedFrameId && bbsRows.length > 0) {
           const matchingRows = bbsRows.filter(
@@ -1431,6 +1522,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
             : el.category === 'IfcBeam' ? 120
             : el.category === 'IfcPile' ? 105
             : el.category === 'IfcStair' ? 95
+            : el.category === 'IfcWall' ? 105
             : el.category === 'IfcFooting' ? 75
             : 85;
           rebarKg = Number((Math.max(0.02, vol) * densityKgPerM3).toFixed(1));

@@ -17,6 +17,7 @@ import {
   HelpCircle,
   RotateCcw,
 } from 'lucide-react';
+import { groupShearWallPanels } from '../lib/lateralSystemGenerator';
 
 interface CanvasProps {
   joints: Joint[];
@@ -728,9 +729,95 @@ export default function Canvas({
       });
     }
 
-    // 3. Draw structural members
+    // 3. Draw Solid RCC Shear Wall Panels (paired SW_* equivalent solver struts rendered as real walls, NOT braces!)
+    const { panels: shearWallPanels, frameIds: shearWallFrameIds } = groupShearWallPanels(frames, joints, sections);
     const isDesignOverlay = results.isAnalyzed && viewMode === 'Design';
+    shearWallPanels.forEach((panel) => {
+      const pBI = toScreen3D(panel.bI.x, panel.bI.y, panel.bI.z || 0);
+      const pBJ = toScreen3D(panel.bJ.x, panel.bJ.y, panel.bJ.z || 0);
+      const pTJ = toScreen3D(panel.tJ.x, panel.tJ.y, panel.tJ.z || 0);
+      const pTI = toScreen3D(panel.tI.x, panel.tI.y, panel.tI.z || 0);
+      const isSelected =
+        panel.frameIds.some((id) => id === selectedFrameId || selectedFrameIds.includes(id));
+      const fA = frames.find((f) => f.id === panel.frameIds[0]);
+      const opacity = fA ? getFrameOpacity(fA) : 1;
+
+      const dA = results.isAnalyzed ? results.frameForces[panel.frameIds[0]]?.design : undefined;
+      const dB = results.isAnalyzed ? results.frameForces[panel.frameIds[1]]?.design : undefined;
+      const govRatio = Math.max(dA?.ratio ?? 0, dB?.ratio ?? 0);
+      const hasDesign = Boolean(dA || dB);
+      let wallStroke = isSelected ? '#38bdf8' : '#64748b';
+      let wallFill = isSelected ? 'rgba(56, 189, 248, 0.34)' : 'rgba(148, 163, 184, 0.38)';
+      if (isDesignOverlay && hasDesign) {
+        const isFail = dA?.status === 'Fail' || dB?.status === 'Fail' || govRatio > 1.0;
+        wallStroke = isFail ? '#ef4444' : govRatio > 0.9 ? '#f97316' : govRatio > 0.7 ? '#eab308' : govRatio > 0.5 ? '#22c55e' : '#06b6d4';
+        wallFill = isFail ? 'rgba(239, 68, 68, 0.24)' : govRatio > 0.9 ? 'rgba(249, 115, 22, 0.22)' : govRatio > 0.7 ? 'rgba(234, 179, 8, 0.20)' : govRatio > 0.5 ? 'rgba(34, 197, 94, 0.18)' : 'rgba(6, 182, 212, 0.18)';
+      }
+
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      if (viewpoint === 'Top') {
+        ctx.beginPath();
+        ctx.moveTo(pBI.x, pBI.y);
+        ctx.lineTo(pBJ.x, pBJ.y);
+        ctx.strokeStyle = wallStroke;
+        ctx.lineWidth = Math.max(5, panel.thicknessM * scale);
+        ctx.lineCap = 'butt';
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(pBI.x, pBI.y);
+        ctx.lineTo(pBJ.x, pBJ.y);
+        ctx.lineTo(pTJ.x, pTJ.y);
+        ctx.lineTo(pTI.x, pTI.y);
+        ctx.closePath();
+        ctx.fillStyle = wallFill;
+        ctx.fill();
+        ctx.strokeStyle = wallStroke;
+        ctx.lineWidth = isSelected ? 2.6 : 1.5;
+        ctx.stroke();
+
+        // Subtle concrete hatch lines (clipped inside wall quad, NOT X-braces)
+        ctx.save();
+        ctx.clip();
+        ctx.strokeStyle = isDesignOverlay ? wallStroke : 'rgba(226, 232, 240, 0.22)';
+        ctx.lineWidth = 0.8;
+        const minPxX = Math.min(pBI.x, pBJ.x, pTI.x, pTJ.x);
+        const maxPxX = Math.max(pBI.x, pBJ.x, pTI.x, pTJ.x);
+        const minPxY = Math.min(pBI.y, pBJ.y, pTI.y, pTJ.y);
+        const maxPxY = Math.max(pBI.y, pBJ.y, pTI.y, pTJ.y);
+        const spanW = maxPxX - minPxX;
+        const spanH = maxPxY - minPxY;
+        if (spanW > 18 && spanH > 18) {
+          ctx.beginPath();
+          for (let h = -spanH; h < spanW + spanH; h += 16) {
+            ctx.moveTo(minPxX + h, maxPxY);
+            ctx.lineTo(minPxX + h + spanH, minPxY);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        if (spanW > 36 && spanH > 22) {
+          const cx = (pBI.x + pBJ.x + pTJ.x + pTI.x) * 0.25;
+          const cy = (pBI.y + pBJ.y + pTJ.y + pTI.y) * 0.25;
+          ctx.fillStyle = isDesignOverlay ? wallStroke : '#f1f5f9';
+          ctx.font = 'bold 9px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            isDesignOverlay && hasDesign ? `SW ${govRatio.toFixed(2)}` : `SW t=${panel.thicknessMm}`,
+            cx,
+            cy + 3
+          );
+          ctx.textAlign = 'left';
+        }
+      }
+      ctx.restore();
+    });
+
+    // 3b. Draw structural frame members (skip paired SW_* struts already rendered as solid walls)
     frames.forEach((frame) => {
+      if (shearWallFrameIds.has(frame.id)) return;
       const nodeI = jointById.get(frame.nodeI);
       const nodeJ = jointById.get(frame.nodeJ);
       if (!nodeI || !nodeJ) return;
@@ -1510,9 +1597,11 @@ export default function Canvas({
     const defMult = Math.min(8, targetAmpPx / Math.max(0.5, globalMaxDef));
     const mScale = Math.min(2.5, targetAmpPx / Math.max(1, globalMaxMoment));
     const sScale = Math.min(2.5, targetAmpPx / Math.max(1, globalMaxShear));
+    const { frameIds: shearWallFrameIdsDiag } = groupShearWallPanels(frames, joints, sections);
     const aScale = Math.min(2.5, targetAmpPx / Math.max(1, globalMaxAxial));
 
     frames.forEach((frame) => {
+      if (shearWallFrameIdsDiag.has(frame.id)) return;
       const nodeI = jointById.get(frame.nodeI);
       const nodeJ = jointById.get(frame.nodeJ);
       if (!nodeI || !nodeJ) return;

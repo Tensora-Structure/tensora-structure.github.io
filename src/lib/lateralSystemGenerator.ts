@@ -12,6 +12,93 @@ export interface LateralSystemResult {
   summary: string;
 }
 
+export interface ShearWallPanelInfo {
+  key: string;
+  storyTag: string;
+  dir: 'X' | 'Z';
+  bI: Joint;
+  bJ: Joint;
+  tI: Joint;
+  tJ: Joint;
+  thicknessMm: number;
+  thicknessM: number;
+  frameIds: [string, string];
+  sectionId: string;
+}
+
+/**
+ * Reconstructs solid RCC shear-wall panels from paired Smith & Coull equivalent
+ * diagonal solver struts (`SW_{story}_{dir}_{idx}_A` & `_B`) so Canvas, BIM 3D,
+ * and IFC4 exports render true solid concrete shear walls rather than steel-like X-braces.
+ */
+export function groupShearWallPanels(
+  frames: Frame[],
+  joints: Joint[],
+  sections: Section[]
+): { panels: ShearWallPanelInfo[]; frameIds: Set<string> } {
+  const jointById = new Map(joints.map((j) => [j.id, j]));
+  const secById = new Map(sections.map((s) => [s.id, s]));
+  const pairs = new Map<string, { a?: Frame; b?: Frame }>();
+
+  for (const f of frames) {
+    if (!f.id.startsWith('SW_')) continue;
+    const m = f.id.match(/^(SW_([^_]+)_([XZ])_\d+)_([AB])$/);
+    if (!m) continue;
+    const key = m[1];
+    const slot = pairs.get(key) || {};
+    if (m[4] === 'A') slot.a = f;
+    else slot.b = f;
+    pairs.set(key, slot);
+  }
+
+  const panels: ShearWallPanelInfo[] = [];
+  const frameIds = new Set<string>();
+
+  for (const [key, pair] of pairs.entries()) {
+    if (!pair.a || !pair.b) continue;
+    const pts = [
+      jointById.get(pair.a.nodeI),
+      jointById.get(pair.a.nodeJ),
+      jointById.get(pair.b.nodeI),
+      jointById.get(pair.b.nodeJ),
+    ].filter((j): j is Joint => Boolean(j));
+    if (pts.length < 4) continue;
+    const unique = Array.from(new Map(pts.map((j) => [j.id, j])).values());
+    if (unique.length !== 4) continue;
+
+    // Split cleanly into 2 lower (bI, bJ) and 2 upper (tI, tJ) corner joints ordered along the wall axis
+    const byY = [...unique].sort((u, v) => u.y - v.y);
+    const bot = byY.slice(0, 2);
+    const top = byY.slice(2, 4);
+    const dir: 'X' | 'Z' = key.includes('_Z_') ? 'Z' : 'X';
+    const order = (u: Joint, v: Joint) =>
+      dir === 'Z' ? (u.z || 0) - (v.z || 0) : u.x - v.x;
+    bot.sort(order);
+    top.sort(order);
+
+    const sec = secById.get(pair.a.sectionId);
+    const tMatch = sec?.name.match(/t\s*=\s*(\d+(?:\.\d+)?)\s*mm/i);
+    const thicknessMm = tMatch ? Math.round(parseFloat(tMatch[1])) : 250;
+    panels.push({
+      key,
+      storyTag: key.split('_')[1] || '1',
+      dir,
+      bI: bot[0],
+      bJ: bot[1],
+      tI: top[0],
+      tJ: top[1],
+      thicknessMm,
+      thicknessM: Math.max(0.15, thicknessMm / 1000),
+      frameIds: [pair.a.id, pair.b.id],
+      sectionId: pair.a.sectionId,
+    });
+    frameIds.add(pair.a.id);
+    frameIds.add(pair.b.id);
+  }
+
+  return { panels, frameIds };
+}
+
 /**
  * IS 16700:2017 / IS 13920:2016 Cl. 10 / Smith & Coull Equivalent Shear-Wall Core & Outrigger Generator.
  *
@@ -33,7 +120,7 @@ export function generateLateralCoreAndOutriggers(params: {
   addPerimeterBalancingWalls?: boolean;
   addOutriggers?: boolean;
 }): LateralSystemResult {
-  const { joints, addPerimeterBalancingWalls = true, addOutriggers = true } = params;
+  const { joints, addPerimeterBalancingWalls = true } = params;
 
   // Strip prior generated wall/outrigger elements for clean idempotency
   const baseFrames = params.frames
@@ -41,6 +128,19 @@ export function generateLateralCoreAndOutriggers(params: {
     .map((f) => ({ ...f }));
   const sections = params.sections.map((s) => ({ ...s }));
   const materials = params.materials.map((m) => ({ ...m }));
+
+  // Detect dominant framing material so RCC structures strictly prefer shear walls over steel braces
+  const secByIdCheck = new Map(sections.map((s) => [s.id, s]));
+  const matByIdCheck = new Map(materials.map((m) => [m.id, m]));
+  let rccCount = 0;
+  let steelCount = 0;
+  for (const f of baseFrames) {
+    const s = secByIdCheck.get(f.sectionId);
+    const m = s ? matByIdCheck.get(s.materialId) : undefined;
+    if (m?.type === 'Steel') steelCount++;
+    else if (m?.type === 'Concrete') rccCount++;
+  }
+  const isSteelDominant = steelCount > rccCount;
 
   const levels = Array.from(new Set(joints.map((j) => Number(j.y.toFixed(2))))).sort((a, b) => a - b);
   if (levels.length < 2) {
@@ -59,6 +159,14 @@ export function generateLateralCoreAndOutriggers(params: {
 
   const totalHeightM = levels[levels.length - 1] - levels[0];
   const numStories = levels.length - 1;
+  // In RCC practice (IS 13920 Cl. 10 / IS 16700), solid shear walls come BEFORE braces:
+  // steel outriggers/belt trusses default ON only for steel frames >=12S or supertall hybrid >=20S (H>=65m).
+  const addOutriggers =
+    params.addOutriggers !== undefined
+      ? params.addOutriggers
+      : isSteelDominant
+        ? numStories >= 12
+        : numStories >= 20 && totalHeightM >= 65;
   // Choose IS 16700 realistic shear wall thickness scaled by height
   const wallThicknessMm =
     params.wallThicknessMm ??
@@ -406,6 +514,7 @@ export function generateLateralCoreAndOutriggers(params: {
     }
   }
 
+  const wallPanelCount = Math.round(addedWallStruts / 2);
   return {
     frames: [...updatedBaseFrames, ...addedFrames],
     sections,
@@ -415,6 +524,6 @@ export function generateLateralCoreAndOutriggers(params: {
     upgradedBoundaryCols,
     wallThicknessMm,
     outriggerStories,
-    summary: `Added IS 16700/13920 balanced shear walls (t=${wallThicknessMm}mm base, ${addedWallStruts} eq. struts, ${upgradedBoundaryCols} boundary piers upgraded to M${swFck})${addedOutriggers > 0 ? ` + steel outrigger/belt trusses at storeys ${outriggerStories.join(', ')} (${addedOutriggers} braces, E${outFy})` : ''}.`,
+    summary: `Added IS 13920/16700 balanced RCC shear walls (t=${wallThicknessMm}mm base, ${wallPanelCount} solid shear-wall panel${wallPanelCount === 1 ? '' : 's'}, ${upgradedBoundaryCols} boundary piers upgraded to M${swFck})${addedOutriggers > 0 ? ` + optional steel outrigger/belt trusses at storeys ${outriggerStories.join(', ')} (${addedOutriggers} braces, E${outFy})` : ' — pure RCC shear walls (no steel braces added)'}.`,
   };
 }

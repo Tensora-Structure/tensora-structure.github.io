@@ -994,19 +994,42 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     }
   };
 
-  // IS 16700 / IS 13920 Balanced RCC Shear-Wall Core & Outrigger Truss Generator
+  // IS 13920 / IS 16700 Balanced RCC Shear-Wall Core Generator (pure shear walls preferred over braces for RCC)
   const handleAddLateralCore = () => {
     if (joints.length === 0 || frames.length === 0) {
-      alert('Please build a structural model before adding a shear-wall core or outriggers.');
+      alert('Please build a structural model before adding RCC shear walls / core.');
       return;
     }
+    const baseFramesOnly = frames.filter((f) => !f.id.startsWith('SW_') && !f.id.startsWith('OUT_'));
+    const rccCount = baseFramesOnly.filter((f) => {
+      const s = sections.find((sec) => sec.id === f.sectionId);
+      return materials.find((m) => m.id === s?.materialId)?.type === 'Concrete';
+    }).length;
+    const steelCount = baseFramesOnly.filter((f) => {
+      const s = sections.find((sec) => sec.id === f.sectionId);
+      return materials.find((m) => m.id === s?.materialId)?.type === 'Steel';
+    }).length;
+    const isSteelBuilding = steelCount > rccCount;
+    const levels = Array.from(new Set<number>(joints.map((j) => Number(j.y.toFixed(2))))).sort((a, b) => a - b);
+    const numStories = Math.max(0, levels.length - 1);
+    const totalHeightM = levels.length >= 2 ? levels[levels.length - 1] - levels[0] : 0;
+
+    let includeSteelOutriggers = false;
+    if (isSteelBuilding) {
+      includeSteelOutriggers = numStories >= 12;
+    } else if (numStories >= 20 && totalHeightM >= 65) {
+      includeSteelOutriggers = window.confirm(
+        `This RCC structure is ${numStories} storeys (${totalHeightM.toFixed(1)} m tall).\n\nClick OK to add RCC Shear Walls + optional steel outrigger/belt trusses (IS 16700 hybrid core+outrigger).\nClick Cancel to add pure RCC Shear Walls & boundary piers ONLY (recommended, no steel braces).`
+      );
+    }
+
     const gen = generateLateralCoreAndOutriggers({
       joints,
       frames,
       sections,
       materials,
       addPerimeterBalancingWalls: true,
-      addOutriggers: true,
+      addOutriggers: includeSteelOutriggers,
     });
     if (gen.addedWallStruts === 0 && gen.addedOutriggers === 0) {
       alert(gen.summary);
@@ -3328,7 +3351,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   onClick={() => { handleAddLateralCore(); setActiveMenu(null); }}
                   className="w-full text-left px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
                 >
-                  🏗 Add Shear Walls / Core & Outriggers (IS 16700)
+                  🏗 Add RCC Shear Walls / Core (IS 13920 / IS 16700)
                 </button>
                 <button
                   id="design-item-prefs"
@@ -3478,7 +3501,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               id="btn-add-core-top"
               onClick={handleAddLateralCore}
               className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-indigo-700 hover:bg-indigo-800 text-white cursor-pointer transition-all shadow-xs whitespace-nowrap"
-              title="Add balanced IS 16700 / IS 13920 shear walls, boundary piers & outrigger trusses to control drift and torsion"
+              title="Add balanced IS 13920 / IS 16700 solid RCC shear walls & boundary piers (pure RCC walls, no steel braces)"
             >
               + Core
             </button>
