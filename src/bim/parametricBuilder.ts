@@ -106,7 +106,7 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'rural_load_bearing',
     code: 'RLB',
     rank: 1,
-    name: 'G+0/G+1 Load-Bearing Brick House',
+    name: 'Load-Bearing Brick House',
     description: 'Confined brick masonry shell with tie-columns, plinth/lintel bands, thin RCC roof slab & minimal MEP.',
     category: 'Residential',
     structureType: 'RCC',
@@ -129,7 +129,7 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'row_house_g1',
     code: 'ROW',
     rank: 2,
-    name: 'G+1 Affordable Row House (EWS/LIG)',
+    name: 'Affordable Row House (EWS/LIG)',
     description: 'Compact repeated RCC frame with brick infill, 125mm slabs, single stair flight & economical finishes.',
     category: 'Residential',
     structureType: 'RCC',
@@ -152,8 +152,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'rural_shop_g1',
     code: 'RSH',
     rank: 3,
-    name: 'G+1 Shop-cum-Residence (Bazaar Block)',
-    description: 'Ground-floor retail bays with rolling shutter opening and residential floor above.',
+    name: 'Shop-cum-Residence (Bazaar Block)',
+    description: 'Ground-floor retail bays with rolling shutter opening and residential floor(s) above.',
     category: 'Commercial',
     structureType: 'RCC',
     costMinINRPerSqft: 1450,
@@ -175,7 +175,7 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'villa_g1',
     code: 'VIL',
     rank: 4,
-    name: 'Modern G+1 Residential Villa',
+    name: 'Modern Residential Villa',
     description: 'RCC moment frame, cavity masonry walls, living zone spaces, core stair & monopitch roof.',
     category: 'Residential',
     structureType: 'RCC',
@@ -198,8 +198,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'school_g2',
     code: 'SCH',
     rank: 5,
-    name: 'G+2 School / Coaching Block',
-    description: 'Linear classroom bays with wide corridor loading, cross-ventilation ribbon windows & double staircases.',
+    name: 'School / Coaching Block',
+    description: 'Linear classroom bays with wide corridor loading, cross-ventilation ribbon windows & core staircases.',
     category: 'Institutional',
     structureType: 'RCC',
     costMinINRPerSqft: 1650,
@@ -221,7 +221,7 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'duplex_g2',
     code: 'DUP',
     rank: 6,
-    name: 'G+2 Independent Urban Duplex',
+    name: 'Independent Urban Duplex',
     description: 'Multi-level urban house with front glazed balcony facade, AAC blockwork & terrace parapet roof.',
     category: 'Residential',
     structureType: 'RCC',
@@ -244,8 +244,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'apt_walkup_g4',
     code: 'AW4',
     rank: 7,
-    name: 'Stilt+4 Walk-Up Apartment (Tier 2/3)',
-    description: 'Workhorse Indian builder-floor typology: stilt parking plus 4 typical residential slabs on shallow footings.',
+    name: 'Walk-Up Apartment (Stilt + Floors)',
+    description: 'Workhorse Indian builder-floor typology: stilt parking plus typical residential slabs on shallow footings.',
     category: 'Residential',
     structureType: 'RCC',
     costMinINRPerSqft: 1750,
@@ -292,7 +292,7 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'hostel_pg_g5',
     code: 'HST',
     rank: 9,
-    name: 'G+5 Student Hostel / PG Block',
+    name: 'Student Hostel / PG Block',
     description: 'High-density modular RCC grid with repetitive partition walls, central wet risers & stair core.',
     category: 'Institutional',
     structureType: 'RCC',
@@ -340,8 +340,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'clinic_g3',
     code: 'CLN',
     rank: 11,
-    name: 'G+3 Polyclinic / Diagnostic Centre',
-    description: 'Moderate-span RCC frame with front glazing, heavy equipment-friendly floor slabs & vertical wet/HVAC risers.',
+    name: 'Polyclinic / Diagnostic Centre',
+    description: 'Healthcare shell with front glazing, equipment-ready partitions & vertical wet/HVAC risers.',
     category: 'Healthcare',
     structureType: 'RCC',
     costMinINRPerSqft: 2100,
@@ -363,8 +363,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'office_g3',
     code: 'OFF',
     rank: 12,
-    name: 'G+2/G+3 Multi-Bay RCC Office',
-    description: 'RCC moment frame, slabs, glazed curtain walls, ribbon windows, core stairs & flat insulated roof.',
+    name: 'Multi-Bay RCC Office',
+    description: 'Office envelope with glazed curtain walls, ribbon windows, core stairs, MEP mains & flat insulated roof.',
     category: 'Commercial',
     structureType: 'RCC',
     costMinINRPerSqft: 2200,
@@ -386,8 +386,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'apt_midrise_g8',
     code: 'AM8',
     rank: 13,
-    name: 'G+8 Mid-Rise Residential Tower + Piles',
-    description: 'Metro-city gated-community residential block on Ø600 bored piles with ductile RCC columns & lifts.',
+    name: 'Mid-Rise Residential Tower + Piles',
+    description: 'Gated-community residential envelope with optional bored piles, front glazing, partitions & lift/stair core.',
     category: 'Residential',
     structureType: 'RCC',
     costMinINRPerSqft: 2300,
@@ -409,8 +409,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'showroom_g3',
     code: 'SHW',
     rank: 14,
-    name: 'G+3 Auto / Retail Glass Showroom',
-    description: 'High-headroom 4.0m display floors with 3-sided structural glazing, 6.5m bays & 4.0 kN/m² retail live load.',
+    name: 'Auto / Retail Glass Showroom',
+    description: 'High-visibility retail display envelope with 3-sided structural glazing & wide shutter entrance.',
     category: 'Commercial',
     structureType: 'RCC',
     costMinINRPerSqft: 2400,
@@ -455,8 +455,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'hotel_business_g7',
     code: 'HTL',
     rank: 16,
-    name: 'G+7 Business Hotel',
-    description: '8-storey hospitality block with podium banquet clearance, dual glazed faces, heavy MEP risers & piles.',
+    name: 'Business Hotel',
+    description: 'Hospitality layout with dual glazed faces, room-zone partitions, heavy MEP risers & optional bored piles.',
     category: 'Hospitality',
     structureType: 'RCC',
     costMinINRPerSqft: 2800,
@@ -478,8 +478,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'mall_retail_g4',
     code: 'MAL',
     rank: 17,
-    name: 'G+4 Shopping Mall / Multiplex Podium',
-    description: 'Long-span 7.5×7.5m grid, 4.5m floor height, heavy 200mm slabs, 3-sided glazing & Ø750 bored piles.',
+    name: 'Shopping Mall / Multiplex Podium',
+    description: 'Retail podium envelope with 3-sided glazing, wide entrances, heavy HVAC/sprinkler risers & optional piles.',
     category: 'Commercial',
     structureType: 'RCC',
     costMinINRPerSqft: 3000,
@@ -526,8 +526,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'hospital_g6',
     code: 'HSP',
     rank: 19,
-    name: 'G+6 Multi-Speciality Hospital',
-    description: 'Importance factor 1.5 seismic RCC frame with 3.9m ceiling plenum for heavy HVAC/medical gas MEP & Ø750 piles.',
+    name: 'Multi-Speciality Hospital',
+    description: 'Clinical-grade envelope with dual glazing, ward partitions, heavy HVAC/medical gas MEP risers & optional piles.',
     category: 'Healthcare',
     structureType: 'RCC',
     costMinINRPerSqft: 3400,
@@ -549,8 +549,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'it_park_glass_g10',
     code: 'ITP',
     rank: 20,
-    name: 'G+10 Grade-A IT Park Tower',
-    description: '360° structural glass curtain-wall corporate tower, wide 7.5×6.5m column-free floor plates & Ø800 piles.',
+    name: 'Grade-A IT Park Tower',
+    description: '360° structural glass curtain-wall office tower envelope, full MEP core risers & optional piles.',
     category: 'Commercial',
     structureType: 'RCC',
     costMinINRPerSqft: 3800,
@@ -572,8 +572,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'highrise_res_g15',
     code: 'HRR',
     rank: 21,
-    name: 'G+15 High-Rise Residential Tower',
-    description: '16-storey slender RCC residential tower with deep Ø900 bored piles, rectangular ductile columns & vertical risers.',
+    name: 'High-Rise Residential Tower',
+    description: 'High-rise residential envelope with dual glazing, core stairs, vertical risers & deep optional bored piles.',
     category: 'Residential',
     structureType: 'RCC',
     costMinINRPerSqft: 3800,
@@ -595,8 +595,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'data_center_g4',
     code: 'DTC',
     rank: 22,
-    name: 'G+4 Tier-III Data Center',
-    description: 'Heavy server-rack floor loading (12 kN/m² LL), 225mm slabs, 650×650 columns, 4.8m plenum & Ø900 piles.',
+    name: 'Tier-III Data Center',
+    description: 'High-density server-hall shell with cavity enclosure, oversized HVAC/power/fire risers & optional piles.',
     category: 'Special / Infrastructure',
     structureType: 'RCC',
     costMinINRPerSqft: 5500,
@@ -618,8 +618,8 @@ export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
     id: 'steel_highrise_diagrid',
     code: 'SDG',
     rank: 23,
-    name: 'G+12 Braced Steel Corporate HQ',
-    description: 'Fast-track composite steel tower using JSPL WPB 400 columns, ISMB 500 beams, SHS perimeter bracing & 360° glass.',
+    name: 'Braced Steel Corporate HQ',
+    description: 'Corporate glass-tower envelope with 360° curtain walls, full vertical MEP risers & optional piles.',
     category: 'Special / Infrastructure',
     structureType: 'Steel',
     costMinINRPerSqft: 5800,
@@ -671,6 +671,573 @@ export const VERTICAL_BUILDING_PRESET_MAP: Record<ParametricPresetId, VerticalBu
     acc[item.id] = item;
     return acc;
   }, {} as Record<ParametricPresetId, VerticalBuildingPresetMeta>);
+
+export interface DetectedStoreyBounds {
+  index: number;
+  elevation: number;
+  height: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  widthX: number;
+  depthZ: number;
+  xLines: number[];
+  zLines: number[];
+}
+
+export interface DetectedBuildingProfile {
+  hasModel: boolean;
+  stories: number;
+  gPlusLabel: string; // e.g. 'G+0', 'G+3', 'G+14'
+  levels: number[];
+  baseElevation: number;
+  roofElevation: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  widthX: number;
+  depthZ: number;
+  totalHeight: number;
+  avgStoryHeight: number;
+  avgBayX: number;
+  avgBayZ: number;
+  xGridCount: number;
+  zGridCount: number;
+  columnCount: number;
+  beamCount: number;
+  braceCount: number;
+  slabCount: number;
+  dominantStructure: 'RCC' | 'Steel' | 'Mixed' | 'Empty';
+  approxGrossAreaM2: number;
+  approxGrossAreaSqft: number;
+  baseColumnsXZ: Array<{ x: number; z: number }>;
+  storeys: DetectedStoreyBounds[];
+}
+
+function clusterCoords(values: number[], tol = 0.25): number[] {
+  if (values.length === 0) return [];
+  const sorted = [...values].sort((a, b) => a - b);
+  const clusters: number[][] = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = clusters[clusters.length - 1];
+    if (sorted[i] - cur[cur.length - 1] <= tol) cur.push(sorted[i]);
+    else clusters.push([sorted[i]]);
+  }
+  return clusters.map((c) => Number((c.reduce((s, v) => s + v, 0) / c.length).toFixed(3)));
+}
+
+/**
+ * Inspects the active structural model (whatever its shape, height, or G+n storey count)
+ * without modifying any joint, frame, slab, section, material, or load.
+ */
+export function detectBuildingProfile(
+  joints: Joint[],
+  frames: Frame[],
+  slabs: Slab[],
+  materials: Material[],
+  sections: Section[]
+): DetectedBuildingProfile {
+  if (joints.length === 0) {
+    return {
+      hasModel: false,
+      stories: 0,
+      gPlusLabel: 'Empty',
+      levels: [],
+      baseElevation: 0,
+      roofElevation: 0,
+      minX: 0, maxX: 0, minZ: 0, maxZ: 0, widthX: 0, depthZ: 0, totalHeight: 0,
+      avgStoryHeight: 3.2, avgBayX: 5.0, avgBayZ: 4.5,
+      xGridCount: 0, zGridCount: 0,
+      columnCount: 0, beamCount: 0, braceCount: 0, slabCount: slabs.length,
+      dominantStructure: 'Empty',
+      approxGrossAreaM2: 0, approxGrossAreaSqft: 0,
+      baseColumnsXZ: [], storeys: [],
+    };
+  }
+
+  const levels = clusterCoords(joints.map((j) => j.y), 0.25);
+  const baseElevation = levels[0] ?? 0;
+  const roofElevation = levels.length > 1 ? levels[levels.length - 1] : baseElevation + 3.2;
+  const effectiveLevels = levels.length > 1 ? levels : [baseElevation, roofElevation];
+  const stories = Math.max(1, effectiveLevels.length - 1);
+  const gPlusLabel = stories <= 1 ? 'G+0' : `G+${stories - 1}`;
+
+  const xs = joints.map((j) => j.x);
+  const zs = joints.map((j) => j.z ?? 0);
+  const minX = Number(Math.min(...xs).toFixed(3));
+  const maxX = Number(Math.max(...xs).toFixed(3));
+  const minZ = Number(Math.min(...zs).toFixed(3));
+  const maxZ = Number(Math.max(...zs).toFixed(3));
+  const widthX = Number(Math.max(1.0, maxX - minX).toFixed(3));
+  const depthZ = Number(Math.max(1.0, maxZ - minZ).toFixed(3));
+  const totalHeight = Number(Math.max(2.4, roofElevation - baseElevation).toFixed(3));
+  const avgStoryHeight = Number((totalHeight / stories).toFixed(3));
+
+  const xLinesAll = clusterCoords(xs, 0.3);
+  const zLinesAll = clusterCoords(zs, 0.3);
+  const avgBayX = xLinesAll.length > 1 ? Number(((xLinesAll[xLinesAll.length - 1] - xLinesAll[0]) / (xLinesAll.length - 1)).toFixed(3)) : widthX;
+  const avgBayZ = zLinesAll.length > 1 ? Number(((zLinesAll[zLinesAll.length - 1] - zLinesAll[0]) / (zLinesAll.length - 1)).toFixed(3)) : depthZ;
+
+  const secMap = new Map(sections.map((s) => [s.id, s]));
+  const matMap = new Map(materials.map((m) => [m.id, m]));
+  let rccFrames = 0;
+  let steelFrames = 0;
+  let columnCount = 0;
+  let beamCount = 0;
+  let braceCount = 0;
+  const jointMap = new Map(joints.map((j) => [j.id, j]));
+  const baseColSet = new Map<string, { x: number; z: number }>();
+
+  for (const f of frames) {
+    if (f.type === 'Column') {
+      columnCount++;
+      const jI = jointMap.get(f.nodeI);
+      const jJ = jointMap.get(f.nodeJ);
+      const lowJ = jI && jJ ? (jI.y <= jJ.y ? jI : jJ) : jI || jJ;
+      if (lowJ && Math.abs(lowJ.y - baseElevation) <= 0.35) {
+        const key = `${lowJ.x.toFixed(2)}_${(lowJ.z ?? 0).toFixed(2)}`;
+        baseColSet.set(key, { x: lowJ.x, z: lowJ.z ?? 0 });
+      }
+    } else if (f.type === 'Beam') beamCount++;
+    else braceCount++;
+
+    const sec = secMap.get(f.sectionId);
+    const mat = sec ? matMap.get(sec.materialId) : undefined;
+    if (mat?.type === 'Steel') steelFrames++;
+    else if (mat?.type === 'Concrete') rccFrames++;
+  }
+
+  for (const j of joints) {
+    if (j.support !== 'Free' && Math.abs(j.y - baseElevation) <= 0.35) {
+      const key = `${j.x.toFixed(2)}_${(j.z ?? 0).toFixed(2)}`;
+      if (!baseColSet.has(key)) baseColSet.set(key, { x: j.x, z: j.z ?? 0 });
+    }
+  }
+
+  const dominantStructure: DetectedBuildingProfile['dominantStructure'] =
+    rccFrames === 0 && steelFrames === 0 ? 'Empty'
+    : steelFrames === 0 ? 'RCC'
+    : rccFrames === 0 ? 'Steel'
+    : rccFrames >= steelFrames * 3 ? 'RCC'
+    : steelFrames >= rccFrames * 3 ? 'Steel'
+    : 'Mixed';
+
+  // Per-storey bounds so stepped/setback/podium buildings wrap cleanly at each floor!
+  const storeys: DetectedStoreyBounds[] = [];
+  let sumFloorArea = 0;
+  for (let iy = 0; iy < stories; iy++) {
+    const elev = effectiveLevels[iy];
+    const nextElev = effectiveLevels[iy + 1];
+    const height = Number(Math.max(2.4, nextElev - elev).toFixed(3));
+    const floorJoints = joints.filter((j) => j.y >= elev - 0.3 && j.y <= nextElev + 0.3);
+    const topJoints = joints.filter((j) => Math.abs(j.y - nextElev) <= 0.3);
+    const src = topJoints.length >= 2 ? topJoints : floorJoints.length >= 2 ? floorJoints : joints;
+    const fx = src.map((j) => j.x);
+    const fz = src.map((j) => j.z ?? 0);
+    const sMinX = Math.min(...fx);
+    const sMaxX = Math.max(...fx);
+    const sMinZ = Math.min(...fz);
+    const sMaxZ = Math.max(...fz);
+    const sW = Math.max(1.0, sMaxX - sMinX);
+    const sD = Math.max(1.0, sMaxZ - sMinZ);
+    sumFloorArea += sW * sD;
+    storeys.push({
+      index: iy,
+      elevation: Number(elev.toFixed(3)),
+      height,
+      minX: Number(sMinX.toFixed(3)),
+      maxX: Number(sMaxX.toFixed(3)),
+      minZ: Number(sMinZ.toFixed(3)),
+      maxZ: Number(sMaxZ.toFixed(3)),
+      widthX: Number(sW.toFixed(3)),
+      depthZ: Number(sD.toFixed(3)),
+      xLines: clusterCoords(fx, 0.3),
+      zLines: clusterCoords(fz, 0.3),
+    });
+  }
+
+  const approxGrossAreaM2 = Number(sumFloorArea.toFixed(1));
+  return {
+    hasModel: true,
+    stories,
+    gPlusLabel,
+    levels: effectiveLevels,
+    baseElevation: Number(baseElevation.toFixed(3)),
+    roofElevation: Number(roofElevation.toFixed(3)),
+    minX, maxX, minZ, maxZ, widthX, depthZ, totalHeight,
+    avgStoryHeight, avgBayX, avgBayZ,
+    xGridCount: xLinesAll.length,
+    zGridCount: zLinesAll.length,
+    columnCount, beamCount, braceCount, slabCount: slabs.length,
+    dominantStructure,
+    approxGrossAreaM2,
+    approxGrossAreaSqft: Math.round(approxGrossAreaM2 * 10.7639),
+    baseColumnsXZ: Array.from(baseColSet.values()),
+    storeys,
+  };
+}
+
+export interface ApplyTypologyOptions {
+  targetLod?: BimLodLevel;
+  includeEnvelope?: boolean;
+  includeOpenings?: boolean;
+  includeInteriors?: boolean;
+  includeMep?: boolean;
+  includeRoof?: boolean;
+  includePiles?: boolean;
+  roofTypeOverride?: 'flat' | 'gable' | 'shed';
+}
+
+export interface ApplyTypologyResult {
+  name: string;
+  description: string;
+  presetMeta: VerticalBuildingPresetMeta;
+  profile: DetectedBuildingProfile;
+  archElements: BimArchElement[];
+}
+
+/**
+ * Safely generates Architectural envelope, doors/windows, interior partitions & spaces,
+ * core stairs, vertical & horizontal MEP systems, roof, and optional under-column piles
+ * DIRECTLY ONTO the user's active structural model (exact G+n storeys, setbacks & footprint).
+ * NEVER modifies joints, frames, slabs, sections, materials, or loads.
+ */
+export function applyTypologyToExistingModel(
+  preset: ParametricPresetId,
+  joints: Joint[],
+  frames: Frame[],
+  slabs: Slab[],
+  materials: Material[],
+  sections: Section[],
+  opts: ApplyTypologyOptions = {}
+): ApplyTypologyResult {
+  const meta = VERTICAL_BUILDING_PRESET_MAP[preset] ?? VERTICAL_BUILDING_PRESET_MAP.office_g3;
+  const d = meta.defaults;
+  const profile = detectBuildingProfile(joints, frames, slabs, materials, sections);
+  const targetLod: BimLodLevel = opts.targetLod ?? 400;
+  const includeEnvelope = opts.includeEnvelope ?? true;
+  const includeOpenings = opts.includeOpenings ?? true;
+  const includeInteriors = opts.includeInteriors ?? true;
+  const includeMep = opts.includeMep ?? (targetLod >= 350);
+  const includeRoof = opts.includeRoof ?? true;
+  const includePiles = opts.includePiles ?? (d.includePiles || profile.stories >= 6);
+  const roofType = opts.roofTypeOverride ?? d.roofType;
+
+  const isSteelPreset = meta.structureType === 'Steel';
+  const isHeavyMep =
+    preset === 'data_center_g4' ||
+    preset === 'hospital_g6' ||
+    preset === 'mall_retail_g4' ||
+    preset === 'airport_terminal_shell';
+  const isGlazed = (side: FacadeSide) => d.curtainWallSides.includes(side);
+  const stamp = `OPT_${meta.code}`;
+  const archElements: BimArchElement[] = [];
+
+  for (const st of profile.storeys) {
+    const iy = st.index;
+    const elev = st.elevation;
+    const wallH = Math.max(2.2, st.height - (isSteelPreset ? 0.25 : 0.18));
+    const sMinX = st.minX;
+    const sMaxX = st.maxX;
+    const sMinZ = st.minZ;
+    const sMaxZ = st.maxZ;
+    const sW = st.widthX;
+    const sD = st.depthZ;
+
+    const southId = `${stamp}_WS_${iy}`;
+    const northId = `${stamp}_WN_${iy}`;
+    const eastId = `${stamp}_WE_${iy}`;
+    const westId = `${stamp}_WW_${iy}`;
+
+    if (includeEnvelope) {
+      archElements.push(
+        {
+          id: southId,
+          kind: isGlazed('south') ? 'curtainWall' : 'wall',
+          name: `South Facade L${iy}`,
+          storeyElevation: elev,
+          start: { x: sMinX, z: sMaxZ },
+          end: { x: sMaxX, z: sMaxZ },
+          height: wallH,
+          thickness: isGlazed('south') ? 0.12 : d.wallThicknessM,
+          assemblyId: d.wallAssemblyId,
+          fireRating: isGlazed('south') ? 'EI 30' : 'REI 180',
+          loadBearing: preset === 'rural_load_bearing',
+        },
+        {
+          id: northId,
+          kind: isGlazed('north') ? 'curtainWall' : 'wall',
+          name: `North Facade L${iy}`,
+          storeyElevation: elev,
+          start: { x: sMinX, z: sMinZ },
+          end: { x: sMaxX, z: sMinZ },
+          height: wallH,
+          thickness: isGlazed('north') ? 0.12 : d.wallThicknessM,
+          assemblyId: d.wallAssemblyId,
+          fireRating: isGlazed('north') ? 'EI 30' : 'REI 180',
+          loadBearing: preset === 'rural_load_bearing',
+        },
+        {
+          id: eastId,
+          kind: isGlazed('east') ? 'curtainWall' : 'wall',
+          name: `East Facade L${iy}`,
+          storeyElevation: elev,
+          start: { x: sMaxX, z: sMinZ },
+          end: { x: sMaxX, z: sMaxZ },
+          height: wallH,
+          thickness: isGlazed('east') ? 0.12 : d.wallThicknessM,
+          assemblyId: isGlazed('east') ? undefined : d.wallAssemblyId,
+          fireRating: isGlazed('east') ? 'EI 30' : 'REI 180',
+          loadBearing: preset === 'rural_load_bearing',
+        },
+        {
+          id: westId,
+          kind: isGlazed('west') ? 'curtainWall' : 'wall',
+          name: `West Facade L${iy}`,
+          storeyElevation: elev,
+          start: { x: sMinX, z: sMinZ },
+          end: { x: sMinX, z: sMaxZ },
+          height: wallH,
+          thickness: isGlazed('west') ? 0.12 : d.wallThicknessM,
+          assemblyId: isGlazed('west') ? undefined : d.wallAssemblyId,
+          fireRating: isGlazed('west') ? 'EI 30' : 'REI 180',
+          loadBearing: preset === 'rural_load_bearing',
+        }
+      );
+
+      if (includeOpenings && targetLod >= 300) {
+        if (iy === 0) {
+          const isWideDoor = isSteelPreset || preset === 'rural_shop_g1' || preset === 'showroom_g3' || preset === 'mall_retail_g4';
+          archElements.push({
+            id: `${stamp}_DOOR_MAIN`,
+            kind: 'door',
+            name: isSteelPreset ? 'Loading Bay Shutter Door' : isWideDoor ? 'Main Wide Entry / Shutter' : 'Main Entrance Door',
+            storeyElevation: elev,
+            hostWallId: southId,
+            offsetAlongWall: sW * 0.5,
+            width: Math.min(sW * 0.6, isSteelPreset ? 3.4 : isWideDoor ? 2.8 : 1.8),
+            openingHeight: Math.min(wallH - 0.2, isSteelPreset ? 3.8 : 2.2),
+            fireRating: 'FD 60',
+          });
+        }
+        if (!isGlazed('north')) {
+          const winCount = Math.max(1, st.xLines.length > 1 ? st.xLines.length - 1 : Math.round(sW / 5));
+          const baySpan = sW / winCount;
+          for (let w = 0; w < winCount; w++) {
+            archElements.push({
+              id: `${stamp}_WIN_${iy}_${w}`,
+              kind: 'window',
+              name: `Window L${iy}-${w + 1}`,
+              storeyElevation: elev,
+              hostWallId: northId,
+              offsetAlongWall: (w + 0.5) * baySpan,
+              sillHeight: 0.9,
+              width: Math.min(2.2, baySpan * 0.45),
+              openingHeight: Math.min(1.4, Math.max(0.8, wallH - 1.2)),
+              fireRating: 'EW 30',
+            });
+          }
+        }
+      }
+    }
+
+    if (includeInteriors) {
+      archElements.push({
+        id: `${stamp}_SP_${iy}`,
+        kind: 'space',
+        name: profile.stories === 1 ? d.spaceNamePrefix : `${d.spaceNamePrefix} L${iy}`,
+        storeyElevation: elev,
+        spaceMin: { x: sMinX + 0.2, z: sMinZ + 0.2 },
+        spaceMax: { x: Math.max(sMinX + 0.6, sMaxX - 0.2), z: Math.max(sMinZ + 0.6, sMaxZ - 0.2) },
+        spaceHeight: Math.max(2.2, wallH - 0.1),
+        occupancy: d.occupancy,
+      });
+
+      // Add interior partition walls along detected intermediate grid lines for enclosed typologies (skip wide-open sheds/halls)
+      if (!isSteelPreset && preset !== 'airport_terminal_shell' && preset !== 'mall_retail_g4' && st.xLines.length >= 3 && targetLod >= 300) {
+        const innerX = st.xLines.slice(1, -1);
+        innerX.slice(0, 3).forEach((px, pIdx) => {
+          if (px <= sMinX + 0.5 || px >= sMaxX - 0.5) return;
+          archElements.push({
+            id: `${stamp}_PART_${iy}_${pIdx}`,
+            kind: 'wall',
+            name: `Interior Partition L${iy}-${pIdx + 1}`,
+            storeyElevation: elev,
+            start: { x: px, z: sMinZ + 0.25 },
+            end: { x: px, z: sMaxZ - 0.25 },
+            height: wallH,
+            thickness: 0.15,
+            assemblyId: 'ASM_WALL_AAC230',
+            fireRating: 'EI 60',
+            loadBearing: false,
+          });
+        });
+      }
+
+      if (targetLod >= 300 && profile.stories > 1) {
+        const stairRun = Math.min(Math.max(2.2, sD * 0.55), 4.2);
+        const stairW = Math.min(1.2, Math.max(0.9, sW * 0.2));
+        archElements.push({
+          id: `${stamp}_STAIR_${iy}`,
+          kind: 'stair',
+          name: `Core Stair L${iy}→L${iy + 1}`,
+          storeyElevation: elev,
+          stairOrigin: { x: Math.max(sMinX + 0.4, sMaxX - stairW * 2.2), z: sMinZ + 0.4 },
+          stairWidth: stairW,
+          stairRise: st.height,
+          stairRun,
+          stairShape: iy % 2 === 0 ? 'straight' : 'u-shape',
+          stairAngleDeg: 0,
+        });
+      }
+    }
+
+    if (includeMep && targetLod >= 350) {
+      const midZ = (sMinZ + sMaxZ) * 0.5;
+      const runY = Number((elev + Math.max(2.15, st.height - 0.6)).toFixed(3));
+      const xMinRun = sMinX + 0.5;
+      const xMaxRun = Math.max(xMinRun + 0.8, sMaxX - 0.5);
+      const diffCount = Math.max(1, st.xLines.length > 1 ? st.xLines.length - 1 : Math.round(sW / 5));
+      const diffBay = sW / diffCount;
+
+      archElements.push(
+        {
+          id: `${stamp}_DUCT_${iy}`,
+          kind: 'duct',
+          name: `HVAC Supply Main L${iy}`,
+          storeyElevation: elev,
+          mepStart: { x: xMinRun, y: runY, z: midZ },
+          mepEnd: { x: xMaxRun, y: runY, z: midZ },
+          mepSystem: 'HVAC Supply',
+          mepWidth: isHeavyMep ? 0.75 : 0.5,
+          mepHeight: isHeavyMep ? 0.4 : 0.28,
+        },
+        {
+          id: `${stamp}_PIPE_${iy}`,
+          kind: 'pipe',
+          name: `Fire Sprinkler Main L${iy}`,
+          storeyElevation: elev,
+          mepStart: { x: xMinRun, y: Number((runY - 0.22).toFixed(3)), z: Math.min(sMaxZ - 0.4, midZ + Math.min(0.85, sD * 0.2)) },
+          mepEnd: { x: xMaxRun, y: Number((runY - 0.22).toFixed(3)), z: Math.min(sMaxZ - 0.4, midZ + Math.min(0.85, sD * 0.2)) },
+          mepSystem: 'Fire Sprinkler',
+          mepDiameter: isHeavyMep ? 0.16 : 0.12,
+        },
+        {
+          id: `${stamp}_TRAY_${iy}`,
+          kind: 'cableTray',
+          name: `Electrical Cable Tray L${iy}`,
+          storeyElevation: elev,
+          mepStart: { x: xMinRun, y: Number((runY + 0.05).toFixed(3)), z: Math.max(sMinZ + 0.4, midZ - Math.min(0.85, sD * 0.2)) },
+          mepEnd: { x: xMaxRun, y: Number((runY + 0.05).toFixed(3)), z: Math.max(sMinZ + 0.4, midZ - Math.min(0.85, sD * 0.2)) },
+          mepSystem: 'Electrical Tray',
+          mepWidth: isHeavyMep ? 0.55 : 0.35,
+          mepHeight: isHeavyMep ? 0.12 : 0.08,
+        }
+      );
+
+      for (let b = 0; b < diffCount; b++) {
+        archElements.push({
+          id: `${stamp}_DIFF_${iy}_${b}`,
+          kind: 'airTerminal',
+          name: `Supply Diffuser L${iy}-${b + 1}`,
+          storeyElevation: elev,
+          mepStart: { x: Number((sMinX + (b + 0.5) * diffBay).toFixed(3)), y: Number((runY - 0.16).toFixed(3)), z: midZ },
+          mepSystem: 'HVAC Supply',
+          mepWidth: 0.6,
+        });
+      }
+    }
+  }
+
+  // Vertical core MEP risers spanning the entire detected G+n height
+  if (includeMep && targetLod >= 350 && profile.storeys.length > 0) {
+    const topSt = profile.storeys[profile.storeys.length - 1];
+    const shaftX = Number(Math.max(topSt.minX + 0.6, topSt.maxX - 0.9).toFixed(3));
+    const shaftZ = Number(((topSt.minZ + topSt.maxZ) * 0.5).toFixed(3));
+    const topY = Number(Math.max(profile.baseElevation + 2.4, profile.roofElevation - 0.4).toFixed(3));
+    archElements.push(
+      {
+        id: `${stamp}_RISER_HVAC`,
+        kind: 'duct',
+        name: 'Vertical HVAC Supply Riser',
+        storeyElevation: profile.baseElevation,
+        mepStart: { x: shaftX, y: profile.baseElevation + 0.2, z: shaftZ },
+        mepEnd: { x: shaftX, y: topY, z: shaftZ },
+        mepSystem: 'HVAC Supply',
+        mepWidth: isHeavyMep ? 0.7 : 0.55,
+        mepHeight: isHeavyMep ? 0.45 : 0.35,
+      },
+      {
+        id: `${stamp}_RISER_FIRE`,
+        kind: 'pipe',
+        name: 'Vertical Fire Wet Riser',
+        storeyElevation: profile.baseElevation,
+        mepStart: { x: shaftX, y: profile.baseElevation, z: Math.min(topSt.maxZ - 0.35, shaftZ + 0.8) },
+        mepEnd: { x: shaftX, y: topY, z: Math.min(topSt.maxZ - 0.35, shaftZ + 0.8) },
+        mepSystem: 'Fire Sprinkler',
+        mepDiameter: isHeavyMep ? 0.18 : 0.15,
+      },
+      {
+        id: `${stamp}_RISER_ELEC`,
+        kind: 'cableTray',
+        name: 'Vertical Electrical Busbar Riser',
+        storeyElevation: profile.baseElevation,
+        mepStart: { x: shaftX, y: profile.baseElevation + 0.1, z: Math.max(topSt.minZ + 0.35, shaftZ - 0.8) },
+        mepEnd: { x: shaftX, y: topY, z: Math.max(topSt.minZ + 0.35, shaftZ - 0.8) },
+        mepSystem: 'Electrical Tray',
+        mepWidth: isHeavyMep ? 0.55 : 0.4,
+        mepHeight: 0.1,
+      }
+    );
+  }
+
+  // Roof over the actual top storey bounds
+  if (includeRoof && profile.storeys.length > 0) {
+    const topSt = profile.storeys[profile.storeys.length - 1];
+    archElements.push({
+      id: `${stamp}_ROOF`,
+      kind: 'roof',
+      name: roofType === 'gable' ? 'Insulated Gable Roof' : roofType === 'shed' ? 'Monopitch Roof' : 'Flat Terrace Parapet Roof',
+      storeyElevation: profile.roofElevation,
+      roofMin: { x: topSt.minX, z: topSt.minZ },
+      roofMax: { x: topSt.maxX, z: topSt.maxZ },
+      roofStyle: roofType,
+      roofPitchHeight: roofType === 'flat' ? 0.35 : roofType === 'shed' ? 1.4 : 2.2,
+      roofOverhang: roofType === 'flat' ? 0.45 : 0.65,
+      thickness: isSteelPreset ? 0.12 : 0.18,
+      assemblyId: d.roofAssemblyId,
+      fireRating: 'REI 90',
+    });
+  }
+
+  // Piles placed strictly underneath detected base columns / supports
+  if (includePiles && profile.baseColumnsXZ.length > 0) {
+    const autoPileDia = profile.stories >= 12 ? 0.9 : profile.stories >= 8 ? 0.75 : profile.stories >= 5 ? 0.6 : d.pileDiameterM;
+    const autoPileLen = profile.stories >= 12 ? 20 : profile.stories >= 8 ? 15 : profile.stories >= 5 ? 12 : d.pileLengthM;
+    const pDiaMm = Math.round(autoPileDia * 1000);
+    profile.baseColumnsXZ.forEach((pt, idx) => {
+      archElements.push({
+        id: `${stamp}_PILE_${idx + 1}`,
+        kind: 'pile',
+        name: `Pile P${idx + 1} (Ø${pDiaMm}×${autoPileLen}m)`,
+        storeyElevation: profile.baseElevation,
+        pileCenter: { x: Number(pt.x.toFixed(3)), z: Number(pt.z.toFixed(3)) },
+        pileDiameter: autoPileDia,
+        pileLength: autoPileLen,
+      });
+    });
+  }
+
+  return {
+    name: `${meta.name} → ${profile.gPlusLabel} (${profile.stories}S, LOD ${targetLod})`,
+    description: meta.description,
+    presetMeta: meta,
+    profile,
+    archElements,
+  };
+}
 
 export interface ParametricGenerationResult {
   name: string;

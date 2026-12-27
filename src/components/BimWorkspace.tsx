@@ -98,6 +98,8 @@ import {
   type BimMaterialCategory,
 } from '../bim/materialsAndTypes';
 import {
+  applyTypologyToExistingModel,
+  detectBuildingProfile,
   generateParametricBuilding,
   runBimScriptCommands,
   SAMPLE_BIM_SCRIPT,
@@ -466,6 +468,15 @@ export default function BimWorkspace({
   const [pSearch, setPSearch] = useState('');
   const [pStructFilter, setPStructFilter] = useState<'ALL' | 'RCC' | 'Steel'>('ALL');
   const [pCategoryFilter, setPCategoryFilter] = useState<'ALL' | BuildingCategoryTag>('ALL');
+  const [pIncEnvelope, setPIncEnvelope] = useState(true);
+  const [pIncOpenings, setPIncOpenings] = useState(true);
+  const [pIncInteriors, setPIncInteriors] = useState(true);
+  const [pIncMep, setPIncMep] = useState(true);
+  const [pIncRoof, setPIncRoof] = useState(true);
+  const [pIncPilesAuto, setPIncPilesAuto] = useState(false);
+  const [pReplaceArch, setPReplaceArch] = useState(true);
+  const [pShowStandalone, setPShowStandalone] = useState(false);
+  const [pStandalonePreset, setPStandalonePreset] = useState<ParametricPresetId>('office_g3');
 
   const applyTargetLod = (lod: BimLodLevel) => {
     setTargetLod(lod);
@@ -968,17 +979,60 @@ export default function BimWorkspace({
     } catch { notify('Invalid JSON.'); } finally { e.target.value = ''; }
   };
 
+  const detectedProfile = useMemo(
+    () => detectBuildingProfile(joints, frames, slabs, materials, sections),
+    [joints, frames, slabs, materials, sections]
+  );
+
   const loadPresetIntoInputs = (meta: VerticalBuildingPresetMeta) => {
     setPBaysX(String(meta.defaults.baysX));
     setPBaysZ(String(meta.defaults.baysZ));
-    setPStories(String(meta.defaults.stories));
+    setPStories(String(detectedProfile.hasModel ? detectedProfile.stories : meta.defaults.stories));
     setPRoofType(meta.defaults.roofType);
     setPIncludePiles(meta.defaults.includePiles);
     setPOverrideParams(true);
-    notify(`Loaded #${meta.rank} ${meta.name} defaults into manual overrides.`);
+    setPStandalonePreset(meta.id);
+    setPShowStandalone(true);
+    notify(`Loaded #${meta.rank} ${meta.name} into standalone frame controls.`);
+  };
+
+  const handleApplyToCurrentModel = (preset: ParametricPresetId) => {
+    if (!detectedProfile.hasModel) {
+      notify('No active structural model detected — use "Create Standalone Frame" below first.');
+      setPShowStandalone(true);
+      return;
+    }
+    const applied = applyTypologyToExistingModel(
+      preset,
+      joints,
+      frames,
+      slabs,
+      materials,
+      sections,
+      {
+        targetLod: pTargetLod,
+        includeEnvelope: pIncEnvelope,
+        includeOpenings: pIncOpenings,
+        includeInteriors: pIncInteriors,
+        includeMep: pIncMep,
+        includeRoof: pIncRoof,
+        includePiles: pIncPilesAuto,
+      }
+    );
+    mutateArch((prev) => (pReplaceArch ? applied.archElements : [...prev, ...applied.archElements]));
+    applyTargetLod(pTargetLod);
+    notify(`Applied ${applied.archElements.length} arch/MEP elements (${applied.name}) — original structure untouched!`);
+    setStudioMode('3d');
+    setTimeout(() => triggerPreset('Fit'), 80);
   };
 
   const handleRunPreset = (preset: ParametricPresetId, transferToStructural: boolean) => {
+    if (transferToStructural && detectedProfile.hasModel) {
+      const ok = window.confirm(
+        `This will REPLACE your current ${detectedProfile.gPlusLabel} (${detectedProfile.stories}S, ${frames.length} members) structural model with a new standalone frame.\n\nTo add architecture, interiors & MEP without changing your structure, click "Apply to Current Model" instead.\n\nContinue replacing?`
+      );
+      if (!ok) return;
+    }
     const gen = generateParametricBuilding(
       preset,
       materials,
@@ -998,7 +1052,7 @@ export default function BimWorkspace({
     applyTargetLod(gen.targetLod);
     if (transferToStructural) {
       onTransferStructuralModel(gen.structural);
-      notify(`Generated "${gen.name}" & transferred frame to DSM solver!`);
+      notify(`Created standalone "${gen.name}" & replaced DSM model.`);
     } else notify(`Generated BIM shell "${gen.name}".`);
     setStudioMode('3d');
     setTimeout(() => triggerPreset('Fit'), 80);
@@ -1971,10 +2025,10 @@ export default function BimWorkspace({
             <div className="border-b border-[#EAEAEA] pb-1.5 flex items-start justify-between gap-2">
               <div>
                 <div className="font-bold text-[#004A99] uppercase text-[11px]">
-                  Vertical Building Generators ({VERTICAL_BUILDING_PRESETS.length} Indian Typologies · LOD 100 → 500)
+                  Architectural &amp; MEP Typology Optimizers ({VERTICAL_BUILDING_PRESETS.length} Indian Templates)
                 </div>
                 <div className="text-[9.5px] text-slate-500">
-                  Sorted from most common &amp; cheapest (#1 ₹1,100/sq.ft) to rarest &amp; most specialized (#{VERTICAL_BUILDING_PRESETS.length} ₹11,000/sq.ft). BOQ &amp; BBS derive directly from selected geometry.
+                  Auto-detects your active <span className="font-bold text-slate-700">G+n</span> structure and applies envelope, partitions, stairs, MEP risers &amp; piles <span className="font-bold text-emerald-700">without modifying your structural frame</span>. Ranked #1 cheapest/most common → #{VERTICAL_BUILDING_PRESETS.length} most expensive/niche.
                 </div>
               </div>
               <span className="px-1.5 py-0.5 bg-blue-50 border border-blue-200 text-[#004A99] rounded-xs text-[9px] font-mono font-bold whitespace-nowrap">
@@ -1982,6 +2036,24 @@ export default function BimWorkspace({
               </span>
             </div>
 
+            {/* Detected Active Model Banner */}
+            {detectedProfile.hasModel ? (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-sm px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[9.5px]">
+                <div className="font-bold text-emerald-900">
+                  Detected Model: <span className="font-mono px-1.5 py-0.2 bg-emerald-700 text-white rounded-xs">{detectedProfile.gPlusLabel} ({detectedProfile.stories}S)</span>{' '}
+                  · {detectedProfile.widthX.toFixed(1)}×{detectedProfile.depthZ.toFixed(1)} m · {detectedProfile.dominantStructure} Frame
+                </div>
+                <div className="font-mono text-[8.5px] text-emerald-800">
+                  {detectedProfile.columnCount}C / {detectedProfile.beamCount}B / {detectedProfile.slabCount}Sl · {detectedProfile.baseColumnsXZ.length} base cols · ~{detectedProfile.approxGrossAreaSqft.toLocaleString('en-IN')} sq.ft
+                </div>
+              </div>
+            ) : (
+              <div className="bg-amber-50 border border-amber-200 rounded-sm px-2.5 py-1.5 text-[9.5px] text-amber-900 font-semibold">
+                No active structural frame detected — expand &ldquo;Standalone Frame Generator&rdquo; below to create a new building, or model your structure in the main canvas first.
+              </div>
+            )}
+
+            {/* Non-destructive Layer Checkboxes */}
             <div className="bg-[#F6F8FB] border border-[#D8E1EC] rounded-sm p-2 space-y-1.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
@@ -1990,17 +2062,18 @@ export default function BimWorkspace({
                     {BIM_LOD_LEVELS.map((l) => <option key={l.level} value={l.level}>{l.code} ({l.shortLabel})</option>)}
                   </select>
                 </div>
-                <label className="flex items-center gap-1.5 text-[9.5px] font-semibold text-slate-700 cursor-pointer">
-                  <input type="checkbox" checked={pOverrideParams} onChange={(e) => setPOverrideParams(e.target.checked)} />
-                  Override typology dimensions manually
+                <label className="flex items-center gap-1 text-[9px] font-semibold text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={pReplaceArch} onChange={(e) => setPReplaceArch(e.target.checked)} />
+                  Replace previous arch/MEP shell
                 </label>
               </div>
-              <div className={`grid grid-cols-5 gap-2 text-[10px] ${pOverrideParams ? '' : 'opacity-50'}`}>
-                <div><label className="text-[9px] text-slate-500 block">Bays X</label><input type="number" min="1" max="8" disabled={!pOverrideParams} value={pBaysX} onChange={(e) => setPBaysX(e.target.value)} className="w-full" /></div>
-                <div><label className="text-[9px] text-slate-500 block">Bays Z</label><input type="number" min="1" max="6" disabled={!pOverrideParams} value={pBaysZ} onChange={(e) => setPBaysZ(e.target.value)} className="w-full" /></div>
-                <div><label className="text-[9px] text-slate-500 block">Stories</label><input type="number" min="1" max="20" disabled={!pOverrideParams} value={pStories} onChange={(e) => setPStories(e.target.value)} className="w-full" /></div>
-                <div><label className="text-[9px] text-slate-500 block">Roof</label><select disabled={!pOverrideParams} value={pRoofType} onChange={(e) => setPRoofType(e.target.value as 'flat' | 'gable' | 'shed')} className="w-full"><option value="flat">Flat</option><option value="gable">Gable</option><option value="shed">Shed</option></select></div>
-                <label className="flex items-center gap-1 mt-3 font-semibold cursor-pointer"><input type="checkbox" disabled={!pOverrideParams} checked={pIncludePiles} onChange={(e) => setPIncludePiles(e.target.checked)} /> Piles</label>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[9px] font-semibold text-slate-700">
+                <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={pIncEnvelope} onChange={(e) => setPIncEnvelope(e.target.checked)} /> Envelope / Glass</label>
+                <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={pIncOpenings} onChange={(e) => setPIncOpenings(e.target.checked)} /> Doors &amp; Windows</label>
+                <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={pIncInteriors} onChange={(e) => setPIncInteriors(e.target.checked)} /> Partitions, Spaces &amp; Stairs</label>
+                <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={pIncMep} onChange={(e) => setPIncMep(e.target.checked)} /> MEP Risers &amp; Mains</label>
+                <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={pIncRoof} onChange={(e) => setPIncRoof(e.target.checked)} /> Roof</label>
+                <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={pIncPilesAuto} onChange={(e) => setPIncPilesAuto(e.target.checked)} /> Under-Column Piles</label>
               </div>
             </div>
 
@@ -2043,7 +2116,7 @@ export default function BimWorkspace({
               </select>
             </div>
 
-            <div className="space-y-1.5 overflow-y-auto pr-1 flex-1 min-h-72">
+            <div className="space-y-1.5 overflow-y-auto pr-1 flex-1 min-h-64">
               {filteredPresets.map((meta) => {
                 const d = meta.defaults;
                 const commonCls =
@@ -2054,12 +2127,15 @@ export default function BimWorkspace({
                       : meta.commonality === 'Medium-Low' || meta.commonality === 'Low'
                         ? 'bg-amber-50 text-amber-800 border-amber-200'
                         : 'bg-rose-50 text-rose-700 border-rose-200';
-                const structSummary =
-                  meta.structureType === 'Steel'
-                    ? `${d.steelColDesignation || 'ISMB'} / ${d.steelBeamDesignation || 'ISMB'}${d.braced ? ' · Braced' : ''}${d.hasSlabs ? ` · ${Math.round(d.slabThicknessM * 1000)}mm deck` : ''}`
-                    : `Col ${Math.round(d.colWidthM * 1000)}×${Math.round(d.colDepthM * 1000)} · Bm ${Math.round(d.beamWidthM * 1000)}×${Math.round(d.beamDepthM * 1000)} · Slab ${Math.round(d.slabThicknessM * 1000)}mm`;
+                const matchesModel =
+                  detectedProfile.hasModel &&
+                  (detectedProfile.dominantStructure === meta.structureType || detectedProfile.dominantStructure === 'Mixed');
+                const glazedLabel =
+                  d.curtainWallSides.length === 0 ? 'Masonry/Opaque'
+                  : d.curtainWallSides.length === 4 ? '360° Curtain Wall'
+                  : `${d.curtainWallSides.length}-Side Glazed`;
                 return (
-                  <div key={meta.id} className="border border-[#D1D1D1] hover:border-[#004A99]/60 bg-[#F9F9F9] rounded-sm p-2 flex items-center justify-between gap-2 transition-colors">
+                  <div key={meta.id} className="border border-[#D1D1D1] hover:border-emerald-600/60 bg-[#F9F9F9] rounded-sm p-2 flex items-center justify-between gap-2 transition-colors">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="px-1.5 py-0.2 bg-slate-800 text-white rounded-xs text-[8.5px] font-mono font-bold">#{meta.rank}</span>
@@ -2067,6 +2143,11 @@ export default function BimWorkspace({
                         <span className={`px-1 py-0.2 rounded-xs text-[8px] font-bold border ${meta.structureType === 'Steel' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-stone-100 text-stone-700 border-stone-300'}`}>
                           {meta.structureType}
                         </span>
+                        {detectedProfile.hasModel && (
+                          <span className={`px-1 py-0.2 rounded-xs text-[8px] font-semibold border ${matchesModel ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-300'}`}>
+                            {matchesModel ? `Matches ${detectedProfile.dominantStructure}` : 'Envelope/MEP Only'}
+                          </span>
+                        )}
                         <span className={`px-1 py-0.2 rounded-xs text-[8px] font-semibold border ${commonCls}`}>
                           {meta.commonality}
                         </span>
@@ -2076,25 +2157,88 @@ export default function BimWorkspace({
                       </div>
                       <div className="text-[9.5px] text-slate-600 leading-snug">{meta.description}</div>
                       <div className="text-[8.5px] font-mono text-slate-500 flex flex-wrap gap-x-2 gap-y-0.5">
-                        <span>{d.baysX}×{d.baysZ} bays ({d.bayWidthX}×{d.bayDepthZ}m) · {d.stories}S ({d.storyHeight}m)</span>
-                        <span>{structSummary}</span>
-                        <span>LL {d.liveLoadKNm2} kN/m²</span>
-                        <span>{d.includePiles ? `Piles Ø${Math.round(d.pileDiameterM * 1000)}×${d.pileLengthM}m` : 'Shallow Footings'}</span>
+                        <span className="text-emerald-800 font-semibold">
+                          {detectedProfile.hasModel
+                            ? `Fits ${detectedProfile.gPlusLabel} (${detectedProfile.stories}S) · ${detectedProfile.widthX.toFixed(1)}×${detectedProfile.depthZ.toFixed(1)}m`
+                            : 'Load or create frame'}
+                        </span>
+                        <span>{glazedLabel}</span>
+                        <span>Roof: {d.roofType}</span>
+                        <span>LL ref {d.liveLoadKNm2} kN/m²</span>
                         <span className="text-slate-600">{meta.isCodeNote}</span>
                       </div>
                     </div>
                     <div className="flex flex-col gap-1 flex-shrink-0">
-                      <button type="button" onClick={() => handleRunPreset(meta.id, true)} className="px-2 py-1 bg-[#004A99] hover:bg-[#003a7a] text-white text-[9.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap">Generate + Transfer</button>
-                      <div className="flex gap-1">
-                        <button type="button" onClick={() => handleRunPreset(meta.id, false)} className="flex-1 px-1.5 py-0.5 bg-white border border-[#D1D1D1] text-[8.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap">Shell Only</button>
-                        <button type="button" onClick={() => loadPresetIntoInputs(meta)} title="Load typology defaults into manual override inputs" className="px-1.5 py-0.5 bg-white border border-[#D1D1D1] text-[#004A99] text-[8.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap">Edit</button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyToCurrentModel(meta.id)}
+                        className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[9.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap"
+                        title="Keep your exact structural model intact and apply architectural envelope, interiors, stairs, roof & MEP"
+                      >
+                        Apply to Model
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadPresetIntoInputs(meta)}
+                        className="px-1.5 py-0.5 bg-white border border-[#D1D1D1] text-[#004A99] text-[8.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap"
+                        title="Load this typology into the optional standalone frame generator below"
+                      >
+                        New Standalone
+                      </button>
                     </div>
                   </div>
                 );
               })}
               {filteredPresets.length === 0 && (
                 <div className="text-center py-6 text-[10px] text-slate-400">No building typologies match your filter.</div>
+              )}
+            </div>
+
+            {/* Optional Standalone Structural Frame Generator (collapsed by default, confirms before replacing!) */}
+            <div className="border border-amber-300 bg-amber-50/50 rounded-sm p-2">
+              <button
+                type="button"
+                onClick={() => setPShowStandalone((v) => !v)}
+                className="w-full flex items-center justify-between text-[9.5px] font-bold text-amber-900 cursor-pointer"
+              >
+                <span>Standalone Frame Generator (optional — replaces active structural model)</span>
+                <span>{pShowStandalone ? '▲ Hide' : '▼ Expand'}</span>
+              </button>
+              {pShowStandalone && (
+                <div className="mt-2 space-y-2">
+                  <div className="flex items-center justify-between text-[9px] text-amber-900">
+                    <label className="flex items-center gap-1 font-semibold cursor-pointer">
+                      <input type="checkbox" checked={pOverrideParams} onChange={(e) => setPOverrideParams(e.target.checked)} />
+                      Manual dimensions
+                    </label>
+                    <span className="text-slate-500">Prompts before overwriting your current model.</span>
+                  </div>
+                  <div className={`grid grid-cols-5 gap-2 text-[10px] ${pOverrideParams ? '' : 'opacity-60'}`}>
+                    <div><label className="text-[9px] text-slate-500 block">Bays X</label><input type="number" min="1" max="8" disabled={!pOverrideParams} value={pBaysX} onChange={(e) => setPBaysX(e.target.value)} className="w-full" /></div>
+                    <div><label className="text-[9px] text-slate-500 block">Bays Z</label><input type="number" min="1" max="6" disabled={!pOverrideParams} value={pBaysZ} onChange={(e) => setPBaysZ(e.target.value)} className="w-full" /></div>
+                    <div><label className="text-[9px] text-slate-500 block">Stories</label><input type="number" min="1" max="20" disabled={!pOverrideParams} value={pStories} onChange={(e) => setPStories(e.target.value)} className="w-full" /></div>
+                    <div><label className="text-[9px] text-slate-500 block">Roof</label><select disabled={!pOverrideParams} value={pRoofType} onChange={(e) => setPRoofType(e.target.value as 'flat' | 'gable' | 'shed')} className="w-full"><option value="flat">Flat</option><option value="gable">Gable</option><option value="shed">Shed</option></select></div>
+                    <label className="flex items-center gap-1 mt-3 font-semibold cursor-pointer"><input type="checkbox" disabled={!pOverrideParams} checked={pIncludePiles} onChange={(e) => setPIncludePiles(e.target.checked)} /> Piles</label>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={pStandalonePreset}
+                      onChange={(e) => setPStandalonePreset(e.target.value as ParametricPresetId)}
+                      className="flex-1 text-[9px] border border-amber-400 rounded-xs py-1 px-1.5 bg-white"
+                    >
+                      {VERTICAL_BUILDING_PRESETS.map((meta) => (
+                        <option key={meta.id} value={meta.id}>#{meta.rank} {meta.name} ({meta.structureType})</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleRunPreset(pStandalonePreset, true)}
+                      className="px-2.5 py-1 bg-amber-700 hover:bg-amber-800 text-white text-[9px] font-bold rounded-xs cursor-pointer whitespace-nowrap"
+                    >
+                      Create Standalone Frame
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>

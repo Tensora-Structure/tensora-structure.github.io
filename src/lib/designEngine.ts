@@ -1844,7 +1844,24 @@ export function checkFrameCapacity(
     const stirrupLegsDefault = rcOv?.stirrupLegs || designSpecs?.stirrupLegs || 2;
 
     const d_prime = clearCover + stirrupDiaDefault + barDia / 2;
-    const d_mm = Math.max(40, h_mm - d_prime);
+    let d_mm = Math.max(40, h_mm - d_prime);
+    const minClearBarSpacingInit = Math.max(barDia, 25);
+    const availBarWidthInit = Math.max(0, b_mm - 2 * clearCover - 2 * stirrupDiaDefault);
+    const maxBarsPerLayerInit = Math.max(1, Math.floor((availBarWidthInit + minClearBarSpacingInit) / (barDia + minClearBarSpacingInit)));
+    const computeMultiLayerCentroidFromFace = (barCount: number, perLayer: number, sDia: number): number => {
+      const layerPitch = barDia + Math.max(barDia, 25); // IS 456 Cl. 26.3.2 min vertical clear spacing = max(barDia, 25mm)
+      const baseOff = clearCover + sDia + barDia / 2;
+      let rem = Math.max(1, barCount);
+      let weightedSum = 0;
+      let layerIdx = 0;
+      while (rem > 0) {
+        const take = Math.min(perLayer, rem);
+        weightedSum += take * (baseOff + layerIdx * layerPitch);
+        rem -= take;
+        layerIdx += 1;
+      }
+      return weightedSum / Math.max(1, barCount);
+    };
 
     let xu_max_over_d = 0.46;
     if (fy <= 250) xu_max_over_d = 0.53;
@@ -2073,37 +2090,56 @@ export function checkFrameCapacity(
     const topBarsCount = Math.max(2, Math.ceil(astTopMax / singleBarArea));
     const numBarsMax = Math.max(botBarsCount, topBarsCount, Math.ceil(astRequired / singleBarArea));
 
+    // Exact multi-layer effective depth deduction per IS 456 Cl. 26.3.2 / SP 34 (prevents overestimating Mu_prov for 2/3/4-layer beams)
+    const govLayerBars = Math.max(botBarsCount, topBarsCount, numBarsMax);
+    const d_prime_actual = computeMultiLayerCentroidFromFace(govLayerBars, maxBarsPerLayerInit, stirrupDiaDefault);
+    const d_mm_actual = Math.max(40, h_mm - d_prime_actual);
+    const hasMultiLayerDrop = d_mm_actual < d_mm - 0.5;
+    const d_eff_flex = hasMultiLayerDrop ? d_mm_actual : d_mm;
+    d_mm = d_eff_flex;
+    const xuMax_actual_mm = xu_max_over_d * d_eff_flex;
+    const Mu_lim_actual = Ru_lim * fck * b_mm * d_eff_flex * d_eff_flex * 1e-6;
+    const M_bal_wsd_actual = 0.5 * sigmaCbc * kBal * jBal * b_mm * d_eff_flex * d_eff_flex * 1e-6;
+    const epsScBeam_actual = 0.0035 * Math.max(0, 1 - d_prime / Math.max(1, xuMax_actual_mm));
+    const fscBeam_actual = Math.max(0, Math.abs(evalIS456SteelStress(epsScBeam_actual, fy, gammaS)));
+
     const astProvided = numBarsMax * singleBarArea;
     const ascProvided = ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : minHangerArea;
-    const ptRequired = (astRequired / (b_mm * d_mm)) * 100;
-    const ptProvided = (astProvided / (b_mm * d_mm)) * 100;
-    const ptMidProvided = Math.max(2, Math.ceil(midSpanAstReq / singleBarArea)) * singleBarArea / (b_mm * d_mm) * 100;
-    const pcProvided = (ascProvided / (b_mm * d_mm)) * 100;
+    // Compression steel strictly present at mid-span for IS 456 Cl. 23.2.1 Fig. 5 kc (NOT support negative-moment asc)
+    const midSpanAscReq = momEvalStations.length > 0
+      ? getAstRequired(Math.max(0, ...momEvalStations.filter((st) => st.x > L / 3 && st.x <= (2 * L) / 3).map((st) => Math.max(0, st.moment) + Mt_kNm))).asc
+      : 0;
+    const midSpanAscProv = midSpanAscReq > 0 ? Math.max(2, Math.ceil(midSpanAscReq / singleBarArea)) * singleBarArea : 0;
+    const ptRequired = (astRequired / (b_mm * d_eff_flex)) * 100;
+    const ptProvided = (astProvided / (b_mm * d_eff_flex)) * 100;
+    const ptMidProvided = Math.max(2, Math.ceil(midSpanAstReq / singleBarArea)) * singleBarArea / (b_mm * d_eff_flex) * 100;
+    const pcMidProvided = (midSpanAscProv / (b_mm * d_eff_flex)) * 100;
     const mainBarsText = `${numBarsMax}-T${barDia} (${astProvided.toFixed(0)} mm² provided)`;
 
-    const Mu_ref = isConcreteWSD ? M_bal_wsd : Mu_lim;
+    const Mu_ref = isConcreteWSD ? M_bal_wsd_actual : Mu_lim_actual;
     const fccBlockProv = (0.67 / gammaC) * fck;
-    const astEffSingle = Math.min(astProvided, (alphaBlock * fck * b_mm * xuMax_mm) / fyd);
-    const xuProv = Math.min(xuMax_mm, (fyd * astEffSingle) / (alphaBlock * fck * b_mm));
+    const astEffSingle = Math.min(astProvided, (alphaBlock * fck * b_mm * xuMax_actual_mm) / fyd);
+    const xuProv = Math.min(xuMax_actual_mm, (fyd * astEffSingle) / (alphaBlock * fck * b_mm));
     const ascProvForCap = Math.min(
-      Math.max(0, astProvided * fyd - alphaBlock * fck * b_mm * xuMax_mm) / Math.max(50, fscBeam - fccBlockProv),
+      Math.max(0, astProvided * fyd - alphaBlock * fck * b_mm * xuMax_actual_mm) / Math.max(50, fscBeam_actual - fccBlockProv),
       ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : 0
     );
     const wsdAscProv = ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : 0;
-    const wsdAst1 = (M_bal_wsd * 1e6) / (sigmaSt * jBal * d_mm);
+    const wsdAst1 = (M_bal_wsd_actual * 1e6) / (sigmaSt * jBal * d_eff_flex);
     const wsdSigmaScElastic = Math.min(
       sigmaCompWsd,
-      (1.5 * mModular - 1) * sigmaCbc * ((kBal * d_mm - d_prime) / Math.max(1, kBal * d_mm))
+      (1.5 * mModular - 1) * sigmaCbc * ((kBal * d_eff_flex - d_prime) / Math.max(1, kBal * d_eff_flex))
     );
-    const wsdM2Comp = (wsdAscProv * Math.max(50, wsdSigmaScElastic) * Math.max(20, d_mm - d_prime)) * 1e-6;
-    const wsdM2Tens = (Math.max(0, astProvided - wsdAst1) * sigmaSt * Math.max(20, d_mm - d_prime)) * 1e-6;
+    const wsdM2Comp = (wsdAscProv * Math.max(50, wsdSigmaScElastic) * Math.max(20, d_eff_flex - d_prime)) * 1e-6;
+    const wsdM2Tens = (Math.max(0, astProvided - wsdAst1) * sigmaSt * Math.max(20, d_eff_flex - d_prime)) * 1e-6;
     const Mu_prov = isConcreteWSD
       ? (ascRequired > 0
-          ? M_bal_wsd + Math.min(wsdM2Comp, wsdM2Tens)
-          : Math.min(M_bal_wsd, (sigmaSt * astProvided * jBal * d_mm) * 1e-6))
+          ? M_bal_wsd_actual + Math.min(wsdM2Comp, wsdM2Tens)
+          : Math.min(M_bal_wsd_actual, (sigmaSt * astProvided * jBal * d_eff_flex) * 1e-6))
       : (ascRequired > 0
-          ? Mu_lim + (ascProvForCap * Math.max(50, fscBeam - fccBlockProv) * Math.max(20, d_mm - d_prime)) * 1e-6
-          : (fyd * astEffSingle * Math.max(20, d_mm - 0.416 * xuProv)) * 1e-6);
+          ? Mu_lim_actual + (ascProvForCap * Math.max(50, fscBeam_actual - fccBlockProv) * Math.max(20, d_eff_flex - d_prime)) * 1e-6
+          : (fyd * astEffSingle * Math.max(20, d_eff_flex - 0.416 * xuProv)) * 1e-6);
+    void ascProvided;
 
     // IS 456 Cl. 40 + Cl. 41.3 Shear & Torsion with auto-stepping stirrup diameter & legs (never false-fail below tau_c_max)
     const fyShear = Math.min(415, fy);
@@ -2244,9 +2280,11 @@ export function checkFrameCapacity(
       (Boolean(frame.releases?.m3I && frame.releases?.m3J) ||
        (stations.length >= 2 && mStart < 0.05 * Math.max(0.1, maxMomentZ) && mEnd < 0.05 * Math.max(0.1, maxMomentZ)));
     const basicLd = isCantilever ? 7 : isSimplySupported ? 20 : 26;
+    // IS 456:2000 Cl. 23.2.1(a): for non-cantilever spans > 10 m, multiply basic L/d by (10 / span_m)
+    const spanOver10Factor = !isCantilever && clearL_mm > 10000 ? 10000 / clearL_mm : 1.0;
     const midProvArea = Math.max(2, Math.ceil(midSpanAstReq / singleBarArea)) * singleBarArea;
-    const { kt, kc } = computeIS456DeflectionFactors(fy, ptMidProvided, pcProvided, midSpanAstReq, midProvArea);
-    const ldLimit = Number((basicLd * kt * kc).toFixed(2));
+    const { kt, kc } = computeIS456DeflectionFactors(fy, ptMidProvided, pcMidProvided, midSpanAstReq, midProvArea);
+    const ldLimit = Number((basicLd * spanOver10Factor * kt * kc).toFixed(2));
     const ldActual = Number((clearL_mm / d_mm).toFixed(2));
     const ldRatio = ldActual / Math.max(1, ldLimit);
     const deflectionPass = ldActual <= ldLimit;
@@ -2256,12 +2294,21 @@ export function checkFrameCapacity(
       ? maxSteelRatio
       : Mu_design / Math.max(0.1, Mu_prov);
 
-    // ETABS / STAAD parity: Strength check governs PASS/FAIL; L/d is tracked cleanly as serviceability warning
-    const ratio = Math.max(bending_ratio, shear_ratio);
+    // IS 456:2000 Cl. 23.2 Limit State of Serviceability + Strength: a beam violating L/d (or 10/L) MUST NOT report PASS
+    const ratio = Math.max(bending_ratio, shear_ratio, ldRatio > 1.0 ? ldRatio : 0);
     const governingForce: FrameDesignResult['governingForce'] =
-      shear_ratio > bending_ratio ? 'Shear' : 'Bending';
+      shear_ratio >= bending_ratio && shear_ratio >= (ldRatio > 1.0 ? ldRatio : 0) && shear_ratio > 0
+        ? 'Shear'
+        : ldRatio > 1.0 && ldRatio > bending_ratio
+          ? 'Deflection'
+          : 'Bending';
     const design_Vn = (tau_c_max * b_mm * d_mm) / 1000;
-    const ldWarn = !deflectionPass ? `L/d serviceability note: ${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)} (Cl. 23.2.1).` : undefined;
+    const ldWarn = !deflectionPass
+      ? `L/d FAIL (IS 456 Cl. 23.2.1${spanOver10Factor < 1 ? 'a, 10/L applied' : ''}): ${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)}.`
+      : undefined;
+    const multiLayerNote = hasMultiLayerDrop
+      ? `Multi-layer d reduced to ${Math.round(d_mm)} mm (from ${Math.round(h_mm - d_prime)} mm).`
+      : undefined;
     const sfrNote =
       h_mm > 750
         ? `IS 456 Cl. 26.5.1.3 side-face rebar required: ${(0.001 * b_mm * h_mm).toFixed(0)} mm² total (0.05% each face, spacing <= ${Math.min(300, Math.round(b_mm))} mm).`
@@ -2283,11 +2330,13 @@ export function checkFrameCapacity(
       isDuctileMember && (b_mm < 200 || b_mm / Math.max(1, h_mm) < 0.3)
         ? `IS 13920 Cl. 6.1.1/6.1.2 advisory: b=${Math.round(b_mm)}mm or b/D=${(b_mm / Math.max(1, h_mm)).toFixed(2)} below 200mm / 0.30.`
         : undefined;
-    const combinedBeamNote = [ldWarn, sfrNote, congestionNote, wsdExtrapNote, ductileBeamNote].filter(Boolean).join(' ') || undefined;
+    const combinedBeamNote = [ldWarn, multiLayerNote, sfrNote, congestionNote, wsdExtrapNote, ductileBeamNote].filter(Boolean).join(' ') || undefined;
     let beamRemedy: string | undefined;
     if (ratio > 1.0) {
       if (tau_v > tau_c_max) {
         beamRemedy = `IS 456 Table 20 (τ_ve=${tau_v.toFixed(2)} > τ_c,max=${tau_c_max.toFixed(2)} MPa): widen beam b or deepen D, add shear haunch, or switch to post-tensioned beam (IS 1343:2012) / composite girder (IS 11384:1985).`;
+      } else if (governingForce === 'Deflection') {
+        beamRemedy = `IS 456 Cl. 23.2.1 deflection (L/d=${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)}): deepen beam D, add intermediate support, or switch to post-tensioned beam (IS 1343:2012).`;
       } else if (shear_ratio > bending_ratio) {
         beamRemedy = `SP 34 / IS 456 Cl. 40 stirrup congestion (<75 mm c/c): widen beam b for 6L/8L-T12/T16 stirrups, deepen D, or add shear haunch.`;
       } else {
@@ -2420,8 +2469,8 @@ export function checkFrameCapacity(
   const singleBarAreaCol = (Math.PI * barDia * barDia) / 4;
   const minBarCount = isCircular ? 6 : 4;
   const allowCouplers = Boolean(rcOv?.useCouplersIS16172);
-  // Enforce IS 13920:2016 Cl. 7.1 (4.0% max for ductile columns) and IS 456 Cl. 26.5.3.1 (4.0% normal lapped, 6.0% only with IS 16172 couplers)
-  const hardCodeColCap = isDuctileMember && !allowCouplers ? 4.0 : allowCouplers ? 6.0 : (designSpecs?.maxColumnSteelPct ?? 6.0);
+  // Enforce IS 13920:2016 Cl. 7.1 (4.0% max ductile columns) & IS 456 Cl. 26.5.3.1(a) (4.0% max lapped; 6.0% ONLY with IS 16172 couplers)
+  const hardCodeColCap = allowCouplers ? 6.0 : 4.0;
   const maxColSteelPct = Math.min(hardCodeColCap, Math.max(0.8, rcOv?.maxSteelPct ?? hardCodeColCap));
 
   const checkColumnInteraction = (ptPct: number, numBarsHint?: number) => {
@@ -2505,19 +2554,13 @@ export function checkFrameCapacity(
     const caseB_Mux = MzBase;
     const caseB_Muy = is3DModel || maxMomentY > 1e-4 ? Math.max(MyBase, Pu_comp * (eMinY_mm / 1000)) : 0;
 
-    const pureAxialOk =
-      maxMomentZ < 1e-3 &&
-      maxMomentY < 1e-3 &&
-      eAddBaseZ_mm === 0 &&
-      eAddBaseY_mm === 0 &&
-      eMinZ_mm <= 0.05 * h_mm &&
-      eMinY_mm <= 0.05 * b_mm;
-    const ratioP = Pu_comp / Math.max(1, pureAxialOk ? capZ.Pu0_kN : capZ.Puz_kN);
+    // IS 456 Cl. 39.3 / SP 16 Charts 27–62: cap axial compression strictly at Pu0 = 0.4 fck Ac + 0.67 fy Asc (Puz is ONLY for Cl. 39.6 αn!)
+    const ratioP = Pu_comp / Math.max(1, capZ.Pu0_kN);
 
-    if (Pu_comp > capZ.Puz_kN || (pureAxialOk && Pu_comp > capZ.Pu0_kN) || capZ.Mcap_kNm <= 0.01 || capY.Mcap_kNm <= 0.01) {
+    if (Pu_comp > capZ.Pu0_kN || capZ.Mcap_kNm <= 0.01 || capY.Mcap_kNm <= 0.01) {
       return {
         ok: false,
-        interaction: Math.max(1.05, Pu_comp / Math.max(1, capZ.Pu0_kN)),
+        interaction: Math.max(1.01, ratioP),
         Pu0: capZ.Pu0_kN,
         Puz: capZ.Puz_kN,
         Mux1: capZ.Mcap_kNm,
@@ -2720,8 +2763,9 @@ export function checkFrameCapacity(
     ? `Circular Hoop T${chosenColTieDia} @ ${tieSpacingMm} c/c`
     : `${chosenColTieLegs}L-T${chosenColTieDia} lateral ties @ ${tieSpacingMm} c/c`;
 
-  // IS 456 Cl. 26.5.3.1 allows up to 6.0% longitudinal steel (with couplers/staggered splices >4% per Amd. 5 IS 16172)
-  const codeLimitUtil = ptRequired > maxColSteelPct ? Math.max(1.01, ptRequired / maxColSteelPct) : 0;
+  // IS 456 Cl. 26.5.3.1(a): 4.0% max for lapped columns (6.0% ONLY with IS 16172 mechanical couplers)
+  const effectiveMaxPct = Math.max(ptRequired, ptProvided > maxColSteelPct + 0.05 ? ptProvided : 0);
+  const codeLimitUtil = effectiveMaxPct > maxColSteelPct ? Math.max(1.01, effectiveMaxPct / maxColSteelPct) : 0;
   const ratio = Math.max(provCheck.interaction, codeLimitUtil, columnShearRatio, slendernessLimitUtil);
   const couplerNote = [
     ptRequired > 4.0 && ptRequired <= maxColSteelPct
@@ -3326,29 +3370,30 @@ export function designSlabIS456(params: {
     : undefined;
 
   const momentFail = resXBot.fail || resXTop.fail || resYBot.fail || resYTop.fail;
-  const designFail = momentFail || !shearPass || !barDiaPass || spacingCongested;
-  const failReasons: string[] = [];
-  if (momentFail) failReasons.push('Moment exceeds singly-reinforced Mu_lim (IS 456 Cl. 38.1). Increase thickness or concrete grade.');
-  if (!shearPass) failReasons.push(`Slab one-way shear stress τv (${tauVSlab.toFixed(2)} MPa) exceeds min(k·τc, 0.5·τc,max) (${tauAllowSlab.toFixed(2)} MPa). Increase thickness.`);
-  if (!barDiaPass) failReasons.push(`Bar diameter (${params.rebarDia} mm) exceeds D/8 = ${maxAllowedBarDiaMm.toFixed(1)} mm (IS 456 Cl. 26.5.2.2).`);
-  if (spacingCongested) failReasons.push('Required bar spacing < 75 mm (congested); increase bar diameter or slab thickness.');
-  const failMessage = failReasons.join(' ');
-
-  // IS 456 Cl. 23.2.1 Span / Effective Depth Deflection Check with Fig. 4 kt (and Cl. 24.1 Note 2 ONLY for two-way slabs <=3.5m!)
-  const tensionReqForDefl = isCantilever ? astMainXTop : astMainXBot;
-  const { kt } = computeIS456DeflectionFactors(fy, ptProvXBot, 0, tensionReqForDefl, astProvXBot);
+  const { kt } = computeIS456DeflectionFactors(fy, ptProvXBot, 0, isCantilever ? astMainXTop : astMainXBot, astProvXBot);
   const basicLd =
     isCantilever ? 7
     : edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' ? 20
     : edgeCondition === 'interior_continuous' ? 26
     : 23;
+  // IS 456:2000 Cl. 23.2.1(a): for non-cantilever slab spans > 10 m, multiply basic L/d by (10 / span_m)
+  const slabSpanOver10Factor = !isCantilever && shortSpan > 10 ? 10 / shortSpan : 1.0;
   const note2Limit =
     isTwoWay && shortSpan <= 3.5 && params.liveLoad <= 3.0
       ? (fy <= 250 ? 35 : 28) * (edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' ? 1.0 : 40 / 35)
       : 0;
-  const limitL_d = Number(Math.max(note2Limit, basicLd * kt).toFixed(2));
+  const limitL_d = Number(Math.max(note2Limit, basicLd * slabSpanOver10Factor * kt).toFixed(2));
   const actualL_d = (shortSpan * 1000) / dEffMm;
   const deflectionPass = actualL_d <= limitL_d;
+
+  const designFail = momentFail || !shearPass || !barDiaPass || spacingCongested || !deflectionPass;
+  const failReasons: string[] = [];
+  if (momentFail) failReasons.push('Moment exceeds singly-reinforced Mu_lim (IS 456 Cl. 38.1). Increase thickness or concrete grade.');
+  if (!shearPass) failReasons.push(`Slab one-way shear stress τv (${tauVSlab.toFixed(2)} MPa) exceeds min(k·τc, 0.5·τc,max) (${tauAllowSlab.toFixed(2)} MPa). Increase thickness.`);
+  if (!barDiaPass) failReasons.push(`Bar diameter (${params.rebarDia} mm) exceeds D/8 = ${maxAllowedBarDiaMm.toFixed(1)} mm (IS 456 Cl. 26.5.2.2).`);
+  if (spacingCongested) failReasons.push('Required bar spacing < 75 mm (congested); increase bar diameter or slab thickness.');
+  if (!deflectionPass) failReasons.push(`Deflection L/d=${actualL_d.toFixed(1)} > ${limitL_d.toFixed(1)} (IS 456 Cl. 23.2.1${slabSpanOver10Factor < 1 ? 'a, 10/L applied' : ''}). Increase thickness.`);
+  const failMessage = failReasons.join(' ');
 
   const warnings: string[] = [];
   if (!deflectionPass) warnings.push(`Deflection L/d=${actualL_d.toFixed(1)} > ${limitL_d.toFixed(1)} (IS 456 Cl. 23.2.1). Increase slab depth.`);
