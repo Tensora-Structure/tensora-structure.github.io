@@ -13,16 +13,7 @@ import {
   SolverOptions,
   SteelCode,
 } from './types';
-import { getSectionProperties3D } from './lib/designEngine';
 import { solveStructure3D } from './solver3D';
-
-/**
- * Helper: Calculate cross-section area (m^2) and major moment of inertia (m^4).
- */
-export function getSectionProperties(section: Section, _material?: Material) {
-  const props = getSectionProperties3D(section);
-  return { A: props.A, I: props.Iz };
-}
 
 /**
  * Unified structural analysis and code-checking entrypoint (handles 2D planar & 3D space frames).

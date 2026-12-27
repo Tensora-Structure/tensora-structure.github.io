@@ -77,42 +77,13 @@ export interface FoundationCalcSheetInput {
   dateStr: string;
   moduleType: FoundationCalcModuleType;
   codesApplied: string[];
-  geometrySummary: Array<{ label: string; value: string }>;
-  inputsTable: Array<{ param: string; value: string; unit?: string }>;
-  kpis: Array<{ label: string; value: string; status?: 'PASS' | 'FAIL' | 'WARN' }>;
-  checks: Array<{
-    id?: string;
-    category?: string;
-    name: string;
-    clause: string;
-    demand: string;
-    capacity: string;
-    ratio: number;
-    status: 'PASS' | 'FAIL' | 'WARN';
-    note?: string;
-  }>;
+  geometrySummary: FoundationGeometryItem[];
+  inputsTable: FoundationInputRow[];
+  kpis: FoundationKpiItem[];
+  checks: FoundationCheckRow[];
   notes?: string[];
-  bbsRows?: Array<{
-    mark: string;
-    member: string;
-    shapeCode: string;
-    diaMm: number;
-    spacingOrCount: string;
-    cutLengthM: number;
-    totalCount: number;
-    totalLengthM: number;
-    unitWtKgM: number;
-    totalWeightKg: number;
-    formula?: string;
-  }>;
-  boqRows?: Array<{
-    item: string;
-    spec: string;
-    quantity: number;
-    unit: string;
-    rateINR: number;
-    amountINR: number;
-  }>;
+  bbsRows?: FoundationBbsRow[];
+  boqRows?: FoundationBoqRow[];
   svgHtml?: string;
 }
 

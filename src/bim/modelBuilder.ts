@@ -131,7 +131,6 @@ function memberBbox(start: Vec3, end: Vec3, w: number, d: number): Aabb3 {
   const dz = end.z - start.z;
   const L = Math.hypot(dx, dy, dz) || 1;
   const padX = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dx / L) * (dx / L)));
-  const padY = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dy / L) * (dy / L)));
   const padZ = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dz / L) * (dz / L)));
   // Exact rectangular/cylindrical extents for pure axis-aligned members
   const isVert = Math.abs(dx) < 1e-4 && Math.abs(dz) < 1e-4;

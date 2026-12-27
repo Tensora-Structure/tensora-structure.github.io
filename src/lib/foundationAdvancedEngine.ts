@@ -3321,7 +3321,6 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
   const Kp = Math.pow(Math.tan(Math.PI / 4 + phiFdnRad / 2), 2);
   const sqrtKa = Math.sqrt(ep.Ka);
   const sqrtKp = Math.sqrt(Kp);
-  const betaRad = degToRad(betaDeg);
   const paInclRad = degToRad(deltaDeg > 0 ? deltaDeg : betaDeg);
 
   // Integrate static active soil thrust on virtual plane (depth y = 0 at top -> H_prime at base soffit)

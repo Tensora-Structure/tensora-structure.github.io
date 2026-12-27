@@ -1,4 +1,6 @@
-import { StructuralDetailing } from './components/StructuralDetailing';
+const StructuralDetailing = React.lazy(() =>
+  import('./components/StructuralDetailing').then((m) => ({ default: m.StructuralDetailing }))
+);
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Joint,
@@ -32,7 +34,6 @@ import {
   type BimCompositeAssembly,
   type BimLibraryMaterial,
 } from './bim/materialsAndTypes';
-import ExcelJS from 'exceljs';
 import { shapeToPngBase64 } from './utils/shapeToPng';
 import { AuthUser } from './lib/googleAuth';
 
@@ -40,7 +41,6 @@ import { AuthUser } from './lib/googleAuth';
 import Toolbar from './components/Toolbar';
 import Canvas from './components/Canvas';
 import PropertyPanel from './components/PropertyPanel';
-import ResultsPanel from './components/ResultsPanel';
 import { BbsShapeSketch } from './components/BbsShapeSketch';
 const BimWorkspace = React.lazy(() => import('./components/BimWorkspace'));
 const FoundationWorkspace = React.lazy(() => import('./components/FoundationWorkspace'));
@@ -534,7 +534,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [newMatName, setNewMatName] = useState('Fe 300 (E300) Steel');
   const [newMatType, setNewMatType] = useState<'Steel' | 'Concrete'>('Steel');
   const [newMatFy, setNewMatFy] = useState('300');
-  const [newMatFu, setNewMatFu] = useState('440');
   const [newMatE, setNewMatE] = useState('200');
   const [modalLcName, setModalLcName] = useState('WL_Z (+Z Wind)');
   const [modalLcType, setModalLcType] = useState<'Dead' | 'Live' | 'Wind' | 'Quake'>('Wind');
@@ -1166,11 +1165,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               const tribY = story === wizardStories
                 ? ySpacings[story - 1] / 2
                 : (ySpacings[story - 1] + ySpacings[story]) / 2;
-              const tribX = bay === 0
-                ? xSpacings[0] / 2
-                : bay === wizardBays
-                  ? xSpacings[wizardBays - 1] / 2
-                  : (xSpacings[bay - 1] + xSpacings[bay]) / 2;
               const tribZ = zBay === 0
                 ? zSpacings[0] / 2
                 : zBay === wizardZBays
@@ -4330,6 +4324,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
 
 
+            const { default: ExcelJS } = await import('exceljs');
             const wb = new ExcelJS.Workbook();
             const wsSummary = wb.addWorksheet("Summary & Sizes");
             const wsStress = wb.addWorksheet("Stress & Code Design");
@@ -5186,29 +5181,37 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
                   {/* TAB 6: STRUCTURAL DETAILING (Rendered cleanly inside scrollable modal body) */}
                   {reportTab === 'detailing' && (
-                    <StructuralDetailing
-                      joints={joints}
-                      beams={concreteBeams}
-                      columns={concreteColumns}
-                      steelMembers={frames.filter((f) => {
-                        const s = sections.find((sec) => sec.id === f.sectionId);
-                        const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
-                        return m?.type !== 'Concrete';
-                      })}
-                      sections={sections}
-                      materials={materials}
-                      results={results}
-                      bbsRows={bbsRows}
-                      fdnReport={fdnReport}
-                      slabLx={slabLx}
-                      slabLy={slabLy}
-                      slabThickness={slabThickness}
-                      footingDepth={footingDepth}
-                      footingRebarDia={footingRebarDia}
-                      clearCoverBeam={rcDesignSpecs.clearCoverBeam}
-                      clearCoverColumn={rcDesignSpecs.clearCoverColumn}
-                      foundationOverrideSummary={syncedFoundationOverride?.detailingSummary}
-                    />
+                    <React.Suspense
+                      fallback={
+                        <div className="p-6 text-center text-xs text-slate-500">
+                          Loading Structural Detailing...
+                        </div>
+                      }
+                    >
+                      <StructuralDetailing
+                        joints={joints}
+                        beams={concreteBeams}
+                        columns={concreteColumns}
+                        steelMembers={frames.filter((f) => {
+                          const s = sections.find((sec) => sec.id === f.sectionId);
+                          const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+                          return m?.type !== 'Concrete';
+                        })}
+                        sections={sections}
+                        materials={materials}
+                        results={results}
+                        bbsRows={bbsRows}
+                        fdnReport={fdnReport}
+                        slabLx={slabLx}
+                        slabLy={slabLy}
+                        slabThickness={slabThickness}
+                        footingDepth={footingDepth}
+                        footingRebarDia={footingRebarDia}
+                        clearCoverBeam={rcDesignSpecs.clearCoverBeam}
+                        clearCoverColumn={rcDesignSpecs.clearCoverColumn}
+                        foundationOverrideSummary={syncedFoundationOverride?.detailingSummary}
+                      />
+                    </React.Suspense>
                   )}
                 </div>
 
@@ -5470,7 +5473,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       e.preventDefault();
                       if (!newMatName.trim()) return;
                       const fy = parseFloat(newMatFy) || 250;
-                      const fu = parseFloat(newMatFu) || (newMatType === 'Steel' ? 410 : fy);
+                      const fu = newMatType === 'Steel' ? 440 : fy;
                       const E = parseFloat(newMatE) || (newMatType === 'Steel' ? 200 : 25);
                       handleAddMaterial({
                         id: `M_${Date.now().toString(36).slice(-4)}`,

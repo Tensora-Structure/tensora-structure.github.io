@@ -326,7 +326,6 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     : fdnReport.selectedType === 'Raft'
       ? fdnReport.raft.width
       : fdnCritical.sideRounded;
-  const footingSideM = footingWidM;
   const footingDepthM = (fdnReport.selectedType === 'Raft' ? fdnReport.raft.D_mm : footingDepth) / 1000;
   const footingSpacingMm = fdnReport.selectedType === 'Strip'
     ? (fdnReport.strip.designs[0]?.spacingTransverse || 150)

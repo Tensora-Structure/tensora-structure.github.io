@@ -149,7 +149,6 @@ export default function PropertyPanel({
   selectedJointId,
   selectedFrameId,
   selectedSlabId,
-  setSelectedSlabId,
   slabs,
   onUpdateSlab,
   setGridSettings,
@@ -157,7 +156,6 @@ export default function PropertyPanel({
   onUpdateFrame,
   onAddSection,
   onDeleteSection,
-  onAddMaterial,
   onAddLoadCase,
   onUpdateCombination,
   activeLoadCaseId,
@@ -261,7 +259,6 @@ export default function PropertyPanel({
   const [batchSectionId, setBatchSectionId] = useState<string>(sections[0]?.id || '');
   const [newLcName, setNewLcName] = useState('WIND Z');
   const [newLcType, setNewLcType] = useState<'Dead' | 'Live' | 'Wind' | 'Quake'>('Wind');
-  const [newLcSelfWt, setNewLcSelfWt] = useState('0');
 
   // Sidebar load editing states for selected joint
   const [sidebarJointFx, setSidebarJointFx] = useState('0');
@@ -1802,7 +1799,7 @@ export default function PropertyPanel({
                     id: newId,
                     name: newLcName.trim().toUpperCase(),
                     type: newLcType,
-                    selfWeightMultiplier: parseFloat(newLcSelfWt) || 0,
+                    selfWeightMultiplier: 0,
                   });
                   setActiveLoadCaseId(newId);
                   setNewLcName('');

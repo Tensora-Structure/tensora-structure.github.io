@@ -69,7 +69,6 @@ export function exportToIFC4(model: BimModel): string {
   const nowIso = new Date().toISOString().split('.')[0];
   const origin = pt3([0, 0, 0]);
   const dirX = dir3([1, 0, 0]);
-  const dirY = dir3([0, 1, 0]);
   const dirZ = dir3([0, 0, 1]);
   const worldPlacement = add(`IFCAXIS2PLACEMENT3D(#${origin},#${dirZ},#${dirX})`);
   const wcs = add(`IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#${worldPlacement},$)`);

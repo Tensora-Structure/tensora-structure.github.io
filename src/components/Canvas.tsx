@@ -15,8 +15,6 @@ import {
   ZoomOut,
   Maximize,
   HelpCircle,
-  Eye,
-  Settings,
   RotateCcw,
 } from 'lucide-react';
 
@@ -95,7 +93,6 @@ export default function Canvas({
   onAddVerticalColumn,
   viewpoint,
   setViewpoint,
-  analysisPlane,
   setAnalysisPlane,
 }: CanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);

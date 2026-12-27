@@ -79,7 +79,6 @@ export function optimizeSteelStructure(params: {
   const {
     joints,
     slabs,
-    materials,
     loadCases,
     combinations,
     activeComboId,
