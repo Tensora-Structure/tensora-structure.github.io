@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import {
   Joint,
   Frame,
@@ -60,6 +60,8 @@ interface CanvasProps {
   setViewpoint: (vp: 'Top' | 'Front' | 'Side' | '3D') => void;
   analysisPlane: 'XZ' | 'XY' | 'ZY';
   setAnalysisPlane: (ap: 'XZ' | 'XY' | 'ZY') => void;
+  onOptimizeAllRed?: () => void;
+  onSelectMemberForInspect?: (frameId: string) => void;
 }
 
 export default function Canvas({
@@ -94,6 +96,8 @@ export default function Canvas({
   viewpoint,
   setViewpoint,
   setAnalysisPlane,
+  onOptimizeAllRed,
+  onSelectMemberForInspect,
 }: CanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -128,6 +132,32 @@ export default function Canvas({
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 }); // screen coordinates
   const [engMousePos, setEngMousePos] = useState({ x: 0, y: 0, z: 0 }); // model meters
   const [snappedPos, setSnappedPos] = useState<{ x: number; y: number; z: number; jointId?: string } | null>(null);
+  const [hoveredFrameId, setHoveredFrameId] = useState<string | null>(null);
+  const [designFilterTier, setDesignFilterTier] = useState<'all' | 'cyan' | 'green' | 'yellow' | 'orange' | 'fail'>('all');
+  const [failCycleIdx, setFailCycleIdx] = useState<number>(0);
+
+  const jointById = useMemo(() => new Map(joints.map((j) => [j.id, j])), [joints]);
+
+  const designFailCount = useMemo(() => {
+    if (!results.isAnalyzed) return 0;
+    let count = 0;
+    for (const f of frames) {
+      const d = results.frameForces[f.id]?.design;
+      if (d && (d.status === 'Fail' || d.ratio > 1.0)) count++;
+    }
+    return count;
+  }, [frames, results]);
+
+  const effectiveDesignFilterTier =
+    designFilterTier === 'fail' && designFailCount === 0 ? 'all' : designFilterTier;
+
+  // Auto-clear "Fail" filter once optimization clears all red members so passing members never stay dimmed
+  useEffect(() => {
+    if (designFilterTier === 'fail' && results.isAnalyzed && designFailCount === 0) {
+      setDesignFilterTier('all');
+      setFailCycleIdx(0);
+    }
+  }, [designFilterTier, results.isAnalyzed, designFailCount]);
 
   // Overlay states for quick tool assignments
   const [activeJointModal, setActiveJointModal] = useState<string | null>(null);
@@ -455,6 +485,8 @@ export default function Canvas({
     viewTiltDeg,
     selectedFrameIds,
     displayedCaseId,
+    hoveredFrameId,
+    designFilterTier,
   ]);
 
   // Center model view across any active viewpoint (Top, Front, Side, 3D)
@@ -656,8 +688,8 @@ export default function Canvas({
       });
     }
 
-    // 2. Draw analytical diagrams
-    if (results.isAnalyzed && isDiagram) {
+    // 2. Draw analytical diagrams (force/deflection behind members; Design color-coding renders cleanly on top after frames)
+    if (results.isAnalyzed && isDiagram && viewMode !== 'Design') {
       drawAnalysisDiagrams3D(ctx);
     }
 
@@ -697,9 +729,10 @@ export default function Canvas({
     }
 
     // 3. Draw structural members
+    const isDesignOverlay = results.isAnalyzed && viewMode === 'Design';
     frames.forEach((frame) => {
-      const nodeI = joints.find((j) => j.id === frame.nodeI);
-      const nodeJ = joints.find((j) => j.id === frame.nodeJ);
+      const nodeI = jointById.get(frame.nodeI);
+      const nodeJ = jointById.get(frame.nodeJ);
       if (!nodeI || !nodeJ) return;
 
       const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
@@ -752,8 +785,8 @@ export default function Canvas({
 
           ctx.restore();
         }
-      } else {
-        // Wireframe members
+      } else if (!isDesignOverlay) {
+        // Wireframe members (skipped in Design mode so unity-check colors & ratio labels stay crisp)
         ctx.beginPath();
         ctx.moveTo(pI.x, pI.y);
         ctx.lineTo(pJ.x, pJ.y);
@@ -809,6 +842,10 @@ export default function Canvas({
         drawFrameLoads3D(ctx, frame, pI, pJ, opacity);
       }
     });
+
+    if (isDesignOverlay) {
+      drawAnalysisDiagrams3D(ctx);
+    }
 
     // 4. Draw Joint Nodes
     joints.forEach((joint) => {
@@ -941,8 +978,21 @@ export default function Canvas({
     const sizeX = Math.max(12, Math.min(32, width * scale));
     const sizeY = Math.max(12, Math.min(32, depth * scale));
 
+    const dResult = viewMode === 'Design' && results.isAnalyzed ? results.frameForces[frame.id]?.design : undefined;
+    let colTier: 'cyan' | 'green' | 'yellow' | 'orange' | 'fail' = 'cyan';
+    let colDesignColor: string | null = null;
+    if (dResult) {
+      if (dResult.status === 'Fail' || dResult.ratio > 1.0) { colDesignColor = '#ef4444'; colTier = 'fail'; }
+      else if (dResult.ratio > 0.90) { colDesignColor = '#f97316'; colTier = 'orange'; }
+      else if (dResult.ratio > 0.70) { colDesignColor = '#eab308'; colTier = 'yellow'; }
+      else if (dResult.ratio > 0.50) { colDesignColor = '#22c55e'; colTier = 'green'; }
+      else { colDesignColor = '#06b6d4'; colTier = 'cyan'; }
+    }
+    const colMatchesFilter = !dResult || effectiveDesignFilterTier === 'all' || effectiveDesignFilterTier === colTier;
+    const isHotCol = isSelected || hoveredFrameId === frame.id;
+
     ctx.save();
-    ctx.globalAlpha = opacity;
+    ctx.globalAlpha = colMatchesFilter ? opacity : Math.min(opacity, 0.14);
     ctx.translate(p.x, p.y);
 
     const isSteel =
@@ -952,12 +1002,16 @@ export default function Canvas({
       shape === 'HollowRect' ||
       shape === 'HollowCirc' ||
       /Steel|ISMB|ISHB|ISLB|ISWB|NPB|WPB|SHS|RHS|CHS|TATA|JSPL|ISA|ISMC|W-/.test(sect?.name || '');
-    const fillColor = isSteel ? '#1e293b' : '#334155'; // darker background fill
-    const strokeColor = isSelected ? '#38bdf8' : (isSteel ? '#60a5fa' : '#94a3b8');
+    const fillColor = colDesignColor || (isSteel ? '#1e293b' : '#334155');
+    const strokeColor = isHotCol
+      ? (colTier === 'fail' && colDesignColor ? '#fecaca' : '#38bdf8')
+      : colDesignColor
+        ? '#f8fafc'
+        : (isSteel ? '#60a5fa' : '#94a3b8');
 
     ctx.fillStyle = fillColor;
     ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = isSelected ? 2.5 : 1.5;
+    ctx.lineWidth = isHotCol ? 3 : colDesignColor ? 1.75 : 1.5;
 
     if (shape === 'Rectangular') {
       ctx.fillRect(-sizeX / 2, -sizeY / 2, sizeX, sizeY);
@@ -1066,10 +1120,14 @@ export default function Canvas({
       ctx.stroke();
     }
 
-    // Label Column ID
-    ctx.fillStyle = isSelected ? '#38bdf8' : 'rgba(148, 163, 184, 0.95)';
+    // Label Column ID (and live P-M/LTB ratio in Design mode)
+    ctx.fillStyle = isHotCol ? '#38bdf8' : colTier === 'fail' && colDesignColor ? '#fecaca' : 'rgba(226, 232, 240, 0.95)';
     ctx.font = 'bold 9px monospace';
-    ctx.fillText(frame.id, sizeX / 2 + 5, 3);
+    if (dResult && colMatchesFilter && Number.isFinite(dResult.ratio)) {
+      ctx.fillText(`${frame.id} (${dResult.ratio.toFixed(2)})`, sizeX / 2 + 5, 3);
+    } else {
+      ctx.fillText(frame.id, sizeX / 2 + 5, 3);
+    }
 
     ctx.restore();
   };
@@ -1455,8 +1513,8 @@ export default function Canvas({
     const aScale = Math.min(2.5, targetAmpPx / Math.max(1, globalMaxAxial));
 
     frames.forEach((frame) => {
-      const nodeI = joints.find((j) => j.id === frame.nodeI);
-      const nodeJ = joints.find((j) => j.id === frame.nodeJ);
+      const nodeI = jointById.get(frame.nodeI);
+      const nodeJ = jointById.get(frame.nodeJ);
       if (!nodeI || !nodeJ) return;
 
       const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
@@ -1574,42 +1632,53 @@ export default function Canvas({
       } else if (viewMode === 'Design') {
         // Governing envelope design ratio always lives on results.frameForces[frame.id]?.design
         const dResult = results.frameForces[frame.id]?.design || fForces.design;
+        let tier: 'cyan' | 'green' | 'yellow' | 'orange' | 'fail' = 'cyan';
         let color = '#06b6d4'; // Cyan <= 0.50
         if (dResult) {
-          if (dResult.status === 'Fail' || dResult.ratio > 1.0) color = '#ef4444'; // Red > 1.00 (Fail)
-          else if (dResult.ratio > 0.90) color = '#f97316'; // Orange 0.90 - 1.00
-          else if (dResult.ratio > 0.70) color = '#eab308'; // Yellow 0.70 - 0.90
-          else if (dResult.ratio > 0.50) color = '#22c55e'; // Green 0.50 - 0.70
-          else color = '#06b6d4';                           // Cyan <= 0.50
+          if (dResult.status === 'Fail' || dResult.ratio > 1.0) { color = '#ef4444'; tier = 'fail'; }
+          else if (dResult.ratio > 0.90) { color = '#f97316'; tier = 'orange'; }
+          else if (dResult.ratio > 0.70) { color = '#eab308'; tier = 'yellow'; }
+          else if (dResult.ratio > 0.50) { color = '#22c55e'; tier = 'green'; }
+          else { color = '#06b6d4'; tier = 'cyan'; }
+        }
+        const matchesFilter = effectiveDesignFilterTier === 'all' || effectiveDesignFilterTier === tier;
+        const isHot = selectedFrameId === frame.id || hoveredFrameId === frame.id;
+        ctx.globalAlpha = matchesFilter ? opacity : Math.min(opacity, 0.14);
+
+        if (isHot) {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(L_px, 0);
+          ctx.strokeStyle = tier === 'fail' ? 'rgba(248, 113, 113, 0.75)' : 'rgba(56, 189, 248, 0.75)';
+          ctx.lineWidth = 11;
+          ctx.stroke();
         }
 
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.lineTo(L_px, 0);
         ctx.strokeStyle = color;
-        ctx.lineWidth = 5;
+        ctx.lineWidth = isHot ? 6.5 : tier === 'fail' ? 6 : 4.5;
         ctx.stroke();
 
-        if (dResult) {
-          ctx.fillStyle = '#ffffff';
-          ctx.font = 'bold 8px monospace';
-
-          if (dResult.isConcrete) {
+        if (dResult && matchesFilter && (L_px > 26 || isHot)) {
+          const flipText = angle > Math.PI / 2 || angle < -Math.PI / 2;
+          ctx.save();
+          ctx.translate(L_px / 2, 0);
+          if (flipText) ctx.rotate(Math.PI);
+          ctx.fillStyle = tier === 'fail' ? '#fecaca' : '#ffffff';
+          ctx.font = 'bold 8.5px monospace';
+          ctx.textAlign = 'center';
+          const ratioStr = Number.isFinite(dResult.ratio) ? dResult.ratio.toFixed(2) : '—';
+          ctx.fillText(dResult.isConcrete ? ratioStr : `U.C:${ratioStr}`, 0, -6);
+          if (dResult.isConcrete && isHot) {
             if (frame.type === 'Column' && dResult.astTotal !== undefined) {
-              ctx.fillText(`${dResult.astTotal.toFixed(0)}`, L_px / 2 - 10, -5);
-            } else {
-              const yOffTop = -6;
-              const yOffBot = 12;
-              if (dResult.astTopLeft !== undefined) ctx.fillText(`${dResult.astTopLeft.toFixed(0)}`, 4, yOffTop);
-              if (dResult.astBotLeft !== undefined) ctx.fillText(`${dResult.astBotLeft.toFixed(0)}`, 4, yOffBot);
-              if (dResult.astTopMid !== undefined) ctx.fillText(`${dResult.astTopMid.toFixed(0)}`, L_px / 2 - 8, yOffTop);
-              if (dResult.astBotMid !== undefined) ctx.fillText(`${dResult.astBotMid.toFixed(0)}`, L_px / 2 - 8, yOffBot);
-              if (dResult.astTopRight !== undefined) ctx.fillText(`${dResult.astTopRight.toFixed(0)}`, L_px - 24, yOffTop);
-              if (dResult.astBotRight !== undefined) ctx.fillText(`${dResult.astBotRight.toFixed(0)}`, L_px - 24, yOffBot);
+              ctx.fillText(`${dResult.astTotal.toFixed(0)}mm²`, 0, 12);
+            } else if (dResult.astBotMid !== undefined) {
+              ctx.fillText(`${dResult.astBotMid.toFixed(0)}mm²`, 0, 12);
             }
-          } else {
-            ctx.fillText(`U.C: ${dResult.ratio.toFixed(2)}`, L_px / 2 - 15, -6);
           }
+          ctx.restore();
         }
       }
 
@@ -1676,8 +1745,8 @@ export default function Canvas({
       let bestOff: Frame | null = null;
       let bestOffDist = threshold;
       for (const f of frames) {
-        const nodeI = joints.find((j) => j.id === f.nodeI);
-        const nodeJ = joints.find((j) => j.id === f.nodeJ);
+        const nodeI = jointById.get(f.nodeI);
+        const nodeJ = jointById.get(f.nodeJ);
         if (!nodeI || !nodeJ) continue;
         const pI = toScreen3D(nodeI.x, nodeI.y, nodeI.z || 0);
         const pJ = toScreen3D(nodeJ.x, nodeJ.y, nodeJ.z || 0);
@@ -1978,7 +2047,28 @@ export default function Canvas({
       }
       setPanX(x - panStart.x);
       setPanY(y - panStart.y);
+      return;
     }
+
+    // Interactive member hover hit-test (live highlight + floating P-M/LTB tooltip)
+    let bestId: string | null = null;
+    let bestDist = 11;
+    for (const f of frames) {
+      const nI = jointById.get(f.nodeI);
+      const nJ = jointById.get(f.nodeJ);
+      if (!nI || !nJ) continue;
+      const pI = toScreen3D(nI.x, nI.y, nI.z || 0);
+      const pJ = toScreen3D(nJ.x, nJ.y, nJ.z || 0);
+      const isVert = Math.abs(nI.x - nJ.x) < 0.05 && Math.abs((nI.z || 0) - (nJ.z || 0)) < 0.05;
+      const d = (viewpoint === 'Top' && isVert)
+        ? Math.hypot(pI.x - x, pI.y - y)
+        : distToSegment({ x, y }, pI, pJ);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = f.id;
+      }
+    }
+    if (bestId !== hoveredFrameId) setHoveredFrameId(bestId);
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1987,8 +2077,9 @@ export default function Canvas({
     didDragRef.current = false;
     dragOriginRef.current = { x: e.clientX, y: e.clientY };
     const rect = canvas.getBoundingClientRect();
-    if (viewpoint === '3D' && (e.button === 2 || e.altKey)) {
-      e.preventDefault();
+    // Smooth 3D orbit on Right-Drag, Alt+Drag, OR natural Left-Drag in Select mode
+    if (viewpoint === '3D' && (e.button === 2 || e.altKey || (e.button === 0 && drawingMode === 'Select' && !e.shiftKey))) {
+      if (e.button === 2 || e.altKey) e.preventDefault();
       setIsOrbiting(true);
       setOrbitStart({
         x: e.clientX - rect.left,
@@ -1998,7 +2089,7 @@ export default function Canvas({
       });
       return;
     }
-    if (e.button === 1 || (e.button === 0 && e.shiftKey && drawingMode !== 'Select')) {
+    if (e.button === 1 || (e.button === 0 && (e.shiftKey || (viewpoint !== '3D' && drawingMode === 'Select')))) {
       setIsPanning(true);
       setPanStart({
         x: e.clientX - rect.left - panX,
@@ -2322,7 +2413,7 @@ export default function Canvas({
                   setViewTiltDeg(22);
                 }}
                 className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200 rounded transition cursor-pointer"
-                title="Reset 3D Isometric Angle (Right-drag or Alt+drag to orbit)"
+                title="Reset 3D Isometric Angle (Left-drag in Select mode, Right-drag, or Alt+drag to orbit)"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -2332,34 +2423,198 @@ export default function Canvas({
       </div>
 
       {/* Main Canvas Drawing Element */}
-      <div ref={containerRef} className="flex-1 w-full h-full cursor-crosshair">
+      <div
+        ref={containerRef}
+        className={`flex-1 w-full h-full relative ${
+          isOrbiting || isPanning
+            ? 'cursor-grabbing'
+            : hoveredFrameId && drawingMode === 'Select'
+              ? 'cursor-pointer'
+              : drawingMode === 'Select'
+                ? 'cursor-grab'
+                : 'cursor-crosshair'
+        }`}
+      >
         <canvas
           ref={canvasRef}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          onMouseLeave={() => { handleMouseUp(); setHoveredFrameId(null); }}
           onContextMenu={(e) => e.preventDefault()}
           onWheel={handleWheel}
           onClick={handleCanvasClick}
           className="block w-full h-full"
         />
+
+        {/* Interactive Hover Tooltip with Live P-M / LTB Ratio & Remedy */}
+        {hoveredFrameId && !isOrbiting && !isPanning && (() => {
+          const hf = frames.find((f) => f.id === hoveredFrameId);
+          if (!hf) return null;
+          const hSec = sections.find((s) => s.id === hf.sectionId);
+          const hDes = results.isAnalyzed ? results.frameForces[hf.id]?.design : undefined;
+          const isFail = Boolean(hDes && (hDes.status === 'Fail' || hDes.ratio > 1.0));
+          const leftPx = Math.min(mousePos.x + 14, (containerRef.current?.clientWidth || 700) - 240);
+          const topPx = Math.max(54, mousePos.y - 16);
+          return (
+            <div
+              className={`absolute z-20 pointer-events-none w-[228px] rounded border px-2.5 py-1.5 text-[10px] shadow-xl backdrop-blur-xs ${
+                isFail
+                  ? 'bg-rose-950/95 border-rose-500 text-rose-50'
+                  : 'bg-slate-900/95 border-slate-600 text-slate-100'
+              }`}
+              style={{ left: Math.max(8, leftPx), top: topPx }}
+            >
+              <div className="flex items-center justify-between gap-2 font-bold">
+                <span className="font-mono truncate">{hf.id} · {hf.type}</span>
+                {hDes && (
+                  <span className={`px-1 rounded text-[9px] font-mono ${isFail ? 'bg-rose-600 text-white' : 'bg-emerald-600/90 text-white'}`}>
+                    {isFail ? 'FAIL' : 'PASS'} {Number.isFinite(hDes.ratio) ? hDes.ratio.toFixed(2) : '—'}
+                  </span>
+                )}
+              </div>
+              {hSec && <div className="text-[9.5px] text-slate-300 truncate">{hSec.name}</div>}
+              {hDes && (
+                <div className="mt-0.5 text-[9px] text-slate-300 leading-snug">
+                  <div>{hDes.isConcrete ? 'IS 456' : 'IS 800'} · {hDes.governingForce || 'Envelope'}</div>
+                  {isFail && hDes.remedyNote && (
+                    <div className="text-rose-200 mt-0.5 line-clamp-2">{hDes.remedyNote}</div>
+                  )}
+                </div>
+              )}
+              <div className="mt-0.5 text-[8.5px] text-slate-400">Click to inspect · Drag to {viewpoint === '3D' ? 'orbit' : 'pan'}</div>
+            </div>
+          );
+        })()}
       </div>
 
-      {/* ETABS 5-Tier Unity Check Legend Bar in Design Mode */}
-      {viewMode === 'Design' && results.isAnalyzed && (
-        <div className="absolute bottom-3 left-3 bg-[#0f172a]/90 border border-[#1e293b] rounded px-2.5 py-1.5 flex items-center gap-3 text-[9px] font-mono text-slate-200 pointer-events-none shadow">
-          <span className="font-bold text-slate-400 uppercase">P-M / LTB Ratio:</span>
-          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#06b6d4] inline-block"></span>≤0.50</span>
-          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#22c55e] inline-block"></span>0.50–0.70</span>
-          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#eab308] inline-block"></span>0.70–0.90</span>
-          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#f97316] inline-block"></span>0.90–1.00</span>
-          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-[#ef4444] inline-block"></span>&gt;1.00 (Fail)</span>
-        </div>
-      )}
+      {/* Selected Member Live Design Chip in Design Mode */}
+      {viewMode === 'Design' && results.isAnalyzed && selectedFrameId && (() => {
+        const sf = frames.find((f) => f.id === selectedFrameId);
+        const sDes = sf ? results.frameForces[sf.id]?.design : undefined;
+        const sSec = sf ? sections.find((s) => s.id === sf.sectionId) : undefined;
+        if (!sf || !sDes) return null;
+        const isFail = sDes.status === 'Fail' || sDes.ratio > 1.0;
+        return (
+          <div className={`absolute top-28 xl:top-16 right-4 z-20 w-64 rounded border px-3 py-2 text-[10px] shadow-xl pointer-events-auto ${isFail ? 'bg-rose-950/95 border-rose-500 text-rose-50' : 'bg-slate-900/95 border-slate-600 text-slate-100'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold font-mono">{sf.id} ({sf.type})</span>
+              <button type="button" onClick={() => setSelectedFrameId(null)} className="text-slate-300 hover:text-white cursor-pointer font-bold">×</button>
+            </div>
+            <div className="text-slate-300 text-[9.5px] truncate">{sSec?.name}</div>
+            <div className="mt-1 flex items-center justify-between font-mono text-[10.5px] font-bold">
+              <span>P-M / LTB:</span>
+              <span className={isFail ? 'text-rose-300' : 'text-emerald-300'}>
+                {sDes.ratio.toFixed(3)} ({isFail ? 'FAIL' : 'PASS'})
+              </span>
+            </div>
+            {isFail && sDes.remedyNote && (
+              <div className="mt-1 text-[9px] text-rose-200 leading-snug">{sDes.remedyNote}</div>
+            )}
+            {isFail && onOptimizeAllRed && (
+              <button
+                type="button"
+                onClick={onOptimizeAllRed}
+                className="mt-1.5 w-full rounded bg-emerald-600 hover:bg-emerald-500 text-white py-1 text-[9.5px] font-bold cursor-pointer"
+              >
+                ⚡ Optimize All Red Members
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Interactive ETABS 5-Tier Unity Check Legend & Filter Bar in Design Mode */}
+      {viewMode === 'Design' && results.isAnalyzed && (() => {
+        const counts = { cyan: 0, green: 0, yellow: 0, orange: 0, fail: 0 };
+        const failIds: string[] = [];
+        for (const f of frames) {
+          const d = results.frameForces[f.id]?.design;
+          if (!d) continue;
+          if (d.status === 'Fail' || d.ratio > 1.0) { counts.fail++; failIds.push(f.id); }
+          else if (d.ratio > 0.90) counts.orange++;
+          else if (d.ratio > 0.70) counts.yellow++;
+          else if (d.ratio > 0.50) counts.green++;
+          else counts.cyan++;
+        }
+        const items: Array<{ id: 'cyan' | 'green' | 'yellow' | 'orange' | 'fail'; color: string; label: string; count: number }> = [
+          { id: 'cyan', color: 'bg-[#06b6d4]', label: '≤0.50', count: counts.cyan },
+          { id: 'green', color: 'bg-[#22c55e]', label: '0.50–0.70', count: counts.green },
+          { id: 'yellow', color: 'bg-[#eab308]', label: '0.70–0.90', count: counts.yellow },
+          { id: 'orange', color: 'bg-[#f97316]', label: '0.90–1.00', count: counts.orange },
+          { id: 'fail', color: 'bg-[#ef4444]', label: '>1.00 Fail', count: counts.fail },
+        ];
+        return (
+          <div className="absolute bottom-3 left-3 z-20 max-w-[calc(100%-24px)] bg-[#0f172a]/95 border border-[#334155] rounded px-2 py-1 flex flex-wrap items-center gap-1.5 text-[9px] font-mono text-slate-200 pointer-events-auto shadow-lg">
+            <span className="font-bold text-slate-400 uppercase mr-0.5">P-M / LTB:</span>
+            {items.map((it) => (
+              <button
+                key={it.id}
+                type="button"
+                onClick={() => setDesignFilterTier((prev) => (prev === it.id ? 'all' : it.id))}
+                title={`Click to isolate ${it.label} members`}
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer transition ${
+                  effectiveDesignFilterTier === it.id
+                    ? 'bg-slate-700 border-sky-400 text-white font-bold'
+                    : 'border-transparent hover:bg-slate-800'
+                }`}
+              >
+                <span className={`w-2.5 h-2.5 rounded-sm ${it.color} inline-block`} />
+                <span>{it.label}</span>
+                <span className="text-slate-400">({it.count})</span>
+              </button>
+            ))}
+            {effectiveDesignFilterTier !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setDesignFilterTier('all')}
+                className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-sky-200 cursor-pointer"
+              >
+                Show All
+              </button>
+            )}
+            {failIds.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx = failCycleIdx % failIds.length;
+                    const fid = failIds[nextIdx];
+                    setFailCycleIdx((nextIdx + 1) % failIds.length);
+                    setDesignFilterTier('fail');
+                    if (onSelectMemberForInspect) onSelectMemberForInspect(fid);
+                    else setSelectedFrameId(fid);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white font-bold cursor-pointer"
+                >
+                  Next Fail ({(failCycleIdx % failIds.length) + 1}/{failIds.length})
+                </button>
+                {onOptimizeAllRed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesignFilterTier('all');
+                      setFailCycleIdx(0);
+                      onOptimizeAllRed();
+                    }}
+                    className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                    title="Auto-optimize all failing RCC & Steel members to clear red (>1.00)"
+                  >
+                    ⚡ Clear All Red
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-900/80 border border-emerald-500 text-emerald-200 font-bold">
+                ✓ 0 Red (All PASS)
+              </span>
+            )}
+          </div>
+        );
+      })()}
       {viewpoint === '3D' && (
-        <div className="absolute bottom-3 right-3 bg-[#0f172a]/80 border border-[#1e293b] rounded px-2 py-1 text-[9px] text-slate-400 pointer-events-none">
-          3D Orbit: Right-Drag or Alt+Drag · Middle-Drag: Pan · Wheel: Zoom
+        <div className="hidden lg:block absolute bottom-3 right-3 bg-[#0f172a]/85 border border-[#1e293b] rounded px-2 py-1 text-[9px] text-slate-400 pointer-events-none">
+          3D Orbit: Left-Drag (Select) or Right-Drag · Pan: Shift/Middle-Drag · Wheel: Zoom
         </div>
       )}
 

@@ -907,6 +907,87 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     );
   };
 
+  // Unified 1-click optimizer to clear BOTH failing RCC and Steel red members (P-M / LTB > 1.00) in the live model
+  const handleOptimizeAllRed = () => {
+    if (joints.length === 0 || frames.length === 0) return;
+    let curFrames = frames;
+    let curSections = sections;
+    let curMaterials = materials;
+    let curResults = results;
+    const solverOpts = {
+      pDelta: solverPDelta,
+      useCrackedStiffness: solverCrackedStiffness,
+      tolerance: solverTol,
+      analysisPlane: viewpoint === '3D' ? ('3D' as const) : analysisPlane,
+      rigidDiaphragm: Boolean(gridSettings.rigidDiaphragm),
+      runModal: true,
+      runAllCombinations: true,
+    };
+    const safety = { steelGammaM0, steelGammaM1, concreteGammaC, concreteGammaS };
+    const rccCount = curFrames.filter((f) => {
+      const s = curSections.find((sec) => sec.id === f.sectionId);
+      const m = s ? curMaterials.find((mat) => mat.id === s.materialId) : undefined;
+      return m?.type === 'Concrete';
+    }).length;
+    const steelCount = curFrames.length - rccCount;
+    let rccChanged = 0;
+    let steelChanged = 0;
+
+    if (rccCount > 0) {
+      const rOpt = optimizeRccStructure({
+        joints, frames: curFrames, slabs, materials: curMaterials, sections: curSections,
+        loadCases, combinations, activeComboId, steelCode, concreteCode,
+        designSpecs: rcDesignSpecs, solverOptions: solverOpts, safetyFactors: safety,
+        targetMaxRatio: 0.88, allowDownsize: false, allowGradeUpgrade: true,
+      });
+      curFrames = rOpt.frames;
+      curSections = rOpt.sections;
+      curMaterials = rOpt.materials;
+      curResults = rOpt.results;
+      rccChanged = rOpt.changedMembers.length;
+    }
+    if (steelCount > 0) {
+      const sOpt = optimizeSteelStructure({
+        joints, frames: curFrames, slabs, materials: curMaterials, sections: curSections,
+        loadCases, combinations, activeComboId, steelCode, concreteCode,
+        designSpecs: rcDesignSpecs, solverOptions: solverOpts, safetyFactors: safety,
+        targetMaxRatio: 0.90, allowDownsize: false,
+      });
+      curFrames = sOpt.frames;
+      curSections = sOpt.sections;
+      curMaterials = sOpt.materials;
+      curResults = sOpt.results;
+      steelChanged = sOpt.changedMembers.length;
+    }
+
+    skipNextResetRef.current = true;
+    setMaterials(curMaterials);
+    setSections(curSections);
+    setFrames(curFrames);
+    setResults(curResults);
+    setDisplayedCaseId(curResults.selectedCombinationId || activeComboId);
+    setIsDesigned(true);
+    setViewMode('Design');
+    setPropertyTab('results');
+
+    const remainingRed = curFrames.filter((f) => {
+      const d = curResults.frameForces[f.id]?.design;
+      return d && (d.status === 'Fail' || d.ratio > 1.0);
+    });
+    if (remainingRed.length === 0) {
+      alert(`All red members cleared! (RCC updated: ${rccChanged}, Steel updated: ${steelChanged}). Every member now has P-M / LTB Ratio <= 1.00.`);
+    } else {
+      const notes = Array.from(
+        new Set(remainingRed.map((f) => curResults.frameForces[f.id]?.design?.remedyNote).filter(Boolean))
+      ).slice(0, 3);
+      alert(
+        `Updated RCC: ${rccChanged}, Steel: ${steelChanged}. ${remainingRed.length} member(s) still exceed codal limits (P-M / LTB > 1.00):\n` +
+        remainingRed.slice(0, 6).map((f) => `• ${f.id}: ${(curResults.frameForces[f.id]?.design?.ratio ?? 0).toFixed(2)}`).join('\n') +
+        (notes.length > 0 ? `\n\nRecommended action:\n${notes.map((n) => `• ${n}`).join('\n')}` : '')
+      );
+    }
+  };
+
   // IS 16700 / IS 13920 Balanced RCC Shear-Wall Core & Outrigger Truss Generator
   const handleAddLateralCore = () => {
     if (joints.length === 0 || frames.length === 0) {
@@ -3797,6 +3878,12 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             setViewpoint={setViewpoint}
             analysisPlane={analysisPlane}
             setAnalysisPlane={setAnalysisPlane}
+            onOptimizeAllRed={handleOptimizeAllRed}
+            onSelectMemberForInspect={(frameId) => {
+              setSelectedFrameId(frameId);
+              setSelectedJointId(null);
+              setPropertyTab('selection');
+            }}
           />
         </div>
 
