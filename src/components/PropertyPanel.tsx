@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import ResultsPanel from './ResultsPanel';
 import { Slab } from '../types';
+import type { SyncedFoundationOverride } from './FoundationWorkspace';
 
 interface PropertyPanelProps {
   joints: Joint[];
@@ -129,6 +130,9 @@ interface PropertyPanelProps {
   setRcStirrupDia: (val: number) => void;
   rcStirrupLegs: number;
   setRcStirrupLegs: (val: number) => void;
+  rcDuctileIS13920?: boolean;
+  setRcDuctileIS13920?: (val: boolean) => void;
+  syncedFoundationOverride?: SyncedFoundationOverride | null;
   onAutoAssignIS875Loads: (params: {
     wallThickness: number;
     storeyHeight: number;
@@ -232,6 +236,9 @@ export default function PropertyPanel({
   setRcStirrupDia,
   rcStirrupLegs,
   setRcStirrupLegs,
+  rcDuctileIS13920 = false,
+  setRcDuctileIS13920,
+  syncedFoundationOverride = null,
   onAutoAssignIS875Loads,
   selectedFrameIds = [],
   onBatchAssignFrames,
@@ -1075,7 +1082,9 @@ export default function PropertyPanel({
                 <div className="flex items-center justify-between border-b border-[#D1D1D1] pb-1.5">
                   <h4 className="font-bold text-xs text-emerald-800 flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-                    Frame Member: {selectedFrame.id}
+                    {selectedFrame.id.startsWith('SW_')
+                      ? `RCC Shear Wall Panel (Paired Strut): ${selectedFrame.id}`
+                      : `Frame Member: ${selectedFrame.id}`}
                   </h4>
                 </div>
 
@@ -1092,6 +1101,11 @@ export default function PropertyPanel({
                 </div>
 
                 {/* Section selection */}
+                {selectedFrame.id.startsWith('SW_') ? (
+                  <div className="p-2 rounded border border-slate-300 bg-slate-100 text-[10px] text-slate-700 leading-snug">
+                    <span className="font-bold text-slate-900">RCC Shear Wall (IS 13920 Cl. 10)</span> — modeled as paired diagonal equivalent struts (<span className="font-mono">{selectedFrame.id}</span>). Deleting removes the full wall panel cleanly.
+                  </div>
+                ) : (
                 <div className="space-y-1.5">
                   <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider block border-b border-[#EAEAEA] pb-0.5">
                     Structural Section &amp; Role Assignment
@@ -1128,6 +1142,7 @@ export default function PropertyPanel({
                     })}
                   </select>
                 </div>
+                )}
 
                 {/* ETABS End Moment Releases & Local Axis Orientation */}
                 <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
@@ -2288,19 +2303,27 @@ export default function PropertyPanel({
                   >
                     <option value={2}>2 Legs</option>
                     <option value={4}>4 Legs</option>
+                    <option value={6}>6 Legs</option>
+                    <option value={8}>8 Legs</option>
                   </select>
                 </div>
               </div>
 
-              <div className="pt-1">
-                <button
-                  onClick={() => {
-                    alert("RC Specifications updated. Click 'run analysis' to recompute and design accordingly!");
-                  }}
-                  className="w-full py-1 px-2 text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 rounded transition-colors text-center cursor-pointer"
-                >
-                  Apply Specs
-                </button>
+              {setRcDuctileIS13920 && (
+                <label className="flex items-start gap-2 p-2 rounded border border-indigo-200 bg-indigo-50/70 text-[10px] text-indigo-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rcDuctileIS13920}
+                    onChange={(e) => setRcDuctileIS13920(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <span className="font-bold">IS 13920:2016 Ductile Detailing</span> — enforces 135° confining zones (l₀ / 2d), tighter hoop spacing, and tension laps in design, BBS &amp; detailing.
+                  </span>
+                </label>
+              )}
+              <div className="pt-0.5 text-[9.5px] text-slate-500 italic">
+                Specs apply live — click <span className="font-semibold text-indigo-700">run analysis</span> to recompute designs.
               </div>
             </div>
 
@@ -2370,26 +2393,28 @@ export default function PropertyPanel({
                     <div className="flex gap-2">
                       <button
                         onClick={() => {
-                          if (!selectedFrame) {
-                            alert("Please select a frame member (beam) on the canvas to apply this load.");
+                          if (!selectedFrame || selectedFrame.type !== 'Beam') {
+                            alert("Please select a Beam member on the canvas to apply a masonry wall UDL.");
                             return;
                           }
+                          const deadCase = loadCases.find((lc) => lc.type === 'Dead' || lc.id === 'LC1');
+                          const targetCaseId = deadCase ? deadCase.id : activeLoadCaseId;
                           const newLoad = {
                             id: `WallUDL_${Date.now()}`,
                             type: 'UDL' as const,
                             direction: 'GlobalY' as const,
                             value: calculatedLoad, // Downward load is positive in our solver for GlobalY
-                            loadCaseId: activeLoadCaseId,
+                            loadCaseId: targetCaseId,
                           };
                           onUpdateFrame({
                             ...selectedFrame,
                             loads: [...selectedFrame.loads, newLoad],
                           });
-                          alert(`Applied downward UDL of ${calculatedLoad} kN/m to selected frame ${selectedFrame.id}.`);
+                          alert(`Applied downward wall UDL of ${calculatedLoad} kN/m (${targetCaseId}) to beam ${selectedFrame.id}.`);
                         }}
-                        disabled={!selectedFrame}
+                        disabled={!selectedFrame || selectedFrame.type !== 'Beam'}
                         className={`flex-1 py-1.5 px-2 text-[10px] uppercase font-bold rounded flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          selectedFrame
+                          selectedFrame && selectedFrame.type === 'Beam'
                             ? 'bg-slate-800 text-white hover:bg-slate-900'
                             : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                         }`}
@@ -3162,6 +3187,7 @@ export default function PropertyPanel({
                   mainBarDiaColumn: rcMainBarDiaColumn,
                   stirrupDia: rcStirrupDia,
                   stirrupLegs: rcStirrupLegs,
+                  ductileIS13920: rcDuctileIS13920,
                 },
                 slabLx,
                 slabLy,
@@ -3182,6 +3208,7 @@ export default function PropertyPanel({
                 concreteRate,
                 rebarRate,
                 structuralSteelRate,
+                customFoundationBbsOverride: syncedFoundationOverride || undefined,
               });
 
               const gradeEntries = Object.entries(takeoff.concreteByGrade).sort((a, b) => Number(a[0]) - Number(b[0]));
@@ -3218,6 +3245,12 @@ export default function PropertyPanel({
                                   <span className="font-mono">{takeoff.rccBeamVol.toFixed(2)} m³</span>
                                 </div>
                               )}
+                              {takeoff.rccShearWallVol > 0 && (
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                  <span>• Shear Walls (IS 13920):</span>
+                                  <span className="font-mono">{takeoff.rccShearWallVol.toFixed(2)} m³</span>
+                                </div>
+                              )}
                               {takeoff.rccSlabVol > 0 && (
                                 <div className="flex justify-between text-[10px] text-slate-500 pl-3">
                                   <span>• Slabs ({takeoff.numSlabPanels} panels):</span>
@@ -3228,6 +3261,12 @@ export default function PropertyPanel({
                                 <div className="flex justify-between text-[10px] text-slate-500 pl-3">
                                   <span>• Foundations ({takeoff.fdnReport.selectedType}):</span>
                                   <span className="font-mono">{takeoff.rccFootingVol.toFixed(2)} m³</span>
+                                </div>
+                              )}
+                              {takeoff.pccBlindingVol > 0 && (
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
+                                  <span>• PCC Blinding (M10):</span>
+                                  <span className="font-mono">{takeoff.pccBlindingVol.toFixed(2)} m³</span>
                                 </div>
                               )}
                               {gradeEntries.length > 0 && (
@@ -3278,8 +3317,14 @@ export default function PropertyPanel({
                       <div className="space-y-1 text-slate-600 text-[11px]">
                         {takeoff.costs.concreteOverall > 0 && (
                           <div className="flex justify-between">
-                            <span>Concrete Cost:</span>
+                            <span>Concrete Cost (RCC):</span>
                             <span className="font-mono">₹{takeoff.costs.concreteOverall.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                          </div>
+                        )}
+                        {takeoff.costs.pccBlinding > 0 && (
+                          <div className="flex justify-between">
+                            <span>PCC Blinding Cost:</span>
+                            <span className="font-mono">₹{takeoff.costs.pccBlinding.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
                           </div>
                         )}
                         {takeoff.costs.rebar > 0 && (

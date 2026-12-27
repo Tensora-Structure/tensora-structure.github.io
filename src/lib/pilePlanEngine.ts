@@ -92,6 +92,8 @@ export interface PileLoadPoint {
   momentZKNm: number;
   colB_m: number;
   colH_m: number;
+  governingComboId?: string;
+  tensionSourceComboId?: string;
 }
 
 export interface PileOption {
@@ -847,8 +849,24 @@ function getColumnDimensionsM(
   };
 }
 
+function inferPileServiceScale(comboId?: string): number {
+  const id = (comboId || '').toLowerCase();
+  if (id.includes('sls') || id.includes('service') || id.includes('unfactored')) return 1.0;
+  const m = id.match(/1\.\d+/);
+  if (m) {
+    const f = Number(m[0]);
+    if (Number.isFinite(f) && f >= 1.0 && f <= 2.0) return 1.0 / f;
+  }
+  return 1.0 / 1.5;
+}
+
 /**
  * Extracts service-level pile load points directly from Tensora's structural model & analysis results.
+ * Compression, shear, and moment components are taken CONCURRENTLY from the single governing
+ * serviceability combination for each support (never mixing peak components from different combos).
+ * Uplift tension (`tensionKN`) separately tracks the worst net tension across ALL real combinations
+ * (including ULS overturning cases such as 0.9DL ± 1.5EQ scaled to service level by 1/1.5) so tension
+ * piles are never masked.
  */
 export function extractPileLoadPointsFromModel(
   joints: Joint[],
@@ -858,19 +876,21 @@ export function extractPileLoadPointsFromModel(
   fallbackLoadKN = 500
 ): PileLoadPoint[] {
   const supportJoints = joints.filter((j) => j.support && j.support !== 'Free');
-  const serviceCases = results.caseResults
+  const realCombos = results.caseResults
     ? Object.values(results.caseResults).filter(
         (cr) =>
-          cr.isServiceability &&
           !(cr.caseOrComboId || '').startsWith('CASE_') &&
+          !(cr.caseOrComboId || '').toLowerCase().startsWith('case_') &&
           cr.caseOrComboId !== 'ENVELOPE'
       )
     : [];
+  const serviceCases = realCombos.filter((cr) => Boolean(cr.isServiceability));
   const activeIsService = Boolean(
     results.caseResults?.[results.selectedCombinationId]?.isServiceability ||
-      (results.selectedCombinationId || '').toLowerCase().includes('service')
+      (results.selectedCombinationId || '').toLowerCase().includes('service') ||
+      (results.selectedCombinationId || '').toLowerCase().includes('sls')
   );
-  const serviceScale = activeIsService ? 1.0 : 1.0 / 1.5;
+  const serviceScale = activeIsService ? 1.0 : inferPileServiceScale(results.selectedCombinationId);
 
   return supportJoints.map((j, idx) => {
     const { colB_m, colH_m } = getColumnDimensionsM(j.id, frames, sections);
@@ -880,40 +900,46 @@ export function extractPileLoadPointsFromModel(
     let shearZKN = 0;
     let momentXKNm = 0;
     let momentZKNm = 0;
+    let governingComboId: string | undefined;
+    let tensionSourceComboId: string | undefined;
 
     if (results.isAnalyzed) {
-      if (serviceCases.length > 0) {
-        let govAbsShearX = 0;
-        let govAbsShearZ = 0;
-        let govAbsMomentX = 0;
-        let govAbsMomentZ = 0;
-
-        for (const sc of serviceCases) {
+      const candidateCases = serviceCases.length > 0 ? serviceCases : realCombos;
+      if (candidateCases.length > 0) {
+        let bestScore = -Infinity;
+        for (const sc of candidateCases) {
           const r = sc.reactions[j.id];
           if (!r) continue;
-          const fy = Number.isFinite(r.fy) ? r.fy : 0;
-          const fx = Number.isFinite(r.fx) ? r.fx : 0;
-          const fz = Number.isFinite(r.fz ?? 0) ? (r.fz ?? 0) : 0;
-          const mx = Number.isFinite(r.mx ?? 0) ? (r.mx ?? 0) : 0;
-          const mz = Number.isFinite(r.mz) ? r.mz : 0;
-
-          if (fy > compressionKN) compressionKN = fy;
-          if (-fy > tensionKN) tensionKN = -fy;
-          if (Math.abs(fx) > govAbsShearX) {
-            govAbsShearX = Math.abs(fx);
+          const scale = sc.isServiceability ? 1.0 : inferPileServiceScale(sc.caseOrComboId);
+          const fy = (Number.isFinite(r.fy) ? r.fy : 0) * scale;
+          const fx = (Number.isFinite(r.fx) ? r.fx : 0) * scale;
+          const fz = (Number.isFinite(r.fz ?? 0) ? (r.fz ?? 0) : 0) * scale;
+          const mx = (Number.isFinite(r.mx ?? 0) ? (r.mx ?? 0) : 0) * scale;
+          const mz = (Number.isFinite(r.mz) ? r.mz : 0) * scale;
+          const score =
+            Math.max(0, fy) +
+            0.5 * (Math.abs(mx) + Math.abs(mz)) +
+            0.5 * (Math.abs(fx) + Math.abs(fz));
+          if (score > bestScore) {
+            bestScore = score;
+            compressionKN = Math.max(0, fy);
             shearXKN = fx;
-          }
-          if (Math.abs(fz) > govAbsShearZ) {
-            govAbsShearZ = Math.abs(fz);
             shearZKN = fz;
-          }
-          if (Math.abs(mx) > govAbsMomentX) {
-            govAbsMomentX = Math.abs(mx);
             momentXKNm = mx;
-          }
-          if (Math.abs(mz) > govAbsMomentZ) {
-            govAbsMomentZ = Math.abs(mz);
             momentZKNm = mz;
+            governingComboId = sc.caseOrComboId;
+          }
+        }
+
+        // Preserve worst uplift across ALL real combos (incl. 0.9DL ± 1.5EQ scaled to service level)
+        for (const cr of realCombos) {
+          const r = cr.reactions[j.id];
+          if (!r || !Number.isFinite(r.fy) || r.fy >= 0) continue;
+          const scale = cr.isServiceability ? 1.0 : 1.0 / 1.5;
+          const uplift = -r.fy * scale;
+          if (uplift > tensionKN) {
+            tensionKN = uplift;
+            tensionSourceComboId = cr.caseOrComboId;
           }
         }
       } else if (results.reactions[j.id]) {
@@ -925,6 +951,8 @@ export function extractPileLoadPointsFromModel(
         shearZKN = (Number.isFinite(r.fz ?? 0) ? (r.fz ?? 0) : 0) * serviceScale;
         momentXKNm = (Number.isFinite(r.mx ?? 0) ? (r.mx ?? 0) : 0) * serviceScale;
         momentZKNm = (Number.isFinite(r.mz) ? r.mz : 0) * serviceScale;
+        governingComboId = results.selectedCombinationId || undefined;
+        if (tensionKN > 0) tensionSourceComboId = governingComboId;
       } else {
         compressionKN = Math.max(0, fallbackLoadKN);
       }
@@ -946,6 +974,8 @@ export function extractPileLoadPointsFromModel(
       momentZKNm,
       colB_m,
       colH_m,
+      ...(governingComboId ? { governingComboId } : {}),
+      ...(tensionSourceComboId ? { tensionSourceComboId } : {}),
     };
   });
 }
@@ -2151,15 +2181,23 @@ function evaluatePileCapGroupAtDepth(
   const totalCompressionKN = totalCompMembers + capSelfWeightKN;
   const shearArmM = capDepthMm / 1000;
 
-  let totalMomentXKNm = totalShearZKN * shearArmM;
-  let totalMomentZKNm = totalShearXKN * shearArmM;
+  // Convert support reactions ON the structure (r.fx, r.fz, r.mx, r.mz) to overturning
+  // moments on the pile cap about its centroid at depth shearArmM below the column base.
+  // Sign convention for pile axial distribution q_i = P/N + betaX*dx + betaZ*dz:
+  //   +totalMomentZKNm compresses +X piles; +totalMomentXKNm compresses +Z piles.
+  //   Column-on-cap shear is (-r.fx, -r.fz), moment is (+r.mz about Z, -r.mx about X):
+  //     +X wind -> r.fx < 0, r.mz > 0 -> totalMomentZKNm = r.mz - r.fx*h > 0 (+X leeward comp)
+  //     +Z wind -> r.fz < 0, r.mx < 0 -> totalMomentXKNm = -r.mx - r.fz*h > 0 (+Z leeward comp)
+  let totalMomentXKNm = -totalShearZKN * shearArmM;
+  let totalMomentZKNm = -totalShearXKN * shearArmM;
   let torsionKNm = 0;
 
   for (const m of members) {
     const dx = m.x_m - centroidX;
     const dz = m.z_m - centroidZ;
-    totalMomentXKNm += m.momentXKNm + dz * m.compressionKN;
-    totalMomentZKNm += m.momentZKNm + dx * m.compressionKN;
+    const pDown = Math.max(0, m.compressionKN);
+    totalMomentXKNm += -m.momentXKNm + dz * pDown;
+    totalMomentZKNm += m.momentZKNm + dx * pDown;
     torsionKNm += dx * m.shearZKN - dz * m.shearXKN;
   }
 
@@ -3291,7 +3329,13 @@ export function evaluateDrivingRecords(
 }
 
 function csvEscape(val: string | number | undefined | null): string {
-  const s = val === undefined || val === null ? '' : String(val);
+  let s = val === undefined || val === null ? '' : String(val);
+  if (typeof val !== 'number' && s.length > 0 && /^[=+\-@\t\r\n]/.test(s)) {
+    const isPureSignedNumber = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s);
+    if (!isPureSignedNumber) {
+      s = `'${s}`;
+    }
+  }
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

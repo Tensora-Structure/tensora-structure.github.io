@@ -59,6 +59,116 @@ export interface BBSRecord {
   stirrupUnsupportedLegMm?: number;
 }
 
+export interface PileCapPlan {
+  jointId: string;
+  x: number;
+  z: number;
+  P: number;
+  numPiles: number;
+  pileDiaM: number;
+  pileLenM: number;
+  capLenM: number;
+  capWidM: number;
+  capDepthM: number;
+  capAreaM2: number;
+  capPerimM: number;
+  capConcreteVolM3: number;
+  pileConcreteVolM3: number;
+  pileOffsets: Array<{ dx: number; dz: number }>;
+  status: 'PASS' | 'FAIL';
+}
+
+/**
+ * Computes consistent IS 2911 pile-cap & bored cast-in-situ RC pile layouts shared
+ * between projectReportEngine (BOQ/BBS) and modelBuilder (IfcFooting PILE_CAP + IfcPile).
+ */
+export function computePileCapPlans(
+  fdnReport: FoundationReport,
+  footingDepthMm: number,
+  fallbackSupports: Array<{ id: string; x: number; z?: number }> = []
+): PileCapPlan[] {
+  const pileMeta = fdnReport.pile as {
+    message: string;
+    pileDiaMm?: number;
+    pileLengthM?: number;
+    pileCapacityKN?: number;
+  };
+  const pileDiaM = Math.max(0.3, (pileMeta.pileDiaMm ?? 450) / 1000);
+  const pileLenM = Math.max(3.0, pileMeta.pileLengthM ?? 12.0);
+  const capDepthM = Math.max(0.45, footingDepthMm / 1000);
+  const spacingM = 3 * pileDiaM; // IS 2911 Cl. 6.6.2 (min 3d c/c spacing)
+  const edgeMarginM = pileDiaM * 0.5 + 0.15;
+  const nominalPileCapKN = Math.max(50, pileMeta.pileCapacityKN ?? 400);
+
+  const bases = fdnReport.isolated.designs.length > 0
+    ? fdnReport.isolated.designs.map((d) => ({ id: d.jointId, x: d.x, z: d.z, P: d.P }))
+    : fallbackSupports.map((j) => ({ id: j.id, x: j.x, z: j.z || 0, P: 450 }));
+
+  return bases.map((b) => {
+    const numPiles = Math.max(1, Math.min(9, Math.ceil(Math.max(1, b.P) / nominalPileCapKN)));
+    const pileOffsets: Array<{ dx: number; dz: number }> = [];
+    let capLenM = 1.0;
+    let capWidM = 1.0;
+
+    if (numPiles === 1) {
+      pileOffsets.push({ dx: 0, dz: 0 });
+      capLenM = Math.max(1.0, Math.ceil((2 * edgeMarginM + pileDiaM * 0.2) * 10) / 10);
+      capWidM = capLenM;
+    } else if (numPiles === 2) {
+      pileOffsets.push({ dx: -spacingM * 0.5, dz: 0 }, { dx: spacingM * 0.5, dz: 0 });
+      capLenM = Math.ceil((spacingM + 2 * edgeMarginM) * 10) / 10;
+      capWidM = Math.max(1.0, Math.ceil((2 * edgeMarginM) * 10) / 10);
+    } else if (numPiles === 3) {
+      const rTri = spacingM / Math.sqrt(3);
+      pileOffsets.push(
+        { dx: 0, dz: rTri },
+        { dx: -spacingM * 0.5, dz: -rTri * 0.5 },
+        { dx: spacingM * 0.5, dz: -rTri * 0.5 }
+      );
+      capLenM = Math.ceil((spacingM + 2 * edgeMarginM) * 10) / 10;
+      capWidM = Math.ceil((1.5 * rTri + 2 * edgeMarginM) * 10) / 10;
+    } else {
+      const cols = Math.ceil(Math.sqrt(numPiles));
+      const rows = Math.ceil(numPiles / cols);
+      let placed = 0;
+      for (let r = 0; r < rows && placed < numPiles; r++) {
+        for (let c = 0; c < cols && placed < numPiles; c++) {
+          pileOffsets.push({
+            dx: (c - (cols - 1) * 0.5) * spacingM,
+            dz: (r - (rows - 1) * 0.5) * spacingM,
+          });
+          placed++;
+        }
+      }
+      capLenM = Math.ceil(((cols - 1) * spacingM + 2 * edgeMarginM) * 10) / 10;
+      capWidM = Math.ceil(((rows - 1) * spacingM + 2 * edgeMarginM) * 10) / 10;
+    }
+
+    const capAreaM2 = capLenM * capWidM;
+    const capPerimM = 2 * (capLenM + capWidM);
+    const capConcreteVolM3 = capAreaM2 * capDepthM;
+    const pileConcreteVolM3 = numPiles * Math.PI * Math.pow(pileDiaM * 0.5, 2) * pileLenM;
+    return {
+      jointId: b.id,
+      x: b.x,
+      z: b.z,
+      P: b.P,
+      numPiles,
+      pileDiaM,
+      pileLenM,
+      capLenM,
+      capWidM,
+      capDepthM,
+      capAreaM2,
+      capPerimM,
+      capConcreteVolM3,
+      pileConcreteVolM3,
+      pileOffsets,
+      status: b.P <= numPiles * nominalPileCapKN ? 'PASS' : 'FAIL',
+    };
+  });
+}
+
 export function getIS1786UnitWeightKgM(diaMm: number): number {
   return (Math.PI * diaMm * diaMm * 7850) / 4e6;
 }
@@ -336,10 +446,10 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       totalSlabArea += area;
       slabConcreteVol += area * thickM;
     }
-  } else if (concreteBeams.length > 0) {
-    numSlabPanels = concreteBeams.length;
-    totalSlabArea = numSlabPanels * slabDesign.shortSpan * slabDesign.longSpan;
-    slabConcreteVol = totalSlabArea * (slabThickness / 1000);
+  } else {
+    isComplianceNotes.push(
+      'No modeled slab panels in structural model; slab concrete, formwork, and BBS omitted from project takeoff (standalone slab design remains independent).'
+    );
   }
 
   // Foundation Design
@@ -551,12 +661,18 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
           if (isDuctile) {
             const minDimMm = Math.min(props.b, props.h) * 1000;
             const maxDimMm = Math.max(props.b, props.h) * 1000;
-            const loM = Math.min(L / 2, Math.max(maxDimMm / 1000, L / 6, 0.45));
+            const computedLoM = Math.min(L / 2, Math.max(maxDimMm / 1000, L / 6, 0.45));
+            const loM = design?.confiningZoneLengthMm && design.confiningZoneLengthMm > 0
+              ? Math.min(L / 2, design.confiningZoneLengthMm / 1000)
+              : computedLoM;
             const midLenM = Math.max(0, L - 2 * loM);
-            const confSpacingMm = Math.min(
+            const computedConfSpacingMm = Math.min(
               Math.max(75, Math.floor(Math.min(minDimMm / 4, 6 * barDia, 100))),
               tieSpacing
             );
+            const confSpacingMm = design?.confiningSpacingMm && design.confiningSpacingMm > 0
+              ? Math.max(50, design.confiningSpacingMm)
+              : computedConfSpacingMm;
             const confCount = 2 * (Math.ceil((loM * 1000) / Math.max(50, confSpacingMm)) + 1);
             const confTotalLen = confCount * tieCutLen;
             const confWeight = confTotalLen * tieUnitWt;
@@ -698,15 +814,18 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
             bendingFormula: `L = Span - 2*Cover + 2*(${ldBotMult.toFixed(1)}d - 2d) [IS 456 Ld, IS 2502 90° bend]`,
           });
 
-          // Side-Face Reinforcement (IS 456:2000 Cl. 26.5.1.3) for RC beams with depth D > 750 mm
+          // Side-Face Reinforcement: IS 456:2000 Cl. 26.5.1.3 (D > 750 mm) or Cl. 26.5.1.7(b) (torsion & D > 450 mm)
           let sfWeight = 0;
           const depthMm = Math.round(props.h * 1000);
-          if (frame.type === 'Beam' && depthMm > 750) {
+          const isDeepBeamSideFace = depthMm > 750;
+          const isTorsionSideFace = Boolean(design?.torsionMomentKNm) && depthMm > 450;
+          if (frame.type === 'Beam' && (isDeepBeamSideFace || isTorsionSideFace)) {
             sideFaceBeamCount++;
             const widthMm = props.b * 1000;
             const sfDia = 12;
             const sfBarArea = (Math.PI * sfDia * sfDia) / 4;
-            const astSfPerFace = (0.001 * widthMm * depthMm) / 2; // 0.1% of web area split equally on both faces
+            const minAstSf = 0.001 * widthMm * depthMm; // 0.1% of web area split equally on both faces
+            const astSfPerFace = Math.max(minAstSf, design?.sideFaceSteelReqMm2 ?? 0) / 2;
             const webClearMm = Math.max(300, depthMm - 2 * covMm - 2 * Math.max(topDia, botDia));
             const nByArea = Math.ceil(astSfPerFace / sfBarArea);
             const nBySpacing = Math.max(1, Math.ceil(webClearMm / 300) - 1);
@@ -721,7 +840,9 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
             bbsRows.push({
               member: `${frame.id} Side-Face Rebar`,
               shapeCode: 'Shape Code 20',
-              shapeName: 'Side-Face Skin Steel (IS 456 Cl. 26.5.1.3)',
+              shapeName: isTorsionSideFace && !isDeepBeamSideFace
+                ? 'Side-Face Torsion Skin Steel (IS 456 Cl. 26.5.1.7(b))'
+                : 'Side-Face Skin Steel (IS 456 Cl. 26.5.1.3)',
               dia: sfDia,
               spacingOrCount: `${sfCount} Nos (${barsPerFace}/face @ ${actualSfSpMm} mm)`,
               cutLength: sfCutLen,
@@ -744,12 +865,13 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
             clearCoverMm: covM * 1000,
             mainBarDiaMm: Math.max(topDia, botDia),
             tieDiaMm: stDia,
-            barsCount: Math.max(topCount, botCount),
+            barsCount: Math.min(topCount, botCount),
             userMinLegs: design?.stirrupLegs ?? rcDesignSpecs.stirrupLegs,
             isDuctile,
             hasSignificantTorsion: Boolean(design?.torsionMomentKNm),
           });
-          const stLegs = stCfg.legs;
+          const stLegs = design?.stirrupLegs ?? stCfg.legs;
+          const stConfigFinal = (design?.stirrupConfig ?? `${stLegs}L`) as 'circular' | '2L' | '4L' | '6L' | '8L';
           const stSpacing = design?.stirrupSpacingMm ?? 150;
           const aBeam = Math.max(0.05, props.b - 2 * covM - dStM);
           const bBeam = Math.max(0.05, props.h - 2 * covM - dStM);
@@ -767,13 +889,19 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
           if (isDuctile) {
             const dEffM = Math.max(0.05, props.h - covM - dStM - Math.max(topDia, botDia) / 2000);
             const dEffMm = dEffM * 1000;
-            const loBeamM = Math.min(L / 2, 2 * dEffM);
+            const computedLoBeamM = Math.min(L / 2, 2 * dEffM);
+            const loBeamM = design?.confiningZoneLengthMm && design.confiningZoneLengthMm > 0
+              ? Math.min(L / 2, design.confiningZoneLengthMm / 1000)
+              : computedLoBeamM;
             const midBeamM = Math.max(0, L - 2 * loBeamM);
             const minMainDb = Math.min(topDia, botDia);
-            const confStSpacingMm = Math.min(
+            const computedConfStSpacingMm = Math.min(
               Math.max(50, Math.floor(Math.min(dEffMm / 4, 8 * minMainDb, 100))),
               stSpacing
             );
+            const confStSpacingMm = design?.confiningSpacingMm && design.confiningSpacingMm > 0
+              ? Math.max(50, design.confiningSpacingMm)
+              : computedConfStSpacingMm;
             const midStSpacingMm = Math.min(stSpacing, Math.max(50, Math.floor(dEffMm / 2)));
             const confStCount = 2 * (Math.ceil((loBeamM * 1000) / Math.max(50, confStSpacingMm)) + 1);
             const confStTotalLen = confStCount * stCutLen;
@@ -794,7 +922,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               is2502ShapeCode: 61,
               bendingFormula: `${stFormula}; 2d end zones`,
               stirrupLegs: stLegs,
-              stirrupConfig: stCfg.config,
+              stirrupConfig: stConfigFinal,
               stirrupLayoutDesc: design?.stirrupLayoutDesc ?? stCfg.layoutDesc,
               stirrupReason: design?.stirrupReason ?? stCfg.reason,
               stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? stCfg.unsupportedLegMm,
@@ -822,7 +950,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
                 is2502ShapeCode: 61,
                 bendingFormula: stFormula,
                 stirrupLegs: stLegs,
-                stirrupConfig: stCfg.config,
+                stirrupConfig: stConfigFinal,
                 stirrupLayoutDesc: design?.stirrupLayoutDesc ?? stCfg.layoutDesc,
                 stirrupReason: design?.stirrupReason ?? stCfg.reason,
                 stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? stCfg.unsupportedLegMm,
@@ -849,7 +977,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               is2502ShapeCode: 61,
               bendingFormula: stFormula,
               stirrupLegs: stLegs,
-              stirrupConfig: stCfg.config,
+              stirrupConfig: stConfigFinal,
               stirrupLayoutDesc: design?.stirrupLayoutDesc ?? stCfg.layoutDesc,
               stirrupReason: design?.stirrupReason ?? stCfg.reason,
               stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? stCfg.unsupportedLegMm,
@@ -898,10 +1026,15 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     const avgH = Math.max(0.5, sw.weightedHSum / Math.max(0.01, sw.totalB));
     const avgT = Math.max(0.15, sw.weightedTSum / Math.max(0.01, sw.panelVol));
     const twMm = avgT * 1000;
+    const lwMm = avgB * 1000;
     const meshDia = twMm >= 250 ? 12 : 10;
     const meshBarArea = (Math.PI * meshDia * meshDia) / 4;
     const astPerCurtain = 0.00125 * twMm * 1000; // 0.25% split equally across 2 curtains
-    const maxSpMm = Math.min(450, Math.floor((3 * twMm) / 25) * 25 || 300);
+    // IS 13920:2016 Cl. 10.1.9: spacing <= min(Lw/5, 3*tw, 450 mm)
+    const maxSpMm = Math.max(
+      100,
+      Math.min(450, Math.floor((3 * twMm) / 25) * 25 || 300, Math.floor((lwMm / 5) / 25) * 25 || 300)
+    );
     const meshSpMm = Math.max(100, Math.min(maxSpMm, Math.floor(((meshBarArea * 1000) / astPerCurtain) / 25) * 25));
     const meshUnitWt = getIS1786UnitWeightKgM(meshDia);
     const dMeshM = meshDia / 1000;
@@ -966,12 +1099,12 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
   }
   if (sideFaceBeamCount > 0) {
     isComplianceNotes.push(
-      `IS 456:2000 Cl. 26.5.1.3: Side-face reinforcement (0.1% b·D split equally on both faces, min T12 @ ≤300 mm c/c) added for ${sideFaceBeamCount} deep beam(s) (D > 750 mm).`
+      `IS 456:2000 Cl. 26.5.1.3 / 26.5.1.7(b): Side-face reinforcement (0.1% b·D split equally on both faces, min T12 @ ≤300 mm c/c) added for ${sideFaceBeamCount} beam(s) (D > 750 mm, or D > 450 mm with torsion).`
     );
   }
   if (rccShearWallVol > 0) {
     isComplianceNotes.push(
-      `IS 13920:2016 Cl. 10.2: Shear wall concrete (${rccShearWallVol.toFixed(2)} m³) separated from beams using physical unit-weight recovery and detailed with 0.25% min double-curtain mesh.`
+      `IS 13920:2016 Cl. 10.1.9 / 10.2: Shear wall concrete (${rccShearWallVol.toFixed(2)} m³) separated from beams using physical unit-weight recovery and detailed with 0.25% min double-curtain mesh (s ≤ min(Lw/5, 3tw, 450 mm)).`
     );
   }
 
@@ -987,9 +1120,12 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     const dSlabM = effSlabDia / 1000;
     const govSpacingMainX = Math.min(slabDesign.spacingMainX, slabDesign.spacingTopX);
     const avgSlabThickM = totalSlabArea > 0 ? slabConcreteVol / totalSlabArea : slabThickness / 1000;
+    const dSlabEffM = Math.max(0.05, slabDesign.dEffMm / 1000);
     const hCrank = Math.max(0.04, avgSlabThickM - 2 * slabCov - dSlabM);
     const crankExtra2Ends = 2 * 0.42 * hCrank; // 0.42*(D-2*cov-dia) per crank, both ends on 50% alternate bars
-    const baseMainLen = Math.max(0.4, effShort - 2 * slabCov + 18 * dSlabM);
+    // IS 456 Cl. 26.2.3.1 end anchorage max(12d, d_eff) per end minus IS 2502 90° bend deduction (2d/end)
+    const endAnchMain = 2 * Math.max(0, Math.max(12 * dSlabM, dSlabEffM) - 2 * dSlabM);
+    const baseMainLen = Math.max(0.4, effShort - 2 * slabCov + endAnchMain);
     const lenMainCranked = baseMainLen + crankExtra2Ends;
     const numMainBars = Math.ceil((effLong * 1000) / govSpacingMainX) + 1;
     const numMainCranked = Math.ceil(numMainBars / 2);
@@ -1010,7 +1146,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         unitWeight: unitWtMain,
         totalWeight: totLenMainCranked * unitWtMain,
         is2502ShapeCode: 37,
-        bendingFormula: 'L = Lx - 2*Cover + 18*d + 2*0.42*(D-2*Cover-d) [SP 34]',
+        bendingFormula: 'L = Lx - 2*Cover + 2*(max(12d,d_eff)-2d) + 2*0.42*(D-2*Cover-d) [IS 456 Cl.26.2.3 / SP 34]',
       },
     ];
 
@@ -1029,31 +1165,77 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         unitWeight: unitWtMain,
         totalWeight: totLenMainStraight * unitWtMain,
         is2502ShapeCode: 20,
-        bendingFormula: 'L = Lx - 2*Cover + 18*d',
+        bendingFormula: 'L = Lx - 2*Cover + 2*(max(12d,d_eff)-2d) [IS 456 Cl.26.2.3]',
       });
     }
 
     const distDia = slabDesign.distBarDia;
-    const lenDistBar = Math.max(0.4, effLong - 2 * slabCov);
+    const dDistM = distDia / 1000;
     const numDistBars = Math.ceil((effShort * 1000) / slabDesign.spacingMainY) + 1;
     const unitWtDist = getIS1786UnitWeightKgM(distDia);
-    const totLenDist = lenDistBar * numDistBars * numSlabPanels;
 
-    slabRowsToInsert.push({
-      member: `Slab Panels (${slabDesign.isTwoWay ? 'Long Span Ly' : 'Distribution Steel'})`,
-      shapeCode: 'Shape Code 20',
-      shapeName: slabDesign.isTwoWay ? 'Two-Way Long Span Flexural' : 'Distribution / Temp',
-      dia: distDia,
-      spacingOrCount: `${slabDesign.spacingMainY} mm C/C`,
-      cutLength: lenDistBar,
-      membersCount: numSlabPanels,
-      barsPerMember: numDistBars,
-      totalLength: totLenDist,
-      unitWeight: unitWtDist,
-      totalWeight: totLenDist * unitWtDist,
-      is2502ShapeCode: 20,
-      bendingFormula: 'L = Ly - 2*Cover',
-    });
+    if (slabDesign.isTwoWay) {
+      // Two-way slab long span Ly is also main flexural steel: alternate 50% cranked per SP 34
+      const endAnchLy = 2 * Math.max(0, Math.max(12 * dDistM, dSlabEffM) - 2 * dDistM);
+      const baseLyLen = Math.max(0.4, effLong - 2 * slabCov + endAnchLy);
+      const hCrankLy = Math.max(0.03, avgSlabThickM - 2 * slabCov - 2 * dSlabM - dDistM);
+      const lenLyCranked = baseLyLen + 2 * 0.42 * hCrankLy;
+      const numLyCranked = Math.ceil(numDistBars / 2);
+      const numLyStraight = Math.max(0, numDistBars - numLyCranked);
+      const totLenLyCranked = lenLyCranked * numLyCranked * numSlabPanels;
+
+      slabRowsToInsert.push({
+        member: 'Slab Panels (Long Span Ly - Cranked)',
+        shapeCode: 'Shape Code 37',
+        shapeName: 'Two-Way Long Span Flexural (Alt. Cranked)',
+        dia: distDia,
+        spacingOrCount: `${slabDesign.spacingMainY} mm C/C (50% alt.)`,
+        cutLength: lenLyCranked,
+        membersCount: numSlabPanels,
+        barsPerMember: numLyCranked,
+        totalLength: totLenLyCranked,
+        unitWeight: unitWtDist,
+        totalWeight: totLenLyCranked * unitWtDist,
+        is2502ShapeCode: 37,
+        bendingFormula: 'L = Ly - 2*Cover + 2*(max(12d,d_eff)-2d) + 2*0.42*(D-2*Cover-2dx-dy) [SP 34]',
+      });
+      if (numLyStraight > 0) {
+        const totLenLyStraight = baseLyLen * numLyStraight * numSlabPanels;
+        slabRowsToInsert.push({
+          member: 'Slab Panels (Long Span Ly - Straight)',
+          shapeCode: 'Shape Code 20',
+          shapeName: 'Two-Way Long Span Flexural (Alt. Straight)',
+          dia: distDia,
+          spacingOrCount: `${slabDesign.spacingMainY} mm C/C (50% alt.)`,
+          cutLength: baseLyLen,
+          membersCount: numSlabPanels,
+          barsPerMember: numLyStraight,
+          totalLength: totLenLyStraight,
+          unitWeight: unitWtDist,
+          totalWeight: totLenLyStraight * unitWtDist,
+          is2502ShapeCode: 20,
+          bendingFormula: 'L = Ly - 2*Cover + 2*(max(12d,d_eff)-2d) [IS 456 Cl.26.2.3]',
+        });
+      }
+    } else {
+      const lenDistBar = Math.max(0.4, effLong - 2 * slabCov);
+      const totLenDist = lenDistBar * numDistBars * numSlabPanels;
+      slabRowsToInsert.push({
+        member: 'Slab Panels (Distribution Steel)',
+        shapeCode: 'Shape Code 20',
+        shapeName: 'Distribution / Temp',
+        dia: distDia,
+        spacingOrCount: `${slabDesign.spacingMainY} mm C/C`,
+        cutLength: lenDistBar,
+        membersCount: numSlabPanels,
+        barsPerMember: numDistBars,
+        totalLength: totLenDist,
+        unitWeight: unitWtDist,
+        totalWeight: totLenDist * unitWtDist,
+        is2502ShapeCode: 20,
+        bendingFormula: 'L = Ly - 2*Cover',
+      });
+    }
 
     // Restrained Corner Torsion Mesh (IS 456:2000 Annex D-1.8) — exact discontinuous corner count per modeled panel!
     const totalDiscCorners =
@@ -1108,17 +1290,50 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
   let starterDowelCount = 0;
   const footingDepthEffectiveMm = fdnReport.selectedType === 'Raft' ? fdnReport.raft.D_mm : footingDepth;
 
-  if (customFoundationBbsOverride) {
+  const overrideLabelLower = (customFoundationBbsOverride?.label || '').toLowerCase();
+  const isWholeBuildingOverride = Boolean(
+    customFoundationBbsOverride &&
+      /\b(raft|mat|pile\s*plan|piledraft|whole|all|building)\b/i.test(overrideLabelLower)
+  );
+  const overrideHasStarterDowels = Boolean(
+    customFoundationBbsOverride?.bbsRows.some((r) => /starter\s*dowel/i.test(r.member))
+  );
+  const isRetainingWallOverride = Boolean(
+    customFoundationBbsOverride && /retaining\s*wall|retainingwall/i.test(overrideLabelLower)
+  );
+  const isPairFootingOverride = Boolean(
+    customFoundationBbsOverride && /\b(combined|strap)\b/i.test(overrideLabelLower)
+  );
+  const isSinglePadOverride = Boolean(
+    customFoundationBbsOverride && !isWholeBuildingOverride && !isRetainingWallOverride && !isPairFootingOverride
+  );
+  const overriddenJointIds = new Set<string>();
+  if (customFoundationBbsOverride && !isWholeBuildingOverride && !isRetainingWallOverride && fdnReport.selectedType === 'Isolated') {
+    const pairMatch = customFoundationBbsOverride.label.match(/\(([^),]+)[-,]\s*([^)]+)\)/);
+    if (isPairFootingOverride && pairMatch) {
+      const id1 = pairMatch[1].trim();
+      const id2 = pairMatch[2].trim();
+      if (fdnReport.isolated.designs.some((d) => d.jointId === id1)) overriddenJointIds.add(id1);
+      if (fdnReport.isolated.designs.some((d) => d.jointId === id2)) overriddenJointIds.add(id2);
+    } else if (isSinglePadOverride) {
+      const named = fdnReport.isolated.designs.find((d) => customFoundationBbsOverride.label.includes(d.jointId));
+      const targetId = named?.jointId ?? fdnReport.isolated.criticalDesign?.jointId ?? fdnReport.isolated.designs[0]?.jointId;
+      if (targetId) overriddenJointIds.add(targetId);
+    }
+  }
+
+  if (isWholeBuildingOverride && customFoundationBbsOverride) {
     rccFootingVol = customFoundationBbsOverride.concreteVolM3;
     totalExcavationVolume = customFoundationBbsOverride.excavationVolM3;
     footingFormworkArea = customFoundationBbsOverride.formworkAreaM2;
     pccBlindingVol = customFoundationBbsOverride.pccVolM3 ?? 0;
     bbsRows.push(...customFoundationBbsOverride.bbsRows);
-    isComplianceNotes.push(`Custom Foundation Studio override applied: ${customFoundationBbsOverride.label}.`);
+    isComplianceNotes.push(`Custom Foundation Studio whole-building override applied: ${customFoundationBbsOverride.label}.`);
   } else {
     if (fdnReport.selectedType === 'Isolated') {
-      rccFootingVol = fdnReport.isolated.totalConcreteVol;
-      fdnReport.isolated.designs.forEach((fd) => {
+      const keptDesigns = fdnReport.isolated.designs.filter((fd) => !overriddenJointIds.has(fd.jointId));
+      rccFootingVol = keptDesigns.reduce((s, fd) => s + fd.concreteVol, 0);
+      keptDesigns.forEach((fd) => {
         totalExcavationVolume += fd.area * 1.5;
         footingFormworkArea += 4 * fd.sideRounded * (footingDepth / 1000);
         pccBlindingVol += (fd.sideRounded + 0.30) * (fd.sideRounded + 0.30) * 0.10; // 100mm thick, 150mm offset all sides
@@ -1234,90 +1449,121 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         bendingFormula: 'L = Width - 2*Cover + Hooks',
       });
     } else {
-      // Pile caps + friction piles (450mm dia x 12m, 1.5 piles avg per cap)
-      const capArea = 1.5 * 1.5;
-      const pileVol = Math.PI * Math.pow(0.225, 2) * 12.0 * 1.5;
-      rccFootingVol = numFootings * (capArea * (footingDepth / 1000) + pileVol);
-      totalExcavationVolume = numFootings * capArea * 1.5;
-      footingFormworkArea = numFootings * 4 * 1.5 * (footingDepth / 1000);
-      pccBlindingVol = numFootings * (1.5 + 0.30) * (1.5 + 0.30) * 0.10;
+      // Pile caps + bored RC friction piles synchronized with modelBuilder via computePileCapPlans (IS 2911)
+      const pilePlans = computePileCapPlans(fdnReport, footingDepth, supportJoints);
+      const capDia = Math.max(12, footingRebarDia, 16);
+      const capUnitWt = getIS1786UnitWeightKgM(capDia);
+      const pileMainDia = 16;
+      const pileMainUnitWt = getIS1786UnitWeightKgM(pileMainDia);
 
-      const capUnitWt = getIS1786UnitWeightKgM(16);
-      bbsRows.push({
-        member: 'Pile Cap Bottom Mesh',
-        shapeCode: 'Shape Code 41',
-        shapeName: 'Pile Cap Mesh (Both Ways)',
-        dia: 16,
-        spacingOrCount: '150 mm C/C',
-        cutLength: 1.4,
-        membersCount: numFootings,
-        barsPerMember: 20,
-        totalLength: 1.4 * 20 * numFootings,
-        unitWeight: capUnitWt,
-        totalWeight: 1.4 * 20 * numFootings * capUnitWt,
-        is2502ShapeCode: 41,
-        bendingFormula: 'L = Cap - 2*Cover + 2*Hook',
-      });
+      for (const pp of pilePlans) {
+        rccFootingVol += pp.capConcreteVolM3 + pp.pileConcreteVolM3;
+        totalExcavationVolume += pp.capAreaM2 * 1.5;
+        footingFormworkArea += pp.capPerimM * pp.capDepthM;
+        pccBlindingVol += (pp.capLenM + 0.30) * (pp.capWidM + 0.30) * 0.10;
 
-      bbsRows.push({
-        member: 'Bored RC Piles (Longitudinal Cages)',
-        shapeCode: 'Shape Code 24',
-        shapeName: 'Pile Longitudinal Main Bars',
-        dia: 16,
-        spacingOrCount: '6 Nos/pile',
-        cutLength: 12.5,
-        membersCount: numFootings,
-        barsPerMember: 9,
-        totalLength: 12.5 * 9 * numFootings,
-        unitWeight: capUnitWt,
-        totalWeight: 12.5 * 9 * numFootings * capUnitWt,
-        is2502ShapeCode: 24,
-        bendingFormula: 'L = Pile Depth + Cap Anchorage',
-      });
+        const lenCapX = Math.max(0.5, pp.capLenM - 0.1 + 0.3);
+        const lenCapZ = Math.max(0.5, pp.capWidM - 0.1 + 0.3);
+        const barsAlongX = Math.ceil((pp.capWidM * 1000) / 150) + 1;
+        const barsAlongZ = Math.ceil((pp.capLenM * 1000) / 150) + 1;
+        const totCapLen = barsAlongX * lenCapX + barsAlongZ * lenCapZ;
+        const avgCapCutLen = totCapLen / Math.max(1, barsAlongX + barsAlongZ);
+
+        bbsRows.push({
+          member: `Pile Cap ${pp.jointId} Bottom Mesh`,
+          shapeCode: 'Shape Code 41',
+          shapeName: `Pile Cap Mesh (${pp.capLenM.toFixed(1)}×${pp.capWidM.toFixed(1)}m)`,
+          dia: capDia,
+          spacingOrCount: '150 mm C/C',
+          cutLength: avgCapCutLen,
+          membersCount: 1,
+          barsPerMember: barsAlongX + barsAlongZ,
+          totalLength: totCapLen,
+          unitWeight: capUnitWt,
+          totalWeight: totCapLen * capUnitWt,
+          is2502ShapeCode: 41,
+          bendingFormula: 'L = Cap - 2*Cover + 2*Hook',
+        });
+
+        const barsPerPile = 6;
+        const pileBarLen = pp.pileLenM + Math.min(0.75, pp.capDepthM);
+        const totPileBars = barsPerPile * pp.numPiles;
+        const totPileLen = pileBarLen * totPileBars;
+        bbsRows.push({
+          member: `Bored RC Piles ${pp.jointId} (Longitudinal Cages)`,
+          shapeCode: 'Shape Code 24',
+          shapeName: `Ø${Math.round(pp.pileDiaM * 1000)}×${pp.pileLenM.toFixed(1)}m Pile Main Bars`,
+          dia: pileMainDia,
+          spacingOrCount: `${barsPerPile} Nos/pile × ${pp.numPiles}`,
+          cutLength: pileBarLen,
+          membersCount: pp.numPiles,
+          barsPerMember: barsPerPile,
+          totalLength: totPileLen,
+          unitWeight: pileMainUnitWt,
+          totalWeight: totPileLen * pileMainUnitWt,
+          is2502ShapeCode: 24,
+          bendingFormula: 'L = Pile Length + Cap Anchorage',
+        });
+      }
     }
 
-    // Column Starter Dowels (IS 456:2000 Cl. 34.4): min 4-T12 or 0.5% A_col, anchored Ld into footing + Ld lap into column above
-    const fdnFck = footingConcreteGrade || rcDesignSpecs.concreteGrade || 25;
-    for (const sup of supportJoints) {
-      const colFrame = concreteColumns.find((c) => c.nodeI === sup.id || c.nodeJ === sup.id);
-      if (!colFrame) continue;
-      const colSec = sectionById.get(colFrame.sectionId);
-      if (!colSec) continue;
-      const colMat = materialById.get(colSec.materialId);
-      const colGrade = colMat?.f_yield_or_c || rcDesignSpecs.concreteGrade || 25;
-      const colProps = getSectionProperties3D(colSec);
-      const colDesign = results.isAnalyzed ? results.frameForces[colFrame.id]?.design : undefined;
-      const dowelDia = Math.max(12, colDesign?.mainBarDia ?? rcDesignSpecs.mainBarDiaColumn ?? 16);
-      const dowelArea = (Math.PI * dowelDia * dowelDia) / 4;
-      const minCountByArea = Math.ceil((0.005 * colProps.A * 1e6) / dowelArea);
-      const dowelCount = Math.max(4, minCountByArea);
-      const dDowelM = dowelDia / 1000;
-      const ldFdnM = getIS456LdM(dowelDia, fdnFck, fyRebar, false);
-      const ldColM = getIS456LdM(dowelDia, colGrade, fyRebar, false);
-      const dowelCutLen = Math.max(0.6, ldFdnM + ldColM);
-      const dowelUnitWt = getIS1786UnitWeightKgM(dowelDia);
-      const dowelTotalLen = dowelCutLen * dowelCount;
+    // Merge partial Foundation Studio override without wiping out remaining building footings
+    if (customFoundationBbsOverride) {
+      rccFootingVol += customFoundationBbsOverride.concreteVolM3;
+      totalExcavationVolume += customFoundationBbsOverride.excavationVolM3;
+      footingFormworkArea += customFoundationBbsOverride.formworkAreaM2;
+      pccBlindingVol += customFoundationBbsOverride.pccVolM3 ?? 0;
+      bbsRows.push(...customFoundationBbsOverride.bbsRows);
+      isComplianceNotes.push(
+        `Custom Foundation Studio partial override merged: ${customFoundationBbsOverride.label} (${overriddenJointIds.size > 0 ? `replaced ${Array.from(overriddenJointIds).join(', ')}` : 'additive'}; remaining footings & starter dowels preserved).`
+      );
+    }
 
-      bbsRows.push({
-        member: `Footing Starter Dowels ${sup.id} (${colFrame.id})`,
-        shapeCode: 'Shape Code 37',
-        shapeName: 'Column Starter Dowels (IS 456 Cl. 34.4)',
-        dia: dowelDia,
-        spacingOrCount: `${dowelCount} Nos`,
-        cutLength: dowelCutLen,
-        membersCount: 1,
-        barsPerMember: dowelCount,
-        totalLength: dowelTotalLen,
-        unitWeight: dowelUnitWt,
-        totalWeight: dowelTotalLen * dowelUnitWt,
-        is2502ShapeCode: 37,
-        bendingFormula: `L = ${(ldFdnM / dDowelM).toFixed(1)}d(fdn Ld) + ${(ldColM / dDowelM).toFixed(1)}d(col Ld) [IS 456 Cl.34.4]`,
-      });
-      starterDowelCount++;
+    // Column Starter Dowels (IS 456:2000 Cl. 34.4 / SP 34): min 4-T12 or 0.5% A_col, Ld into footing + Ld lap into column + 300mm 90° L-bend
+    if (!overrideHasStarterDowels) {
+      const fdnFck = footingConcreteGrade || rcDesignSpecs.concreteGrade || 25;
+      for (const sup of supportJoints) {
+        const colFrame = concreteColumns.find((c) => c.nodeI === sup.id || c.nodeJ === sup.id);
+        if (!colFrame) continue;
+        const colSec = sectionById.get(colFrame.sectionId);
+        if (!colSec) continue;
+        const colMat = materialById.get(colSec.materialId);
+        const colGrade = colMat?.f_yield_or_c || rcDesignSpecs.concreteGrade || 25;
+        const colProps = getSectionProperties3D(colSec);
+        const colDesign = results.isAnalyzed ? results.frameForces[colFrame.id]?.design : undefined;
+        const dowelDia = Math.max(12, colDesign?.mainBarDia ?? rcDesignSpecs.mainBarDiaColumn ?? 16);
+        const dowelArea = (Math.PI * dowelDia * dowelDia) / 4;
+        const minCountByArea = Math.ceil((0.005 * colProps.A * 1e6) / dowelArea);
+        const dowelCount = Math.max(4, minCountByArea);
+        const dDowelM = dowelDia / 1000;
+        const ldFdnM = getIS456LdM(dowelDia, fdnFck, fyRebar, false);
+        const ldColM = getIS456LdM(dowelDia, colGrade, fyRebar, false);
+        const starterLBendM = 0.30; // standard 300 mm 90° L-bend anchor leg inside footing (IS 456 / SP 34)
+        const dowelCutLen = Math.max(0.9, ldFdnM + ldColM + starterLBendM);
+        const dowelUnitWt = getIS1786UnitWeightKgM(dowelDia);
+        const dowelTotalLen = dowelCutLen * dowelCount;
+
+        bbsRows.push({
+          member: `Footing Starter Dowels ${sup.id} (${colFrame.id})`,
+          shapeCode: 'Shape Code 37',
+          shapeName: 'Column Starter Dowels (IS 456 Cl. 34.4)',
+          dia: dowelDia,
+          spacingOrCount: `${dowelCount} Nos`,
+          cutLength: dowelCutLen,
+          membersCount: 1,
+          barsPerMember: dowelCount,
+          totalLength: dowelTotalLen,
+          unitWeight: dowelUnitWt,
+          totalWeight: dowelTotalLen * dowelUnitWt,
+          is2502ShapeCode: 37,
+          bendingFormula: `L = ${(ldFdnM / dDowelM).toFixed(1)}d(fdn Ld) + ${(ldColM / dDowelM).toFixed(1)}d(col Ld) + 300mm L-bend [IS 456 Cl.34.4 / SP 34]`,
+        });
+        starterDowelCount++;
+      }
     }
 
     isComplianceNotes.push(
-      `IS 1200 & IS 456 Cl. 34.4: PCC M10 blinding (100 mm thick, 150 mm offset; ${pccBlindingVol.toFixed(2)} m³) and column starter dowels (${starterDowelCount} support base(s)) included.`
+      `IS 1200 & IS 456 Cl. 34.4: PCC M10 blinding (100 mm thick, 150 mm offset; ${pccBlindingVol.toFixed(2)} m³) and column starter dowels (${starterDowelCount} support base(s), incl. 300 mm L-bend) included.`
     );
   }
 

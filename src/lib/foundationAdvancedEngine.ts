@@ -1489,7 +1489,6 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
   let peakMxTop = 0;
   let peakMzBot = 0;
   let peakMzTop = 0;
-  let totalSteelMm2M2 = 0;
 
   for (let iz = 0; iz < nZNodes; iz++) {
     for (let ix = 0; ix < nXNodes; ix++) {
@@ -1512,12 +1511,6 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
       peakMxTop = Math.max(peakMxTop, wa.mxTop);
       peakMzBot = Math.max(peakMzBot, wa.mzBot);
       peakMzTop = Math.max(peakMzTop, wa.mzTop);
-
-      const axb = Math.max(minAstPm, solveIS456Flexure(wa.mxBot, 1000, dX_mm, fck, fy).AstReq_mm2);
-      const axt = Math.max(minAstPm, solveIS456Flexure(wa.mxTop, 1000, dX_mm, fck, fy).AstReq_mm2);
-      const azb = Math.max(minAstPm, solveIS456Flexure(wa.mzBot, 1000, dZ_mm, fck, fy).AstReq_mm2);
-      const azt = Math.max(minAstPm, solveIS456Flexure(wa.mzTop, 1000, dZ_mm, fck, fy).AstReq_mm2);
-      totalSteelMm2M2 += (axb + axt + azb + azt) * tribArea[n];
     }
   }
 
@@ -1703,22 +1696,24 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
   });
 
   // Quantities & IS 2502 BBS rows (scaled by active area ratio)
+  // Reconcile rebarWeightKg 1:1 with exact Σ(bbsRow.weightKg) from bar layout × cut length × unit weight
   const areaRatio = activeArea_m2 / (L * B);
   const concreteVol = activeArea_m2 * t_m;
-  const rebarWeightRaftKg = (totalSteelMm2M2 / 1e6) * STEEL_DENSITY_KG_PER_M3 * 1.1;
 
   const bbsRows: BbsRow[] = [];
-  const lBarX_mm = Math.max(200, L * 1000 - 2 * cover_mm + 2 * Math.max(150, D_mm - 2 * cover_mm - 100));
-  const lBarZ_mm = Math.max(200, B * 1000 - 2 * cover_mm + 2 * Math.max(150, D_mm - 2 * cover_mm - 100));
+  const raftBarCutMm = (spanM: number, diaMm: number) =>
+    Math.max(200, spanM * 1000 - 2 * cover_mm + 2 * Math.max(150, D_mm - 2 * cover_mm - 2 * diaMm));
   const cntXBot = Math.max(2, Math.round((B * 1000 / suggestedBotX.spacingMm + 1) * areaRatio));
   const cntXTop = Math.max(2, Math.round((B * 1000 / suggestedTopX.spacingMm + 1) * areaRatio));
   const cntZBot = Math.max(2, Math.round((L * 1000 / suggestedBotZ.spacingMm + 1) * areaRatio));
   const cntZTop = Math.max(2, Math.round((L * 1000 / suggestedTopZ.spacingMm + 1) * areaRatio));
 
-  bbsRows.push(makeBbsRow('R-XB', 'Raft Bottom Mesh (X-dir)', suggestedBotX.diaMm, 'U-Bar', cntXBot, lBarX_mm, suggestedBotX.spacingMm));
-  bbsRows.push(makeBbsRow('R-XT', 'Raft Top Mesh (X-dir)', suggestedTopX.diaMm, 'U-Bar', cntXTop, lBarX_mm, suggestedTopX.spacingMm));
-  bbsRows.push(makeBbsRow('R-ZB', 'Raft Bottom Mesh (Z-dir)', suggestedBotZ.diaMm, 'U-Bar', cntZBot, lBarZ_mm, suggestedBotZ.spacingMm));
-  bbsRows.push(makeBbsRow('R-ZT', 'Raft Top Mesh (Z-dir)', suggestedTopZ.diaMm, 'U-Bar', cntZTop, lBarZ_mm, suggestedTopZ.spacingMm));
+  bbsRows.push(makeBbsRow('R-XB', 'Raft Bottom Mesh (X-dir)', suggestedBotX.diaMm, 'U-Bar', cntXBot, raftBarCutMm(L, suggestedBotX.diaMm), suggestedBotX.spacingMm));
+  bbsRows.push(makeBbsRow('R-XT', 'Raft Top Mesh (X-dir)', suggestedTopX.diaMm, 'U-Bar', cntXTop, raftBarCutMm(L, suggestedTopX.diaMm), suggestedTopX.spacingMm));
+  bbsRows.push(makeBbsRow('R-ZB', 'Raft Bottom Mesh (Z-dir)', suggestedBotZ.diaMm, 'U-Bar', cntZBot, raftBarCutMm(B, suggestedBotZ.diaMm), suggestedBotZ.spacingMm));
+  bbsRows.push(makeBbsRow('R-ZT', 'Raft Top Mesh (Z-dir)', suggestedTopZ.diaMm, 'U-Bar', cntZTop, raftBarCutMm(B, suggestedTopZ.diaMm), suggestedTopZ.spacingMm));
+
+  const rebarWeightRaftKg = bbsRows.reduce((s, r) => s + r.weightKg, 0);
 
   let pileRebarKg = 0;
   if (preparedPiles.length > 0) {

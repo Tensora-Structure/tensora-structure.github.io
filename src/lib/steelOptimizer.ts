@@ -13,7 +13,7 @@ import {
   SolverOptions,
   SteelCode,
 } from '../types';
-import { checkFrameCapacity } from './designEngine';
+import { checkFrameCapacity, getSectionProperties3D } from './designEngine';
 import { catalogEntryToSection, getOrderedCandidateCatalog, STEEL_CATALOG } from './steelSections';
 import { solveStructure3D } from '../solver3D';
 
@@ -156,8 +156,13 @@ export function optimizeSteelStructure(params: {
       const currentDesign = latestResults.frameForces[f.id]?.design;
       if (!currentDesign) return f;
 
+      // Protect outrigger / belt-truss lateral stiffness members from downsizing (allow upsize only)
+      const isOutrigger = f.id.startsWith('OUT_');
+      const memberAllowDownsize = allowDownsize && !isOutrigger;
+      const curProps = isOutrigger ? getSectionProperties3D(curSect) : null;
+
       // Skip already well-utilized members if not downsizing or if in optimal [0.55, 0.95] band
-      if (currentDesign.ratio <= 0.98 && (!allowDownsize || currentDesign.ratio >= 0.55)) {
+      if (currentDesign.ratio <= 0.98 && (!memberAllowDownsize || currentDesign.ratio >= 0.55)) {
         return f;
       }
 
@@ -206,6 +211,10 @@ export function optimizeSteelStructure(params: {
       const testPool = (pool: typeof primaryCandidates, testMat: Material) => {
         for (const cand of pool) {
           const testSect = catalogEntryToSection(cand, testMat.id, curSect.id);
+          if (isOutrigger && curProps) {
+            const testProps = getSectionProperties3D(testSect);
+            if (testProps.A < curProps.A - 1e-9 || testProps.Iz < curProps.Iz - 1e-9) continue;
+          }
           let maxRatio = 0;
           for (const cr of checkCases) {
             const ff = cr.frameForces[f.id];

@@ -16,6 +16,13 @@ import {
   SteelDesignBreakdown,
 } from '../types';
 
+export interface ColumnInnerTie {
+  kind: 'diamond' | 'rect' | 'crosstieB' | 'crosstieH';
+  // Normalized integer bar indices along B (0..nB-1) and H (0..nH-1)
+  bIndices: [number, number];
+  hIndices: [number, number];
+}
+
 export interface StirrupConfigInfo {
   legs: 2 | 4 | 6 | 8;
   config: 'circular' | '2L' | '4L' | '6L' | '8L';
@@ -24,6 +31,208 @@ export interface StirrupConfigInfo {
   unsupportedLegMm: number;
   perimeterBarsB?: number;
   perimeterBarsH?: number;
+  tieLegsB?: number;
+  tieLegsH?: number;
+  unsupportedLegBMm?: number;
+  unsupportedLegHMm?: number;
+  isCongested?: boolean;
+}
+
+/**
+ * Computes real orthogonal restraint along BOTH B and H axes for a rectangular column
+ * bar grid (nB × nH), snapping every inner closed tie, diamond tie, or cross-tie to
+ * actual longitudinal bar indices.
+ */
+export function computeColumnTieLayout(
+  legs: 2 | 4 | 6 | 8,
+  nB: number,
+  nH: number,
+  bCore: number,
+  hCore: number
+): {
+  restrainedB: number[];
+  restrainedH: number[];
+  tieLegsB: number;
+  tieLegsH: number;
+  unsupportedLegBMm: number;
+  unsupportedLegHMm: number;
+  unsupportedLegMm: number;
+  innerTies: ColumnInnerTie[];
+} {
+  const sB = bCore / Math.max(1, nB - 1);
+  const sH = hCore / Math.max(1, nH - 1);
+  const rB = new Set<number>([0, Math.max(0, nB - 1)]);
+  const rH = new Set<number>([0, Math.max(0, nH - 1)]);
+  const innerTies: ColumnInnerTie[] = [];
+
+  const getMaxGap = (set: Set<number>, n: number): { start: number; end: number; gapIdx: number } => {
+    const sorted = Array.from(set).sort((a, b) => a - b);
+    let best = { start: 0, end: Math.max(0, n - 1), gapIdx: Math.max(0, n - 1) };
+    let maxGap = -1;
+    for (let i = 1; i < sorted.length; i++) {
+      const g = sorted[i] - sorted[i - 1];
+      if (g > maxGap) {
+        maxGap = g;
+        best = { start: sorted[i - 1], end: sorted[i], gapIdx: g };
+      }
+    }
+    return best;
+  };
+
+  const getUnrestrainedInGap = (set: Set<number>, start: number, end: number): number[] => {
+    const out: number[] = [];
+    for (let i = start + 1; i < end; i++) {
+      if (!set.has(i)) out.push(i);
+    }
+    return out;
+  };
+
+  const getAllUnrestrained = (set: Set<number>, n: number): number[] => {
+    const out: number[] = [];
+    for (let i = 1; i < n - 1; i++) {
+      if (!set.has(i)) out.push(i);
+    }
+    return out;
+  };
+
+  if (legs === 4) {
+    if (nB >= 3 && nH >= 3) {
+      const midB = Math.round((nB - 1) / 2);
+      const midH = Math.round((nH - 1) / 2);
+      rB.add(midB);
+      rH.add(midH);
+      innerTies.push({ kind: 'diamond', bIndices: [midB, midB], hIndices: [midH, midH] });
+    } else if (nB >= 3 && nH === 2) {
+      const midB = Math.round((nB - 1) / 2);
+      rB.add(midB);
+      innerTies.push({ kind: 'crosstieB', bIndices: [midB, midB], hIndices: [0, nH - 1] });
+    } else if (nH >= 3 && nB === 2) {
+      const midH = Math.round((nH - 1) / 2);
+      rH.add(midH);
+      innerTies.push({ kind: 'crosstieH', bIndices: [0, nB - 1], hIndices: [midH, midH] });
+    }
+  } else if (legs === 6 || legs === 8) {
+    const innerLoops = legs === 8 ? 3 : 2;
+    let remaining = innerLoops;
+
+    // Classic SP 34 / IS 13920 orthogonal + diamond cage for odd×odd >= 5×5 with 8L (e.g. 5×5 16-bar column)
+    if (legs === 8 && nB >= 5 && nH >= 5 && nB % 2 === 1 && nH % 2 === 1) {
+      const b1 = Math.max(1, Math.round((nB - 1) / 4));
+      const b2 = Math.min(nB - 2, nB - 1 - b1);
+      const h1 = Math.max(1, Math.round((nH - 1) / 4));
+      const h2 = Math.min(nH - 2, nH - 1 - h1);
+      const midB = (nB - 1) / 2;
+      const midH = (nH - 1) / 2;
+      if (b1 < midB && midB < b2 && h1 < midH && midH < h2) {
+        rB.add(b1); rB.add(b2); rB.add(midB);
+        rH.add(h1); rH.add(h2); rH.add(midH);
+        innerTies.push(
+          { kind: 'rect', bIndices: [b1, b2], hIndices: [0, nH - 1] },
+          { kind: 'rect', bIndices: [0, nB - 1], hIndices: [h1, h2] },
+          { kind: 'diamond', bIndices: [midB, midB], hIndices: [midH, midH] }
+        );
+        remaining = 0;
+      }
+    }
+
+    while (remaining > 0) {
+      const gapB = getMaxGap(rB, nB);
+      const gapH = getMaxGap(rH, nH);
+      const freeB = getUnrestrainedInGap(rB, gapB.start, gapB.end);
+      const freeH = getUnrestrainedInGap(rH, gapH.start, gapH.end);
+      const anyFreeB = getAllUnrestrained(rB, nB).length > 0;
+      const anyFreeH = getAllUnrestrained(rH, nH).length > 0;
+      if (!anyFreeB && !anyFreeH) break;
+
+      const spanB = gapB.gapIdx * sB;
+      const spanH = gapH.gapIdx * sH;
+
+      // If both largest gaps each have exactly 1 free interior bar, a single diamond tie restrains both axes simultaneously
+      if (freeB.length === 1 && freeH.length === 1) {
+        const mb = freeB[0];
+        const mh = freeH[0];
+        rB.add(mb);
+        rH.add(mh);
+        innerTies.push({ kind: 'diamond', bIndices: [mb, mb], hIndices: [mh, mh] });
+        remaining -= 1;
+        continue;
+      }
+
+      const pickB = anyFreeB && (!anyFreeH || spanB >= spanH);
+      if (pickB) {
+        const targetGap = freeB.length > 0 ? gapB : (() => {
+          const allB = Array.from(rB).sort((a, b) => a - b);
+          for (let i = 1; i < allB.length; i++) {
+            if (getUnrestrainedInGap(rB, allB[i - 1], allB[i]).length > 0) {
+              return { start: allB[i - 1], end: allB[i], gapIdx: allB[i] - allB[i - 1] };
+            }
+          }
+          return gapB;
+        })();
+        const avail = getUnrestrainedInGap(rB, targetGap.start, targetGap.end);
+        if (avail.length >= 2) {
+          const i1 = targetGap.start + Math.round((targetGap.end - targetGap.start) / 3);
+          const i2 = targetGap.start + Math.round((2 * (targetGap.end - targetGap.start)) / 3);
+          const pick1 = avail.reduce((best, v) => (Math.abs(v - i1) < Math.abs(best - i1) ? v : best), avail[0]);
+          const remAvail = avail.filter((v) => v !== pick1);
+          const pick2 = remAvail.reduce((best, v) => (Math.abs(v - i2) < Math.abs(best - i2) ? v : best), remAvail[0]);
+          const bLo = Math.min(pick1, pick2);
+          const bHi = Math.max(pick1, pick2);
+          rB.add(bLo);
+          rB.add(bHi);
+          innerTies.push({ kind: 'rect', bIndices: [bLo, bHi], hIndices: [0, nH - 1] });
+        } else if (avail.length === 1) {
+          const idx = avail[0];
+          rB.add(idx);
+          innerTies.push({ kind: 'crosstieB', bIndices: [idx, idx], hIndices: [0, nH - 1] });
+        }
+      } else {
+        const targetGap = freeH.length > 0 ? gapH : (() => {
+          const allH = Array.from(rH).sort((a, b) => a - b);
+          for (let i = 1; i < allH.length; i++) {
+            if (getUnrestrainedInGap(rH, allH[i - 1], allH[i]).length > 0) {
+              return { start: allH[i - 1], end: allH[i], gapIdx: allH[i] - allH[i - 1] };
+            }
+          }
+          return gapH;
+        })();
+        const avail = getUnrestrainedInGap(rH, targetGap.start, targetGap.end);
+        if (avail.length >= 2) {
+          const i1 = targetGap.start + Math.round((targetGap.end - targetGap.start) / 3);
+          const i2 = targetGap.start + Math.round((2 * (targetGap.end - targetGap.start)) / 3);
+          const pick1 = avail.reduce((best, v) => (Math.abs(v - i1) < Math.abs(best - i1) ? v : best), avail[0]);
+          const remAvail = avail.filter((v) => v !== pick1);
+          const pick2 = remAvail.reduce((best, v) => (Math.abs(v - i2) < Math.abs(best - i2) ? v : best), remAvail[0]);
+          const hLo = Math.min(pick1, pick2);
+          const hHi = Math.max(pick1, pick2);
+          rH.add(hLo);
+          rH.add(hHi);
+          innerTies.push({ kind: 'rect', bIndices: [0, nB - 1], hIndices: [hLo, hHi] });
+        } else if (avail.length === 1) {
+          const idx = avail[0];
+          rH.add(idx);
+          innerTies.push({ kind: 'crosstieH', bIndices: [0, nB - 1], hIndices: [idx, idx] });
+        }
+      }
+      remaining -= 1;
+    }
+  }
+
+  const restrainedB = Array.from(rB).sort((a, b) => a - b);
+  const restrainedH = Array.from(rH).sort((a, b) => a - b);
+  const unsupportedLegBMm = Math.round(getMaxGap(rB, nB).gapIdx * sB);
+  const unsupportedLegHMm = Math.round(getMaxGap(rH, nH).gapIdx * sH);
+
+  return {
+    restrainedB,
+    restrainedH,
+    tieLegsB: restrainedB.length,
+    tieLegsH: restrainedH.length,
+    unsupportedLegBMm,
+    unsupportedLegHMm,
+    unsupportedLegMm: Math.max(unsupportedLegBMm, unsupportedLegHMm),
+    innerTies,
+  };
 }
 
 /**
@@ -100,6 +309,10 @@ export function resolveStirrupConfigurationIS(params: {
       layoutDesc: 'Circular Hoop / Spiral (2 effective shear legs)',
       reason: 'IS 456 Cl. 26.5.3.2(c)(3): circular column longitudinal bars restrained by continuous circular hoop.',
       unsupportedLegMm: Math.round(bCore),
+      unsupportedLegBMm: Math.round(bCore),
+      unsupportedLegHMm: Math.round(bCore),
+      tieLegsB: 2,
+      tieLegsH: 2,
     };
   }
 
@@ -110,54 +323,54 @@ export function resolveStirrupConfigurationIS(params: {
     const maxFaceBars = Math.max(nB, nH);
     const maxCore = Math.max(bCore, hCore);
     const maxDim = Math.max(bMm, hMm);
-    const maxPitch = Math.max(sB, sH);
+    const altBarNeedsTie = (nB >= 3 && sB > 75) || (nH >= 3 && sH > 75);
 
     let geoLegs: 2 | 4 | 6 | 8 = 2;
     let geoReason = `IS 456 Cl. 26.5.3.2(c): ${nB}×${nH} grid (${barsCount} bars), all corner bars restrained by outer closed tie.`;
 
     if (maxFaceBars <= 2) {
       geoLegs = 2;
-      if (isDuctile && maxCore > 300) {
-        geoReason = `4 corner bars (no intermediate bars); note IS 13920 Cl. 7.6.1 hoop leg h=${Math.round(maxCore)}mm > 300mm — add intermediate bars & cross-ties.`;
-      }
     } else if ((nB === 3 && nH === 2) || (nH === 3 && nB === 2)) {
-      if (maxPitch <= 75 && !(isDuctile && maxCore > 300)) {
+      if (!altBarNeedsTie && !(isDuctile && maxCore > 300)) {
         geoLegs = 2;
-        geoReason = `IS 456 Cl. 26.5.3.2(c): ${nB}×${nH} grid, bar pitch ${Math.round(maxPitch)}mm ≤ 75mm (outer tie satisfies restraint).`;
+        geoReason = `IS 456 Cl. 26.5.3.2(c): ${nB}×${nH} grid, bar pitch ${Math.round(Math.max(sB, sH))}mm ≤ 75mm (outer tie satisfies restraint).`;
       } else {
         geoLegs = 4;
         geoReason = isDuctile && maxCore > 300
-          ? `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars), core ${Math.round(maxCore)}mm > 300mm — inner tie/cross-tie required.`
-          : `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars), bar pitch ${Math.round(maxPitch)}mm > 75mm — intermediate bar must be tied.`;
+          ? `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars), core ${Math.round(maxCore)}mm > 300mm — intermediate cross-tie required.`
+          : `IS 456 Cl. 26.5.3.2(b) / SP 34: ${nB}×${nH} grid (${barsCount} bars), bar pitch ${Math.round(Math.max(sB, sH))}mm > 75mm — intermediate bar must be tied.`;
       }
     } else if (maxFaceBars === 3) {
-      geoLegs = 4;
-      geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars) — outer closed tie + inner diamond tie restrains all alternate bars.`;
+      geoLegs = altBarNeedsTie || (isDuctile && maxCore > 300) ? 4 : 2;
+      geoReason = geoLegs === 4
+        ? `IS 456 Cl. 26.5.3.2(b)/(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars) — outer closed tie + inner diamond tie restrains alternate bars.`
+        : `IS 456 Cl. 26.5.3.2(b): ${nB}×${nH} grid (${barsCount} bars), bar pitch ≤ 75mm (outer tie satisfies restraint).`;
     } else if (maxFaceBars === 4) {
       if (barsCount >= 12 || maxDim >= 550 || (isDuctile && maxCore > 300)) {
         geoLegs = 6;
-        geoReason = `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 2 overlapping inner closed ties keep h ≤ 300mm.`;
+        geoReason = `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — orthogonal inner ties keep legs restrained on both B and H.`;
       } else {
         geoLegs = 4;
         geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars) — outer closed tie + inner diamond tie.`;
       }
     } else {
-      if (barsCount >= 16 || maxDim >= 750) {
+      if (barsCount >= 16 || maxDim >= 750 || (isDuctile && maxCore > 600)) {
         geoLegs = 8;
-        geoReason = `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 3 overlapping inner closed ties.`;
+        geoReason = `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 3 orthogonal/diamond inner closed ties.`;
       } else {
         geoLegs = 6;
-        geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 2 overlapping inner closed ties.`;
+        geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 2 orthogonal inner closed ties.`;
       }
     }
 
     const legs = snapLegCount(Math.max(geoLegs, snappedUser));
-    const innerLoops = Math.max(0, legs / 2 - 1);
-    const unsupportedLegMm = Math.round(maxCore / (innerLoops + 1));
+    const ortho = computeColumnTieLayout(legs, nB, nH, bCore, hCore);
+    const { unsupportedLegMm, unsupportedLegBMm, unsupportedLegHMm, tieLegsB, tieLegsH } = ortho;
 
     const layoutDesc =
       legs === 2 ? '2-Legged Closed Outer Tie'
-      : legs === 4 ? '4-Legged (Outer Closed Tie + Inner Diamond Tie)'
+      : legs === 4
+        ? (nB >= 3 && nH >= 3 ? '4-Legged (Outer Closed Tie + Inner Diamond Tie)' : '4-Legged (Outer Closed Tie + Intermediate Cross-Tie)')
       : legs === 6 ? '6-Legged (Outer + 2 Overlapping Inner Closed Ties)'
       : '8-Legged (Outer + 3 Overlapping Inner Closed Ties)';
 
@@ -167,6 +380,10 @@ export function resolveStirrupConfigurationIS(params: {
     } else if (snappedUser > geoLegs) {
       reason = `User override (${snappedUser}L ≥ geometric ${geoLegs}L) — ${geoReason}`;
     }
+    if (isDuctile && unsupportedLegMm > 300) {
+      const prefix = maxFaceBars <= 2 ? '4 corner bars (no intermediate bars); note ' : '';
+      reason = `${prefix}IS 13920 Cl. 7.6.1 hoop leg h=${unsupportedLegMm}mm (B:${unsupportedLegBMm}mm, H:${unsupportedLegHMm}mm) > 300mm — add intermediate bars & cross-ties. ${prefix ? '' : reason}`.trim();
+    }
 
     return {
       legs,
@@ -174,6 +391,10 @@ export function resolveStirrupConfigurationIS(params: {
       layoutDesc,
       reason,
       unsupportedLegMm,
+      unsupportedLegBMm,
+      unsupportedLegHMm,
+      tieLegsB,
+      tieLegsH,
       perimeterBarsB: nB,
       perimeterBarsH: nH,
     };
@@ -238,27 +459,34 @@ export function computeMultiLegStirrupCutLengthM(params: {
   tieDiaM: number;
   legs: number;
   isDuctile?: boolean;
+  lapLengthM?: number;
 }): { cutLengthM: number; formula: string } {
-  const { memberType, isCircular = false, bCoreM, hCoreM, tieDiaM, legs, isDuctile = false } = params;
+  const { memberType, isCircular = false, bCoreM, hCoreM, tieDiaM, legs, isDuctile = false, lapLengthM } = params;
   const a = Math.max(0.05, bCoreM);
   const b = Math.max(0.05, hCoreM);
-  const hookM = isDuctile ? Math.max(10 * tieDiaM, 0.075) : 10 * tieDiaM;
-  const ringLen = (perim: number) => Math.max(perim + 12 * tieDiaM, perim + 2 * hookM - 4 * tieDiaM);
+  // IS 13920:2016 Cl. 6.3.5 / 7.6.1 (Amd. 1): 135° hook extension = max(8d, 75mm) for ductile (max(6d, 65mm) non-ductile);
+  // IS 2502:1963 / SP 34:1987 centerline bend deductions: 3×90°(2d) + 2×135°(3d) = 12d.
+  const hookM = isDuctile ? Math.max(8 * tieDiaM, 0.075) : Math.max(6 * tieDiaM, 0.065);
+  const bendDedM = 12 * tieDiaM;
+  const ringLen = (perim: number) => perim + Math.max(0, 2 * hookM - bendDedM);
 
   if (memberType === 'Column' && isCircular) {
+    // IS 13920 Cl. 7.6.1(e) / SP 34: lapped circular hoop requires Ld lap (≈48d for M25/Fe500, min 300mm) rather than 10d
+    const circLapM = lapLengthM ?? Math.max(0.300, 48 * tieDiaM);
     return {
-      cutLengthM: ringLen(Math.PI * a),
-      formula: 'L = π*d_cl + 2*10d(135°,≥75mm) - 4d (Circular hoop, SP 34 / IS 2502)',
+      cutLengthM: Math.PI * a + circLapM,
+      formula: 'L = π*d_cl + Ld_lap (≈48d, ≥300mm, IS 13920 Cl. 7.6.1 / SP 34 circular hoop)',
     };
   }
 
   const outerLen = ringLen(2 * (a + b));
   const snapped = snapLegCount(legs);
+  const hookDesc = isDuctile ? '8d(135°,≥75mm)' : '6d(135°,≥65mm)';
 
   if (snapped === 2) {
     return {
       cutLengthM: outerLen,
-      formula: 'L = 2*(a_cl+b_cl) + 2*10d(135°,≥75mm) - 4d (2L outer, SP 34 / IS 2502)',
+      formula: `L = 2*(a_cl+b_cl) + 2*${hookDesc} - 12d (2L outer, IS 2502 / IS 13920 Amd.1)`,
     };
   }
   if (snapped === 4) {
@@ -266,26 +494,26 @@ export function computeMultiLegStirrupCutLengthM(params: {
       const diamondPerim = 4 * Math.hypot(a / 2, b / 2);
       return {
         cutLengthM: outerLen + ringLen(diamondPerim),
-        formula: 'L = Outer[2*(a+b)] + Diamond[4*√((a/2)²+(b/2)²)] + 4*10d(135°) - 8d (4L, SP 34)',
+        formula: `L = Outer[2*(a+b)] + Diamond[4*√((a/2)²+(b/2)²)] + 4*${hookDesc} - 24d (4L col, IS 13920 Amd.1)`,
       };
     }
-    const innerLen = ringLen(2 * (a / 3 + b));
+    const innerLen = ringLen(2 * (0.33 * a + b));
     return {
       cutLengthM: outerLen + innerLen,
-      formula: 'L = Outer[2*(a+b)] + Inner[2*(a/3+b)] + 4*10d(135°) - 8d (4L beam, SP 34)',
+      formula: `L = Outer[2*(a+b)] + Inner[2*(0.33a+b)] + 4*${hookDesc} - 24d (4L beam, IS 13920 Amd.1)`,
     };
   }
   if (snapped === 6) {
     const innerLen = ringLen(2 * (0.40 * a + b));
     return {
       cutLengthM: outerLen + 2 * innerLen,
-      formula: 'L = Outer[2*(a+b)] + 2×Inner[2*(0.40a+b)] + 6*10d(135°) - 12d (6L, SP 34)',
+      formula: `L = Outer[2*(a+b)] + 2×Inner[2*(0.40a+b)] + 6*${hookDesc} - 36d (6L, IS 13920 Amd.1)`,
     };
   }
   const innerLen = ringLen(2 * (0.30 * a + b));
   return {
     cutLengthM: outerLen + 3 * innerLen,
-    formula: 'L = Outer[2*(a+b)] + 3×Inner[2*(0.30a+b)] + 8*10d(135°) - 16d (8L, SP 34)',
+    formula: `L = Outer[2*(a+b)] + 3×Inner[2*(0.30a+b)] + 8*${hookDesc} - 48d (8L, IS 13920 Amd.1)`,
   };
 }
 
@@ -2083,19 +2311,20 @@ export function checkFrameCapacity(
 
     const singleBarArea = (Math.PI * barDia * barDia) / 4;
     const minHangerArea = 2 * ((Math.PI * 12 * 12) / 4); // Standard 2-T12 hanger steel in beams
-    const astBotMax = Math.max(astBotLeft, astBotMid, astBotRight, ascBotNeeded, astMin);
-    const astTopMax = Math.max(astTopLeft, astTopMid, astTopRight, ascTopNeeded, astMin);
+    const astBotMaxInit = Math.max(astBotLeft, astBotMid, astBotRight, ascBotNeeded, astMin);
+    const astTopMaxInit = Math.max(astTopLeft, astTopMid, astTopRight, ascTopNeeded, astMin);
 
-    const botBarsCount = Math.max(2, Math.ceil(Math.max(astBotMax, Mu_direct > 0 && astRequired > Math.max(astBotMax, astTopMax) ? astRequired : 0) / singleBarArea));
-    const topBarsCount = Math.max(2, Math.ceil(astTopMax / singleBarArea));
-    const numBarsMax = Math.max(botBarsCount, topBarsCount, Math.ceil(astRequired / singleBarArea));
+    let botBarsCount = Math.max(2, Math.ceil(Math.max(astBotMaxInit, Mu_direct > 0 && astRequired > Math.max(astBotMaxInit, astTopMaxInit) ? astRequired : 0) / singleBarArea));
+    let topBarsCount = Math.max(2, Math.ceil(astTopMaxInit / singleBarArea));
+    let numBarsMax = Math.max(botBarsCount, topBarsCount, Math.ceil(astRequired / singleBarArea));
 
-    // Exact multi-layer effective depth deduction per IS 456 Cl. 26.3.2 / SP 34 (prevents overestimating Mu_prov for 2/3/4-layer beams)
+    // Exact multi-layer effective depth deduction per IS 456 Cl. 26.3.2 / SP 34 (re-checks bending & Ast with reduced d_eff)
     const govLayerBars = Math.max(botBarsCount, topBarsCount, numBarsMax);
     const d_prime_actual = computeMultiLayerCentroidFromFace(govLayerBars, maxBarsPerLayerInit, stirrupDiaDefault);
     const d_mm_actual = Math.max(40, h_mm - d_prime_actual);
     const hasMultiLayerDrop = d_mm_actual < d_mm - 0.5;
     const d_eff_flex = hasMultiLayerDrop ? d_mm_actual : d_mm;
+    const d_mm_orig = d_mm;
     d_mm = d_eff_flex;
     const xuMax_actual_mm = xu_max_over_d * d_eff_flex;
     const Mu_lim_actual = Ru_lim * fck * b_mm * d_eff_flex * d_eff_flex * 1e-6;
@@ -2103,14 +2332,75 @@ export function checkFrameCapacity(
     const epsScBeam_actual = 0.0035 * Math.max(0, 1 - d_prime / Math.max(1, xuMax_actual_mm));
     const fscBeam_actual = Math.max(0, Math.abs(evalIS456SteelStress(epsScBeam_actual, fy, gammaS)));
 
+    let astRequiredFinal = astRequired;
+    let ascRequiredFinal = ascRequired;
+    if (hasMultiLayerDrop && d_eff_flex > d_prime + 5) {
+      const getAstAtActualD = (Mu_val: number): { ast: number; asc: number } => {
+        const mAbs = Math.abs(Mu_val);
+        if (isConcreteWSD) {
+          if (mAbs <= M_bal_wsd_actual) {
+            return { ast: Math.max(astMin, (mAbs * 1e6) / (sigmaSt * jBal * d_eff_flex)), asc: 0 };
+          }
+          const M2 = mAbs - M_bal_wsd_actual;
+          const ast1 = (M_bal_wsd_actual * 1e6) / (sigmaSt * jBal * d_eff_flex);
+          const ast2 = (M2 * 1e6) / (sigmaSt * (d_eff_flex - d_prime));
+          const sSc = Math.min(sigmaCompWsd, (1.5 * mModular - 1) * sigmaCbc * ((kBal * d_eff_flex - d_prime) / Math.max(1, kBal * d_eff_flex)));
+          return { ast: Math.max(astMin, ast1 + ast2), asc: (M2 * 1e6) / (Math.max(50, sSc) * (d_eff_flex - d_prime)) };
+        }
+        const c1 = (0.416 * fyd) / (alphaBlock * fck);
+        const term = 1 - (4 * c1 * mAbs * 1e6) / (fyd * b_mm * d_eff_flex * d_eff_flex);
+        if (mAbs <= Mu_lim_actual && term >= 0) {
+          return { ast: Math.max(astMin, ((b_mm * d_eff_flex) / (2 * c1)) * (1 - Math.sqrt(term))), asc: 0 };
+        }
+        const Mu2 = Math.max(0, mAbs - Mu_lim_actual);
+        const fccBlock = (0.67 / gammaC) * fck;
+        const netFsc = Math.max(50, fscBeam_actual - fccBlock);
+        const ascR = (Mu2 * 1e6) / (netFsc * Math.max(20, d_eff_flex - d_prime));
+        const ast1 = (alphaBlock * fck * b_mm * xuMax_actual_mm) / fyd;
+        const ast2 = (ascR * netFsc) / fyd;
+        return { ast: Math.max(astMin, ast1 + ast2), asc: ascR };
+      };
+      const effM = (mv: number) => Math.abs(mv) > 1e-4 ? Math.abs(mv) + Mt_kNm : Mt_kNm;
+      if (momEvalStations.length > 0) {
+        let M_L_pos = 0, M_L_neg = 0, M_M_pos = 0, M_M_neg = 0, M_R_pos = 0, M_R_neg = 0;
+        for (const st of momEvalStations) {
+          const m = st.moment;
+          if (st.x <= L / 3) { if (m > M_L_pos) M_L_pos = m; if (m < M_L_neg) M_L_neg = m; }
+          else if (st.x <= (2 * L) / 3) { if (m > M_M_pos) M_M_pos = m; if (m < M_M_neg) M_M_neg = m; }
+          else { if (m > M_R_pos) M_R_pos = m; if (m < M_R_neg) M_R_neg = m; }
+        }
+        const rLP2 = getAstAtActualD(effM(M_L_pos));
+        const rLN2 = getAstAtActualD(effM(M_L_neg));
+        const rMP2 = getAstAtActualD(effM(M_M_pos));
+        const rMN2 = getAstAtActualD(effM(M_M_neg));
+        const rRP2 = getAstAtActualD(effM(M_R_pos));
+        const rRN2 = getAstAtActualD(effM(M_R_neg));
+        astBotLeft = Math.max(astBotLeft, rLP2.ast); astTopLeft = Math.max(astTopLeft, rLN2.ast);
+        astBotMid = Math.max(astBotMid, rMP2.ast); astTopMid = Math.max(astTopMid, rMN2.ast);
+        astBotRight = Math.max(astBotRight, rRP2.ast); astTopRight = Math.max(astTopRight, rRN2.ast);
+        midSpanAstReq = Math.max(midSpanAstReq, rMP2.ast, astMin);
+        ascTopNeeded = Math.max(ascTopNeeded, rLP2.asc, rMP2.asc, rRP2.asc);
+        ascBotNeeded = Math.max(ascBotNeeded, rLN2.asc, rMN2.asc, rRN2.asc);
+      }
+      const resMax2 = getAstAtActualD(Mu_design);
+      const rev2 = hasSignificantTorsion && Mt_kNm > Mu_direct ? getAstAtActualD(Mt_kNm - Mu_direct).ast : 0;
+      astRequiredFinal = Math.max(astRequired, resMax2.ast);
+      ascRequiredFinal = Math.max(ascRequired, resMax2.asc, rev2);
+      const astBotMax2 = Math.max(astBotLeft, astBotMid, astBotRight, ascBotNeeded, astMin);
+      const astTopMax2 = Math.max(astTopLeft, astTopMid, astTopRight, ascTopNeeded, astMin);
+      botBarsCount = Math.max(2, Math.ceil(Math.max(astBotMax2, Mu_direct > 0 && astRequiredFinal > Math.max(astBotMax2, astTopMax2) ? astRequiredFinal : 0) / singleBarArea));
+      topBarsCount = Math.max(2, Math.ceil(astTopMax2 / singleBarArea));
+      numBarsMax = Math.max(botBarsCount, topBarsCount, Math.ceil(astRequiredFinal / singleBarArea));
+    }
+
     const astProvided = numBarsMax * singleBarArea;
-    const ascProvided = ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : minHangerArea;
+    const ascProvided = ascRequiredFinal > 0 ? Math.max(2, Math.ceil(ascRequiredFinal / singleBarArea)) * singleBarArea : minHangerArea;
     // Compression steel strictly present at mid-span for IS 456 Cl. 23.2.1 Fig. 5 kc (NOT support negative-moment asc)
     const midSpanAscReq = momEvalStations.length > 0
       ? getAstRequired(Math.max(0, ...momEvalStations.filter((st) => st.x > L / 3 && st.x <= (2 * L) / 3).map((st) => Math.max(0, st.moment) + Mt_kNm))).asc
       : 0;
     const midSpanAscProv = midSpanAscReq > 0 ? Math.max(2, Math.ceil(midSpanAscReq / singleBarArea)) * singleBarArea : 0;
-    const ptRequired = (astRequired / (b_mm * d_eff_flex)) * 100;
+    const ptRequired = (astRequiredFinal / (b_mm * d_eff_flex)) * 100;
     const ptProvided = (astProvided / (b_mm * d_eff_flex)) * 100;
     const ptMidProvided = Math.max(2, Math.ceil(midSpanAstReq / singleBarArea)) * singleBarArea / (b_mm * d_eff_flex) * 100;
     const pcMidProvided = (midSpanAscProv / (b_mm * d_eff_flex)) * 100;
@@ -2122,9 +2412,9 @@ export function checkFrameCapacity(
     const xuProv = Math.min(xuMax_actual_mm, (fyd * astEffSingle) / (alphaBlock * fck * b_mm));
     const ascProvForCap = Math.min(
       Math.max(0, astProvided * fyd - alphaBlock * fck * b_mm * xuMax_actual_mm) / Math.max(50, fscBeam_actual - fccBlockProv),
-      ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : 0
+      ascRequiredFinal > 0 ? Math.max(2, Math.ceil(ascRequiredFinal / singleBarArea)) * singleBarArea : 0
     );
-    const wsdAscProv = ascRequired > 0 ? Math.max(2, Math.ceil(ascRequired / singleBarArea)) * singleBarArea : 0;
+    const wsdAscProv = ascRequiredFinal > 0 ? Math.max(2, Math.ceil(ascRequiredFinal / singleBarArea)) * singleBarArea : 0;
     const wsdAst1 = (M_bal_wsd_actual * 1e6) / (sigmaSt * jBal * d_eff_flex);
     const wsdSigmaScElastic = Math.min(
       sigmaCompWsd,
@@ -2133,13 +2423,14 @@ export function checkFrameCapacity(
     const wsdM2Comp = (wsdAscProv * Math.max(50, wsdSigmaScElastic) * Math.max(20, d_eff_flex - d_prime)) * 1e-6;
     const wsdM2Tens = (Math.max(0, astProvided - wsdAst1) * sigmaSt * Math.max(20, d_eff_flex - d_prime)) * 1e-6;
     const Mu_prov = isConcreteWSD
-      ? (ascRequired > 0
+      ? (ascRequiredFinal > 0
           ? M_bal_wsd_actual + Math.min(wsdM2Comp, wsdM2Tens)
           : Math.min(M_bal_wsd_actual, (sigmaSt * astProvided * jBal * d_eff_flex) * 1e-6))
-      : (ascRequired > 0
+      : (ascRequiredFinal > 0
           ? Mu_lim_actual + (ascProvForCap * Math.max(50, fscBeam_actual - fccBlockProv) * Math.max(20, d_eff_flex - d_prime)) * 1e-6
           : (fyd * astEffSingle * Math.max(20, d_eff_flex - 0.416 * xuProv)) * 1e-6);
     void ascProvided;
+    void d_mm_orig;
 
     // IS 456 Cl. 40 + Cl. 41.3 Shear & Torsion with auto-stepping stirrup diameter & legs (never false-fail below tau_c_max)
     const fyShear = Math.min(415, fy);
@@ -2155,6 +2446,7 @@ export function checkFrameCapacity(
       tau_c_max *= 0.62;
     }
 
+    const barsHoldingLegs = Math.min(topBarsCount, botBarsCount);
     const geoBeamStirrup = resolveStirrupConfigurationIS({
       memberType: 'Beam',
       bMm: b_mm,
@@ -2162,13 +2454,25 @@ export function checkFrameCapacity(
       clearCoverMm: clearCover,
       mainBarDiaMm: barDia,
       tieDiaMm: stirrupDiaDefault,
-      barsCount: Math.max(topBarsCount, botBarsCount),
+      barsCount: barsHoldingLegs,
       userMinLegs: stirrupLegsDefault,
       isDuctile: isDuctileMember,
       hasSignificantTorsion,
     });
+    const isBeamStirrupConstructable = (tryDia: number, tryLegs: number): boolean => {
+      if (tryLegs <= 2) return true;
+      const minClearBar = Math.max(barDia, 25);
+      const availW = Math.max(0, b_mm - 2 * clearCover - 2 * tryDia);
+      const maxPerLayer = Math.max(1, Math.floor((availW + minClearBar) / (barDia + minClearBar)));
+      const maxLegsByBars = Math.max(2, Math.min(topBarsCount, botBarsCount, maxPerLayer));
+      if (tryLegs > maxLegsByBars) return false;
+      const clearBetweenLegs = (b_mm - 2 * clearCover - 2 * tryDia - tryLegs * tryDia) / Math.max(1, tryLegs - 1);
+      return clearBetweenLegs >= Math.max(25, barDia);
+    };
     let chosenStirrupDia = stirrupDiaDefault;
-    let chosenStirrupLegs: number = geoBeamStirrup.legs;
+    let chosenStirrupLegs: number = isBeamStirrupConstructable(stirrupDiaDefault, geoBeamStirrup.legs)
+      ? geoBeamStirrup.legs
+      : 2;
     let beamSteppedByShear = false;
     const evalStirrupSpacing = (sDia: number, sLegs: number) => {
       const Asv = sLegs * ((Math.PI * sDia * sDia) / 4);
@@ -2197,23 +2501,25 @@ export function checkFrameCapacity(
 
     let { svReq, svMax } = evalStirrupSpacing(chosenStirrupDia, chosenStirrupLegs);
     if (tau_v > tau_c && tau_v <= tau_c_max && svReq < 75) {
+      // Prefer stepping stirrup diameter first (T8 -> T10 -> T12 -> T16) at current legs BEFORE stepping legs
       const candidates: [number, number][] = [
-        [chosenStirrupDia, Math.max(4, chosenStirrupLegs)],
         [10, chosenStirrupLegs],
+        [12, chosenStirrupLegs],
+        [16, chosenStirrupLegs],
+        [chosenStirrupDia, Math.max(4, chosenStirrupLegs)],
         [10, Math.max(4, chosenStirrupLegs)],
         [12, Math.max(4, chosenStirrupLegs)],
+        [16, Math.max(4, chosenStirrupLegs)],
       ];
       if (b_mm >= 300) {
-        candidates.push([10, Math.max(6, chosenStirrupLegs)], [12, Math.max(6, chosenStirrupLegs)]);
-      }
-      if (b_mm >= 450) {
-        candidates.push([16, Math.max(4, chosenStirrupLegs)], [16, Math.max(6, chosenStirrupLegs)]);
+        candidates.push([10, Math.max(6, chosenStirrupLegs)], [12, Math.max(6, chosenStirrupLegs)], [16, Math.max(6, chosenStirrupLegs)]);
       }
       if (b_mm >= 600) {
         candidates.push([12, Math.max(8, chosenStirrupLegs)], [16, Math.max(8, chosenStirrupLegs)]);
       }
       for (const [tryDia, tryLegs] of candidates) {
         if (tryDia < chosenStirrupDia && tryLegs <= chosenStirrupLegs) continue;
+        if (!isBeamStirrupConstructable(tryDia, tryLegs)) continue;
         const resTry = evalStirrupSpacing(tryDia, tryLegs);
         if (resTry.svReq > svReq) {
           if (tryLegs > geoBeamStirrup.legs) beamSteppedByShear = true;
@@ -2232,7 +2538,7 @@ export function checkFrameCapacity(
       clearCoverMm: clearCover,
       mainBarDiaMm: barDia,
       tieDiaMm: chosenStirrupDia,
-      barsCount: Math.max(topBarsCount, botBarsCount),
+      barsCount: barsHoldingLegs,
       userMinLegs: chosenStirrupLegs,
       isDuctile: isDuctileMember,
       hasSignificantTorsion,
@@ -2240,6 +2546,7 @@ export function checkFrameCapacity(
       previousGeoLegs: geoBeamStirrup.legs,
     });
     chosenStirrupLegs = finalBeamStirrup.legs;
+    let beamStirrupCongested = false;
 
     let svRounded = Math.max(0, Math.floor(svMax / 10) * 10);
     let shearStirrupsText = '';
@@ -2249,12 +2556,14 @@ export function checkFrameCapacity(
       shearStirrupsText = `Shear/Torsion fails tau_ve > tau_c,max (${tau_v.toFixed(2)} > ${tau_c_max.toFixed(2)} MPa). Increase section.`;
       svRounded = Math.max(50, Math.min(75, Math.floor(svMax)));
     } else if (svMax < 75) {
+      beamStirrupCongested = true;
       svRounded = Math.max(10, Math.floor(svMax));
       shear_ratio = Math.max(shear_ratio, 75 / Math.max(1, svMax));
       shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (Max spacing <75mm — congested)`;
     } else if (tau_v <= tau_c) {
       shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (Nominal)`;
     } else if (svReq < 75) {
+      beamStirrupCongested = true;
       svRounded = 75;
       shear_ratio = Math.max(shear_ratio, 75 / Math.max(1, svReq));
       shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ 75 c/c (Congested, req ${svReq.toFixed(0)}mm)`;
@@ -2263,6 +2572,14 @@ export function checkFrameCapacity(
       const desc = hasSignificantTorsion ? `Torsion Ve=${Ve_kN.toFixed(1)} kN` : `Shear Vus=${(Ve_kN - tau_c * b_mm * d_mm * 1e-3).toFixed(1)} kN`;
       shearStirrupsText = `${chosenStirrupLegs}L-T${chosenStirrupDia} @ ${svRounded} c/c (${desc})`;
     }
+
+    // IS 13920:2016 Cl. 6.3.5 beam end-zone confining spacing & length (2d)
+    const beamConfiningZoneLengthMm = isDuctileMember
+      ? Math.round(Math.min((L * 1000) / 2, 2 * d_mm))
+      : undefined;
+    const beamConfiningSpacingMm = isDuctileMember
+      ? Math.min(svRounded, Math.max(50, Math.floor(Math.min(d_mm / 4, 8 * barDia, 100))))
+      : undefined;
 
     // IS 456 Cl. 23.2.1 Span / Effective Depth Serviceability Check (reported cleanly; does NOT artificially FAIL beam ULS strength like ETABS/STAAD)
     const clearL_mm = (steelOptions?.clearLengthM || L) * 1000;
@@ -2289,7 +2606,7 @@ export function checkFrameCapacity(
     const ldRatio = ldActual / Math.max(1, ldLimit);
     const deflectionPass = ldActual <= ldLimit;
 
-    const maxSteelRatio = Math.max(astRequired, ascRequired) / astMax;
+    const maxSteelRatio = Math.max(astRequiredFinal, ascRequiredFinal) / astMax;
     const bending_ratio = maxSteelRatio > 1.0
       ? maxSteelRatio
       : Mu_design / Math.max(0.1, Mu_prov);
@@ -2307,11 +2624,16 @@ export function checkFrameCapacity(
       ? `L/d FAIL (IS 456 Cl. 23.2.1${spanOver10Factor < 1 ? 'a, 10/L applied' : ''}): ${ldActual.toFixed(1)} > ${ldLimit.toFixed(1)}.`
       : undefined;
     const multiLayerNote = hasMultiLayerDrop
-      ? `Multi-layer d reduced to ${Math.round(d_mm)} mm (from ${Math.round(h_mm - d_prime)} mm).`
+      ? `Multi-layer d reduced to ${Math.round(d_mm)} mm (from ${Math.round(d_mm_orig)} mm).`
       : undefined;
+    // IS 456 Cl. 26.5.1.3 (flexural D > 750 mm) & Cl. 26.5.1.7(b) (torsion D > 450 mm) side-face reinforcement
+    const sideFaceSteelReqMm2 =
+      h_mm > 750 || (hasSignificantTorsion && h_mm > 450)
+        ? 0.001 * b_mm * h_mm
+        : 0;
     const sfrNote =
-      h_mm > 750
-        ? `IS 456 Cl. 26.5.1.3 side-face rebar required: ${(0.001 * b_mm * h_mm).toFixed(0)} mm² total (0.05% each face, spacing <= ${Math.min(300, Math.round(b_mm))} mm).`
+      sideFaceSteelReqMm2 > 0
+        ? `${h_mm > 750 ? 'IS 456 Cl. 26.5.1.3' : 'IS 456 Cl. 26.5.1.7(b) (torsion, D>450mm)'} side-face rebar required: ${sideFaceSteelReqMm2.toFixed(0)} mm² total (0.05% each face, spacing <= ${Math.min(300, Math.round(b_mm))} mm).`
         : undefined;
     // IS 456 Cl. 26.3.2 clear horizontal bar spacing check (25 mm min assuming 20 mm agg, or bar dia)
     const minClearBarSpacing = Math.max(barDia, 25);
@@ -2360,9 +2682,9 @@ export function checkFrameCapacity(
       demandValue: governingForce === 'Shear' ? Ve_kN : Mu_design,
       governingComboId: steelOptions?.governingComboId,
       governingComboName: steelOptions?.governingComboName,
-      detail: `${sectionClass}. Mu = ${Mu_design.toFixed(1)} kNm, Mu_lim = ${Mu_ref.toFixed(1)} kNm${hasSignificantTorsion ? `, Tu = ${Tu_kNm.toFixed(1)} kNm, Ve = ${Ve_kN.toFixed(1)} kN` : ''}. Ast Req = ${astRequired.toFixed(0)} mm² (${ptRequired.toFixed(2)}%). Stirrups: ${shearStirrupsText}. L/d=${ldActual.toFixed(1)}/${ldLimit.toFixed(1)}.${steelOptions?.governingComboName ? ` @ ${steelOptions.governingComboName}` : ''} (Concrete Code: ${concreteCode}, fck = ${fck} MPa, fy = ${fy} MPa)`,
+      detail: `${sectionClass}. Mu = ${Mu_design.toFixed(1)} kNm, Mu_lim = ${Mu_ref.toFixed(1)} kNm${hasSignificantTorsion ? `, Tu = ${Tu_kNm.toFixed(1)} kNm, Ve = ${Ve_kN.toFixed(1)} kN` : ''}. Ast Req = ${astRequiredFinal.toFixed(0)} mm² (${ptRequired.toFixed(2)}%). Stirrups: ${shearStirrupsText}. L/d=${ldActual.toFixed(1)}/${ldLimit.toFixed(1)}.${steelOptions?.governingComboName ? ` @ ${steelOptions.governingComboName}` : ''} (Concrete Code: ${concreteCode}, fck = ${fck} MPa, fy = ${fy} MPa)`,
       ptRequired,
-      astRequired,
+      astRequired: astRequiredFinal,
       ptProvided,
       astProvided,
       mainBarsText,
@@ -2387,6 +2709,10 @@ export function checkFrameCapacity(
       stirrupLayoutDesc: finalBeamStirrup.layoutDesc,
       stirrupReason: finalBeamStirrup.reason,
       stirrupUnsupportedLegMm: finalBeamStirrup.unsupportedLegMm,
+      stirrupCongested: beamStirrupCongested || undefined,
+      confiningSpacingMm: beamConfiningSpacingMm,
+      confiningZoneLengthMm: beamConfiningZoneLengthMm,
+      sideFaceSteelReqMm2: sideFaceSteelReqMm2 > 0 ? sideFaceSteelReqMm2 : undefined,
       stirrupSpacingMm: svRounded,
       clearCoverMm: clearCover,
       torsionMomentKNm: hasSignificantTorsion ? Tu_kNm : undefined,
@@ -2558,9 +2884,15 @@ export function checkFrameCapacity(
     const ratioP = Pu_comp / Math.max(1, capZ.Pu0_kN);
 
     if (Pu_comp > capZ.Pu0_kN || capZ.Mcap_kNm <= 0.01 || capY.Mcap_kNm <= 0.01) {
+      const mRefZ = Math.max(0.1, capZ.Mcap_kNm > 0.01 ? capZ.Mcap_kNm : capZ.Puz_kN * (h_mm / 1000) * 0.15);
+      const mRefY = Math.max(0.1, capY.Mcap_kNm > 0.01 ? capY.Mcap_kNm : capY.Puz_kN * (b_mm / 1000) * 0.15);
+      const overstressInteraction = Math.max(
+        1.01,
+        ratioP + caseA_Mux / mRefZ + Math.max(caseA_Muy, caseB_Muy) / mRefY
+      );
       return {
         ok: false,
-        interaction: Math.max(1.01, ratioP),
+        interaction: overstressInteraction,
         Pu0: capZ.Pu0_kN,
         Puz: capZ.Puz_kN,
         Mux1: capZ.Mcap_kNm,
@@ -2754,9 +3086,42 @@ export function checkFrameCapacity(
   chosenColTieLegs = finalColTie.legs;
 
   const tieSpacingMm = bestColTie.sp;
+  const colConfiningZoneLengthMm = isDuctileMember
+    ? Math.round(Math.min((L * 1000) / 2, Math.max(Math.max(b_mm, h_mm), (L * 1000) / 6, 450)))
+    : undefined;
+  const colConfiningSpacingMm = isDuctileMember
+    ? Math.min(tieSpacingMm, Math.max(75, Math.floor(Math.min(leastLateralDim / 4, 6 * barDia, 100))))
+    : undefined;
+  // IS 13920:2016 Cl. 7.6.1(c)/(d) required area of special confining reinforcement Ash (mm²)
+  let colConfiningAshReqMm2: number | undefined;
+  if (isDuctileMember && colConfiningSpacingMm) {
+    const sv = colConfiningSpacingMm;
+    if (isCircular) {
+      const Dk = Math.max(50, b_mm - 2 * clearCover);
+      const Ak = (Math.PI * Dk * Dk) / 4;
+      colConfiningAshReqMm2 = Number(
+        Math.max(
+          0.09 * sv * Dk * (fck / fy) * Math.max(0, Ag_mm2 / Math.max(1, Ak) - 1),
+          0.025 * sv * Dk * (fck / fy)
+        ).toFixed(1)
+      );
+    } else {
+      const bk = Math.max(50, b_mm - 2 * clearCover);
+      const hk = Math.max(50, h_mm - 2 * clearCover);
+      const Ak = bk * hk;
+      const hLoop = Math.max(50, finalColTie.unsupportedLegMm);
+      colConfiningAshReqMm2 = Number(
+        Math.max(
+          0.18 * sv * hLoop * (fck / fy) * Math.max(0, Ag_mm2 / Math.max(1, Ak) - 1),
+          0.05 * sv * hLoop * (fck / fy)
+        ).toFixed(1)
+      );
+    }
+  }
   const Vn_colZ = bestColTie.vnZ;
   const Vn_colY = bestColTie.vnY;
   const columnShearRatio = bestColTie.ratio;
+  const colStirrupCongested = !isCircular && tau_v_col <= tau_c_max_col && columnShearRatio > 1.0;
   const Vu_col = Math.hypot(maxShearY, maxShearZ);
   const Vn_col = tau_vZ >= tau_vY ? Vn_colZ : Vn_colY;
   const shearStirrupsText = isCircular
@@ -2772,7 +3137,7 @@ export function checkFrameCapacity(
       ? '>4.0% steel: stagger laps or use mechanical couplers (IS 16172 / IS 456 Amd. 5).'
       : null,
     isDuctileMember && !isCircular && finalColTie.unsupportedLegMm > 300
-      ? `IS 13920 Cl. 7.6.1: unsupported hoop leg h=${finalColTie.unsupportedLegMm}mm > 300mm — add intermediate bars & cross-ties.`
+      ? `IS 13920 Cl. 7.6.1: unsupported hoop leg h=${finalColTie.unsupportedLegMm}mm (B:${finalColTie.unsupportedLegBMm}mm, H:${finalColTie.unsupportedLegHMm}mm) > 300mm — add intermediate bars & cross-ties.`
       : null,
     isConcreteWSD && fck > 40
       ? `WSD Table 21 note: M${Math.round(fck)} exceeds tabulated IS 456 WSD limit (M40); permissible stresses extrapolated.`
@@ -2802,16 +3167,19 @@ export function checkFrameCapacity(
 
   const axialShare = Pu_comp / Math.max(1, provCheck.Pu0);
   const momentShare = provCheck.Mux_eff / Math.max(0.1, provCheck.Mux1);
+  const axialExceedsSquash = Pu_comp > provCheck.Pu0;
   const governingForce: FrameDesignResult['governingForce'] =
     slendernessLimitUtil > Math.max(provCheck.interaction, columnShearRatio)
       ? 'Slenderness'
       : columnShearRatio > provCheck.interaction
         ? 'Shear'
-        : axialShare > 0.15 && momentShare > 0.15
-          ? 'Combined'
-          : axialShare >= momentShare
-            ? 'Axial'
-            : 'Bending';
+        : axialExceedsSquash
+          ? 'Axial'
+          : axialShare > 0.15 && momentShare > 0.15
+            ? 'Combined'
+            : axialShare >= momentShare
+              ? 'Axial'
+              : 'Bending';
 
   const sectionClass = isCircular ? 'Circular Column Section' : 'Column Section';
 
@@ -2841,6 +3209,14 @@ export function checkFrameCapacity(
     stirrupLayoutDesc: finalColTie.layoutDesc,
     stirrupReason: finalColTie.reason,
     stirrupUnsupportedLegMm: finalColTie.unsupportedLegMm,
+    stirrupUnsupportedLegBMm: finalColTie.unsupportedLegBMm,
+    stirrupUnsupportedLegHMm: finalColTie.unsupportedLegHMm,
+    stirrupTieLegsB: finalColTie.tieLegsB,
+    stirrupTieLegsH: finalColTie.tieLegsH,
+    stirrupCongested: colStirrupCongested || undefined,
+    confiningSpacingMm: colConfiningSpacingMm,
+    confiningZoneLengthMm: colConfiningZoneLengthMm,
+    confiningAshReqMm2: colConfiningAshReqMm2,
     stirrupSpacingMm: tieSpacingMm,
     clearCoverMm: clearCover,
     columnShearRatio,
@@ -3364,7 +3740,8 @@ export function designSlabIS456(params: {
   const discCorners = isTwoWay && edgeCondition !== 'simply_supported'
     ? (params.discontinuousCorners ?? cornersFromEdge)
     : 0;
-  const torsionSteelReq = discCorners > 0 ? 0.75 * govAstX : 0;
+  // IS 456 Annex D-1.8: corner torsion mesh = 0.75 * mid-span positive short-span steel (astMainXBot, NOT hogging support steel)
+  const torsionSteelReq = discCorners > 0 ? 0.75 * astMainXBot : 0;
   const torsionMeshNote = discCorners > 0
     ? `IS 456 Annex D-1.8: ${discCorners} corner(s) need top & bottom torsion mesh (${torsionSteelReq.toFixed(0)} mm²/m each way) over ${(shortSpan / 5).toFixed(2)} m × ${(shortSpan / 5).toFixed(2)} m.`
     : undefined;
@@ -3378,8 +3755,9 @@ export function designSlabIS456(params: {
     : 23;
   // IS 456:2000 Cl. 23.2.1(a): for non-cantilever slab spans > 10 m, multiply basic L/d by (10 / span_m)
   const slabSpanOver10Factor = !isCantilever && shortSpan > 10 ? 10 / shortSpan : 1.0;
+  // IS 456 Cl. 24.1 Note 2 (35 for Fe250 / 28 for Fe415) applies ONLY to fy <= 415, NOT Fe500/Fe550
   const note2Limit =
-    isTwoWay && shortSpan <= 3.5 && params.liveLoad <= 3.0
+    isTwoWay && shortSpan <= 3.5 && params.liveLoad <= 3.0 && fy <= 415
       ? (fy <= 250 ? 35 : 28) * (edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' ? 1.0 : 40 / 35)
       : 0;
   const limitL_d = Number(Math.max(note2Limit, basicLd * slabSpanOver10Factor * kt).toFixed(2));
@@ -3406,7 +3784,7 @@ export function designSlabIS456(params: {
   ];
   if (torsionMeshNote) codeNotes.push(torsionMeshNote);
   if (isCantilever) codeNotes.push('Main tension steel at TOP face (cantilever).');
-  if (note2Limit > basicLd * kt) codeNotes.push(`Cl. 24.1 Note 2 governs L/d limit (${note2Limit.toFixed(0)}).`);
+  if (note2Limit > basicLd * slabSpanOver10Factor * kt) codeNotes.push(`Cl. 24.1 Note 2 governs L/d limit (${note2Limit.toFixed(0)}).`);
 
   return {
     shortSpan,

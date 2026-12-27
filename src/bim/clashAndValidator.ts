@@ -66,13 +66,13 @@ export function detectClashes(
         // Adjacent slabs sharing an edge shouldn't trigger clashes
       }
 
-      // Skip connected structural beam/column/brace joints by default (handled by connection detailing)
+      // Skip connected structural beam/column/brace/slab/shear-wall joints by default (handled by connection detailing)
       if (
         !includeStruct &&
         a.discipline === 'Structural' &&
         b.discipline === 'Structural' &&
-        (a.category === 'IfcBeam' || a.category === 'IfcColumn' || a.category === 'IfcMember' || a.category === 'IfcSlab') &&
-        (b.category === 'IfcBeam' || b.category === 'IfcColumn' || b.category === 'IfcMember' || b.category === 'IfcSlab')
+        (a.category === 'IfcBeam' || a.category === 'IfcColumn' || a.category === 'IfcMember' || a.category === 'IfcSlab' || a.category === 'IfcWall') &&
+        (b.category === 'IfcBeam' || b.category === 'IfcColumn' || b.category === 'IfcMember' || b.category === 'IfcSlab' || b.category === 'IfcWall')
       ) {
         continue;
       }

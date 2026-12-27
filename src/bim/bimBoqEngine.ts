@@ -128,12 +128,28 @@ export function buildBimBoqReport(
       // Approximate shuttering/formwork area from BIM quantities
       if (el.category === 'IfcSlab') {
         bucket.formworkAreaM2 += area;
-      } else if (el.category === 'IfcColumn' || el.category === 'IfcBeam') {
+      } else if (el.category === 'IfcColumn') {
         bucket.formworkAreaM2 += area;
+      } else if (el.category === 'IfcBeam') {
+        // 3-sided beam shuttering (soffit + 2 sides, excluding top face under slab)
+        const w = el.profile?.width ?? 0;
+        const d = el.profile?.depth ?? 0;
+        if (w > 0 && d > 0 && len > 0) {
+          bucket.formworkAreaM2 += (w + 2 * d) * len;
+        } else if (w > 0 && d > 0) {
+          bucket.formworkAreaM2 += area * ((w + 2 * d) / (2 * (w + d)));
+        } else {
+          bucket.formworkAreaM2 += area * 0.75;
+        }
       } else if (el.category === 'IfcFooting') {
-        const p = el.quantities.perimeterM ?? (4 * Math.sqrt(Math.max(0.1, area)));
-        const d = vol / Math.max(0.1, area);
-        bucket.formworkAreaM2 += p * d;
+        if (el.boxSize && el.boxSize.x > 0 && el.boxSize.y > 0 && el.boxSize.z > 0) {
+          const p = el.quantities.perimeterM ?? 2 * (el.boxSize.x + el.boxSize.z);
+          bucket.formworkAreaM2 += p * el.boxSize.y;
+        } else {
+          const p = el.quantities.perimeterM ?? (4 * Math.sqrt(Math.max(0.1, area)));
+          const d = vol / Math.max(0.1, area);
+          bucket.formworkAreaM2 += p * d;
+        }
       } else if (el.category === 'IfcWall' || el.category === 'IfcStair') {
         bucket.formworkAreaM2 += area * 2;
       }

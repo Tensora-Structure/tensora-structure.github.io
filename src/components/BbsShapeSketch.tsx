@@ -3,9 +3,10 @@ import React from 'react';
 interface BbsShapeSketchProps {
   shapeCode: number;
   stirrupConfig?: 'circular' | '2L' | '4L' | '6L' | '8L';
+  memberKind?: 'Beam' | 'Column';
 }
 
-export const BbsShapeSketch: React.FC<BbsShapeSketchProps> = ({ shapeCode, stirrupConfig }) => {
+export const BbsShapeSketch: React.FC<BbsShapeSketchProps> = ({ shapeCode, stirrupConfig, memberKind }) => {
   const strokeColor = '#1e3a8a';
   const innerColor = '#0f766e';
   const sw = 3.5;
@@ -70,7 +71,11 @@ export const BbsShapeSketch: React.FC<BbsShapeSketchProps> = ({ shapeCode, stirr
             />
             <path d="M 24 12 L 34 22 M 18 18 L 28 28" fill="none" stroke={strokeColor} strokeWidth="2.8" strokeLinecap="round" />
             {stirrupConfig === '4L' && (
-              <polygon points="50,13 80,30 50,47 20,30" fill="none" stroke={innerColor} strokeWidth="2.2" strokeDasharray="3,2" />
+              memberKind === 'Beam' ? (
+                <rect x="37" y="13" width="26" height="34" rx="2" fill="none" stroke={innerColor} strokeWidth="2.2" strokeDasharray="3,2" />
+              ) : (
+                <polygon points="50,13 80,30 50,47 20,30" fill="none" stroke={innerColor} strokeWidth="2.2" strokeDasharray="3,2" />
+              )
             )}
             {stirrupConfig === '6L' && (
               <>

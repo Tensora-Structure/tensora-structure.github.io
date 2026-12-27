@@ -765,7 +765,9 @@ export default function BimViewport3D({
       let transparent = false;
 
       if (colorMode === 'category') {
-        hex = CATEGORY_COLORS[el.category] || el.colorHex;
+        hex = el.category === 'IfcWall' && el.discipline === 'Structural' && el.colorHex
+          ? el.colorHex
+          : CATEGORY_COLORS[el.category] || el.colorHex;
       } else if (colorMode === 'material') {
         hex = getMaterialColor(el.materialType);
       } else if (colorMode === 'storey') {
@@ -818,9 +820,9 @@ export default function BimViewport3D({
         opacity = Math.min(opacity, el.discipline === 'MEP' ? 0.85 : 0.18);
       }
 
-      if (showRebar && el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam')) {
+      if (showRebar && el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcSlab' || (el.category === 'IfcWall' && el.discipline === 'Structural'))) {
         transparent = true;
-        opacity = Math.min(opacity, 0.28);
+        opacity = Math.min(opacity, 0.25);
       }
 
       const baseEmissive = isSelected ? 0x004a99 : 0x000000;

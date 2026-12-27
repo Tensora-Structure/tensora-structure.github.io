@@ -15,6 +15,10 @@ function escXml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function sanitizeDxfText(s: string): string {
+  return s.replace(/[\r\n\t\x00-\x1F\x7F]+/g, ' ').trim();
+}
+
 /**
  * Generates crisp architectural/structural 2D sheets (Floor Plan, Sections, N/S/E/W Elevations)
  * directly from the single unified 3D BimModel, outputting both interactive SVG and AutoCAD DXF.
@@ -92,11 +96,12 @@ export function generateBimSheet(
   };
 
   const drawText = (u: number, v: number, text: string, size = 10, fill = '#1e293b', anchor = 'middle', bold = false) => {
+    const cleanText = sanitizeDxfText(text);
     svgParts.push(
-      `<text x="${sx(u).toFixed(1)}" y="${sy(v).toFixed(1)}" font-size="${size}" fill="${fill}" text-anchor="${anchor}" font-family="monospace" ${bold ? 'font-weight="bold"' : ''}>${escXml(text)}</text>`
+      `<text x="${sx(u).toFixed(1)}" y="${sy(v).toFixed(1)}" font-size="${size}" fill="${fill}" text-anchor="${anchor}" font-family="monospace" ${bold ? 'font-weight="bold"' : ''}>${escXml(cleanText)}</text>`
     );
     dxf.setActiveLayer('TEXT');
-    dxf.drawText(u, v, 0.22, 0, text, anchor === 'middle' ? 'center' : 'left');
+    dxf.drawText(u, v, 0.22, 0, cleanText, anchor === 'middle' ? 'center' : 'left');
   };
 
   // Border frame
@@ -140,8 +145,9 @@ export function generateBimSheet(
       } else if (el.category === 'IfcSpace') {
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, 'rgba(168,85,247,0.06)', '#c084fc', 'TEXT', 0.7, '4,3');
         const area = el.quantities.areaM2 ?? 0;
-        drawText(el.centroid.x, el.centroid.z, `${el.name}`, 8.5, '#5b21b6', 'middle', true);
-        if (area > 0) drawText(el.centroid.x, el.centroid.z - 0.35, `${area.toFixed(1)} m²`, 7.5, '#6b21a8', 'middle', false);
+        const labelStepWorld = Math.max(0.35, 12 / Math.max(1, pxPerM));
+        drawText(el.centroid.x, el.centroid.z + labelStepWorld * 0.35, `${el.name}`, 8.5, '#5b21b6', 'middle', true);
+        if (area > 0) drawText(el.centroid.x, el.centroid.z - labelStepWorld * 0.65, `${area.toFixed(1)} m²`, 7.5, '#6b21a8', 'middle', false);
       } else if (el.category === 'IfcWall' || el.category === 'IfcCurtainWall') {
         if (el.wallStart && el.wallEnd) {
           const isCW = el.category === 'IfcCurtainWall';
@@ -153,10 +159,27 @@ export function generateBimSheet(
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, 'rgba(16,185,129,0.12)', '#059669', 'STRUCTURE', 0.8, '4,3');
       } else if (el.category === 'IfcDoor') {
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#fef3c7', '#92400e', 'OPENINGS', 1.2);
-        // Door swing quarter-arc indicator
-        const rPx = Math.max(6, (el.openingWidth ?? 1.0) * pxPerM * 0.75);
+        // Door leaf line + 90° quarter-circle swing arc
+        const rWorld = Math.max(0.4, el.openingWidth ?? 1.0);
+        const rPx = Math.max(6, rWorld * pxPerM * 0.9);
+        let ux = 1;
+        let uz = 0;
+        if (el.wallStart && el.wallEnd) {
+          const wL = Math.hypot(el.wallEnd.x - el.wallStart.x, el.wallEnd.z - el.wallStart.z) || 1;
+          ux = (el.wallEnd.x - el.wallStart.x) / wL;
+          uz = (el.wallEnd.z - el.wallStart.z) / wL;
+        }
+        const nx = -uz;
+        const nz = ux;
+        const hx = sx(el.centroid.x - ux * rWorld * 0.5);
+        const hy = sy(el.centroid.z - uz * rWorld * 0.5);
+        const exClosed = hx + ux * rPx;
+        const eyClosed = hy - uz * rPx;
+        const exOpen = hx + nx * rPx;
+        const eyOpen = hy - nz * rPx;
         svgParts.push(
-          `<circle cx="${sx(el.centroid.x).toFixed(1)}" cy="${sy(el.centroid.z).toFixed(1)}" r="${rPx.toFixed(1)}" fill="none" stroke="#92400e" stroke-width="0.7" stroke-dasharray="2,2" />`
+          `<line x1="${hx.toFixed(1)}" y1="${hy.toFixed(1)}" x2="${exOpen.toFixed(1)}" y2="${eyOpen.toFixed(1)}" stroke="#92400e" stroke-width="1.0" />` +
+            `<path d="M ${exClosed.toFixed(1)} ${eyClosed.toFixed(1)} A ${rPx.toFixed(1)} ${rPx.toFixed(1)} 0 0 0 ${exOpen.toFixed(1)} ${eyOpen.toFixed(1)}" fill="none" stroke="#92400e" stroke-width="0.7" stroke-dasharray="2,2" />`
         );
       } else if (el.category === 'IfcWindow') {
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#bae6fd', '#0369a1', 'OPENINGS', 1.3);
@@ -202,7 +225,7 @@ export function generateBimSheet(
       } else if (el.category === 'IfcWindow') {
         drawRect(u1, v1, u2, v2, '#bae6fd', '#0369a1', 'OPENINGS', 1.2);
       } else if (el.category === 'IfcRoof') {
-        if (el.roofStyle === 'gable') {
+        if (el.roofStyle === 'gable' && isEastWest) {
           const midU = (u1 + u2) * 0.5;
           const ridgeV = v1 + (el.roofPitchHeight ?? 1.8);
           svgParts.push(

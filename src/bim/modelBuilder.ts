@@ -1,6 +1,6 @@
 import type { AnalysisResults, Frame, GridSettings, Joint, Material, Section, Slab } from '../types';
 import type { FoundationReport } from '../lib/foundationEngine';
-import type { BBSRecord } from '../lib/projectReportEngine';
+import { computePileCapPlans, type BBSRecord } from '../lib/projectReportEngine';
 import { getSectionProperties3D } from '../lib/designEngine';
 import { groupShearWallPanels } from '../lib/lateralSystemGenerator';
 import {
@@ -249,6 +249,7 @@ export interface BuildBimModelInput {
   gridSettings: GridSettings;
   fdnReport?: FoundationReport | null;
   footingDepthMm?: number;
+  footingConcreteGrade?: number;
   archElements?: BimArchElement[];
   importedElements?: BimElement[];
   bimMaterials?: BimLibraryMaterial[];
@@ -277,6 +278,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     gridSettings,
     fdnReport,
     footingDepthMm = 450,
+    footingConcreteGrade,
     archElements = [],
     importedElements = [],
     bimMaterials = DEFAULT_BIM_MATERIALS,
@@ -301,11 +303,42 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     if (pts.length < 3) return sum;
     return sum + polygonAreaXZ(pts.map((p) => ({ x: p.x, z: p.z || 0 })));
   }, 0);
+  const fdnConcreteGrade =
+    footingConcreteGrade ??
+    materials.find((m) => m.type === 'Concrete' && !/shear\s*wall/i.test(m.name))?.f_yield_or_c ??
+    materials.find((m) => m.type === 'Concrete')?.f_yield_or_c ??
+    25;
+  const isFdnBbsRow = (member: string) =>
+    !member.startsWith('Slab ') &&
+    !member.startsWith('Shear Wall ') &&
+    /(footing|foundation|raft|\bmat\b|\bpile|pilecap|strip|\bpad\b|retaining\s*wall|retainingwall|combined|strap|sloped|starter\s*dowel)/i.test(member);
+  const isPileCageBbsRow = (member: string) =>
+    !member.startsWith('Slab ') &&
+    !member.startsWith('Shear Wall ') &&
+    !/pile\s*cap|starter\s*dowel/i.test(member) &&
+    /\bpiles?\b|\bbored\b/i.test(member);
   const fdnBbsTotalWeightKg = bbsRows
-    .filter((r) => /footing|foundation|raft|pile|strip/i.test(r.member))
+    .filter((r) => isFdnBbsRow(r.member))
     .reduce((s, r) => s + r.totalWeight, 0);
+  const pileCageBbsRow = bbsRows.find((r) => isPileCageBbsRow(r.member));
+  const pileCageBbsWeightKg = bbsRows
+    .filter((r) => isPileCageBbsRow(r.member))
+    .reduce((s, r) => s + r.totalWeight, 0);
+  const pileCapAndDowelBbsWeightKg = Math.max(0, fdnBbsTotalWeightKg - pileCageBbsWeightKg);
   const slabMainBbsRow = bbsRows.find((r) => r.member.startsWith('Slab Panels'));
-  const fdnMainBbsRow = bbsRows.find((r) => /footing|foundation|raft|strip/i.test(r.member));
+  const fdnMainBbsRow = bbsRows.find((r) => isFdnBbsRow(r.member) && !isPileCageBbsRow(r.member)) ?? bbsRows.find((r) => isFdnBbsRow(r.member));
+  const swBbsByStory = new Map<string, { weightKg: number; spec?: string }>();
+  for (const r of bbsRows) {
+    const swm = r.member.match(/^Shear Wall Story (\S+)\s+/i);
+    if (!swm) continue;
+    const key = swm[1];
+    const cur = swBbsByStory.get(key) || { weightKg: 0, spec: undefined };
+    cur.weightKg += r.totalWeight;
+    if (!cur.spec && /vertical/i.test(r.member)) {
+      cur.spec = `T${r.dia} ${r.spacingOrCount}`;
+    }
+    swBbsByStory.set(key, cur);
+  }
   const fdnElementCount = Math.max(
     1,
     fdnReport
@@ -313,7 +346,9 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         ? fdnReport.isolated.designs.length
         : fdnReport.selectedType === 'Strip'
           ? fdnReport.strip.designs.length
-          : 1
+          : fdnReport.selectedType === 'Pile'
+            ? Math.max(1, fdnReport.isolated.designs.length || joints.filter((j) => j.support && j.support !== 'Free').length)
+            : 1
       : 1
   );
   const archOverrideById = new Map<string, BimArchElement>(archElements.map((a) => [a.id, a]));
@@ -493,8 +528,10 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     const storey = findNearestStorey(refElev);
     const areaM2 = props ? props.A : w * d;
     const volumeM3 = areaM2 * lengthM;
-    const weightKg = volumeM3 * ((mat?.unitWeight ?? (matType === 'Steel' ? 78.5 : 25.0)) * 1000) / 9.81;
-    const weightKgExact = Number.isFinite(weightKg) && weightKg > 0 ? weightKg : volumeM3 * (matType === 'Steel' ? 7850 : 2500);
+    const defaultDensity = matType === 'Steel' ? 7850 : 2500;
+    // Match IS 875 / projectReportEngine unit conversion (kN/m³ with g = 10 m/s² -> 25 -> 2500, 78.5 -> 7850 kg/m³)
+    const weightKg = mat?.unitWeight && mat.unitWeight > 0 ? volumeM3 * (mat.unitWeight * 100) : volumeM3 * defaultDensity;
+    const weightKgExact = Number.isFinite(weightKg) && weightKg > 0 ? weightKg : volumeM3 * defaultDensity;
     const ff = results.isAnalyzed ? results.frameForces[f.id] : undefined;
     const design = ff?.design;
     const bbox = memberBbox(start, end, w, d);
@@ -685,7 +722,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
           discipline: 'Foundation',
           storeyId: baseStorey.id,
           storeyElevation: baseStorey.elevation,
-          materialName: 'M25 Foundation Concrete',
+          materialName: `M${fdnConcreteGrade} Foundation Concrete`,
           materialType: 'Concrete',
           colorHex: CATEGORY_COLORS.IfcFooting,
           source: 'foundation',
@@ -724,6 +761,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
             areaM2: side * side,
             volumeM3: side * side * depthM,
             weightKg: side * side * depthM * 2500,
+            perimeterM: 4 * side,
           },
         };
         baseStorey.elementIds.push(el.id);
@@ -756,7 +794,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
           discipline: 'Foundation',
           storeyId: baseStorey.id,
           storeyElevation: baseStorey.elevation,
-          materialName: 'M25 Foundation Concrete',
+          materialName: `M${fdnConcreteGrade} Foundation Concrete`,
           materialType: 'Concrete',
           colorHex: CATEGORY_COLORS.IfcFooting,
           source: 'foundation',
@@ -790,7 +828,12 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
               },
             },
           ],
-          quantities: { areaM2: sd.area, volumeM3: sd.concreteVol, weightKg: sd.concreteVol * 2500 },
+          quantities: {
+            areaM2: sd.area,
+            volumeM3: sd.concreteVol,
+            weightKg: sd.concreteVol * 2500,
+            perimeterM: 2 * (sd.length + sd.widthProvided),
+          },
         };
         baseStorey.elementIds.push(el.id);
         elements.push(el);
@@ -814,7 +857,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         discipline: 'Foundation',
         storeyId: baseStorey.id,
         storeyElevation: baseStorey.elevation,
-        materialName: 'M25 Raft Concrete',
+        materialName: `M${fdnConcreteGrade} Raft Concrete`,
         materialType: 'Concrete',
         colorHex: '#92400e',
         source: 'foundation',
@@ -825,16 +868,17 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         centroid: { x: cx, y: -depthM * 0.5, z: cz },
         loadBearing: true,
         fireRating: 'REI 180',
-        designStatus: r.sbcStatus === 'PASS' ? 'Pass' : 'Fail',
+        designStatus: (r.overallStatus ?? r.sbcStatus) === 'PASS' ? 'Pass' : 'Fail',
         propertySets: [
           {
             name: 'Pset_FootingCommon',
             properties: {
-              PredefinedType: 'STRIP_FOOTING',
+              PredefinedType: 'USERDEFINED',
+              ObjectType: 'MAT_FOOTING',
               FoundationType: 'RAFT_MAT',
               LoadBearing: true,
               SoilPressureKPa: Number(r.actualPressure.toFixed(1)),
-              Status: r.sbcStatus,
+              Status: r.overallStatus ?? r.sbcStatus,
             },
           },
           {
@@ -847,10 +891,146 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
             },
           },
         ],
-        quantities: { areaM2: r.area, volumeM3: r.concreteVol, weightKg: r.concreteVol * 2500 },
+        quantities: {
+          areaM2: r.area,
+          volumeM3: r.concreteVol,
+          weightKg: r.concreteVol * 2500,
+          perimeterM: 2 * (r.length + r.width),
+        },
       };
       baseStorey.elementIds.push(el.id);
       elements.push(el);
+    } else if (fdnReport.selectedType === 'Pile' && !archElements.some((a) => a.kind === 'pile' && a.pileCenter)) {
+      const supportPts = joints.filter((j) => j.support && j.support !== 'Free');
+      const pilePlans = computePileCapPlans(fdnReport, footingDepthMm, supportPts);
+      const pileGrade = Math.max(25, fdnConcreteGrade);
+      for (const pp of pilePlans) {
+        const capCenter: Vec3 = { x: pp.x, y: -pp.capDepthM * 0.5, z: pp.z };
+        const capBbox: Aabb3 = {
+          min: { x: pp.x - pp.capLenM * 0.5, y: -pp.capDepthM, z: pp.z - pp.capWidM * 0.5 },
+          max: { x: pp.x + pp.capLenM * 0.5, y: 0, z: pp.z + pp.capWidM * 0.5 },
+        };
+        const capEl: BimElement = {
+          id: `BIM_PCAP_${pp.jointId}`,
+          globalId: generateIfcGlobalId(`PILE_CAP:${pp.jointId}`),
+          name: `Pile Cap PC_${pp.jointId} (${pp.capLenM.toFixed(1)}×${pp.capWidM.toFixed(1)}m, ${pp.numPiles}P)`,
+          tag: `PC_${pp.jointId}`,
+          category: 'IfcFooting',
+          discipline: 'Foundation',
+          storeyId: baseStorey.id,
+          storeyElevation: baseStorey.elevation,
+          materialName: `M${fdnConcreteGrade} Pile Cap Concrete`,
+          materialType: 'Concrete',
+          colorHex: CATEGORY_COLORS.IfcFooting,
+          source: 'foundation',
+          linkedJointId: pp.jointId,
+          geomType: 'box',
+          boxCenter: capCenter,
+          boxSize: { x: pp.capLenM, y: pp.capDepthM, z: pp.capWidM },
+          bbox: capBbox,
+          centroid: capCenter,
+          loadBearing: true,
+          fireRating: 'REI 180',
+          designStatus: pp.status === 'PASS' ? 'Pass' : 'Fail',
+          propertySets: [
+            {
+              name: 'Pset_FootingCommon',
+              properties: {
+                PredefinedType: 'PILE_CAP',
+                LoadBearing: true,
+                ServiceLoadKN: Number(pp.P.toFixed(1)),
+                PileCount: pp.numPiles,
+                Status: pp.status,
+              },
+            },
+            {
+              name: 'Qto_FootingBaseQuantities',
+              properties: {
+                Length: Number(pp.capLenM.toFixed(2)),
+                Width: Number(pp.capWidM.toFixed(2)),
+                Height: Number(pp.capDepthM.toFixed(3)),
+                GrossVolume: Number(pp.capConcreteVolM3.toFixed(3)),
+              },
+            },
+          ],
+          quantities: {
+            areaM2: pp.capAreaM2,
+            volumeM3: pp.capConcreteVolM3,
+            weightKg: pp.capConcreteVolM3 * 2500,
+            perimeterM: pp.capPerimM,
+          },
+        };
+        baseStorey.elementIds.push(capEl.id);
+        elements.push(capEl);
+
+        const rPile = pp.pileDiaM * 0.5;
+        const singlePileVol = Math.PI * rPile * rPile * pp.pileLenM;
+        pp.pileOffsets.forEach((off, idx) => {
+          const px = pp.x + off.dx;
+          const pz = pp.z + off.dz;
+          const pileTopY = -pp.capDepthM;
+          const pileBotY = pileTopY - pp.pileLenM;
+          const pileCenter: Vec3 = { x: px, y: pileTopY, z: pz };
+          const pileBbox: Aabb3 = {
+            min: { x: px - rPile, y: pileBotY, z: pz - rPile },
+            max: { x: px + rPile, y: pileTopY, z: pz + rPile },
+          };
+          const pileEl: BimElement = {
+            id: `BIM_PILE_${pp.jointId}_${idx + 1}`,
+            globalId: generateIfcGlobalId(`PILE:${pp.jointId}:${idx + 1}`),
+            name: `Bored Pile P_${pp.jointId}_${idx + 1} (Ø${Math.round(pp.pileDiaM * 1000)}×${pp.pileLenM.toFixed(1)}m)`,
+            tag: `P_${pp.jointId}_${idx + 1}`,
+            category: 'IfcPile',
+            discipline: 'Foundation',
+            storeyId: baseStorey.id,
+            storeyElevation: baseStorey.elevation,
+            materialName: `M${pileGrade} Bored Cast-in-Situ Concrete`,
+            materialType: 'Concrete',
+            colorHex: CATEGORY_COLORS.IfcPile,
+            source: 'foundation',
+            linkedJointId: pp.jointId,
+            geomType: 'pile',
+            pileCenter,
+            pileDiameter: pp.pileDiaM,
+            pileLength: pp.pileLenM,
+            boxCenter: { x: px, y: (pileTopY + pileBotY) * 0.5, z: pz },
+            boxSize: { x: pp.pileDiaM, y: pp.pileLenM, z: pp.pileDiaM },
+            bbox: pileBbox,
+            centroid: { x: px, y: (pileTopY + pileBotY) * 0.5, z: pz },
+            loadBearing: true,
+            fireRating: 'REI 180',
+            designStatus: pp.status === 'PASS' ? 'Pass' : 'Fail',
+            propertySets: [
+              {
+                name: 'Pset_PileCommon',
+                properties: {
+                  PredefinedType: 'BORED',
+                  DiameterMm: Math.round(pp.pileDiaM * 1000),
+                  LengthM: Number(pp.pileLenM.toFixed(2)),
+                  LoadBearing: true,
+                  Status: pp.status,
+                },
+              },
+              {
+                name: 'Qto_PileBaseQuantities',
+                properties: {
+                  Length: Number(pp.pileLenM.toFixed(2)),
+                  CrossSectionArea: Number((Math.PI * rPile * rPile).toFixed(4)),
+                  GrossVolume: Number(singlePileVol.toFixed(3)),
+                },
+              },
+            ],
+            quantities: {
+              lengthM: pp.pileLenM,
+              areaM2: Math.PI * pp.pileDiaM * pp.pileLenM,
+              volumeM3: singlePileVol,
+              weightKg: singlePileVol * 2500,
+            },
+          };
+          baseStorey.elementIds.push(pileEl.id);
+          elements.push(pileEl);
+        });
+      }
     }
   }
 
@@ -1107,7 +1287,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const asmProps = asm ? computeAssemblyProps(asm, bimMaterials) : null;
       const isInsulatedMetalRoof = a.assemblyId === 'ASM_ROOF_INSUL' || (!asm && style === 'gable');
       const roofWeightKg = asmProps
-        ? Number((((asmProps.arealWeightKNm2 * 1000) / 9.81) * roofArea).toFixed(1))
+        ? Number((asmProps.arealWeightKNm2 * 100 * roofArea).toFixed(1))
         : Number((vol * (isInsulatedMetalRoof ? 250 : 2400)).toFixed(1));
       const bbox: Aabb3 = {
         min: { x: minX, y: a.storeyElevation, z: minZ },
@@ -1448,6 +1628,25 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
   const fabCounters = new Map<string, number>();
   const assetCounters = new Map<string, number>();
 
+  // Precompute story shear-wall volume & total pile/cap counts for exact LOD 400 BBS distribution
+  const swVolByStory = new Map<string, number>();
+  let totalFootingVolForBbs = 0;
+  let totalPileVolForBbs = 0;
+  let footingElCountForBbs = 0;
+  for (const e of elements) {
+    if (e.category === 'IfcWall' && e.discipline === 'Structural' && e.tag?.startsWith('SW_')) {
+      const sk = e.tag.split('_')[1] || 'All';
+      swVolByStory.set(sk, (swVolByStory.get(sk) || 0) + (e.quantities.volumeM3 || 0));
+    } else if (e.category === 'IfcFooting' && e.materialType === 'Concrete') {
+      footingElCountForBbs++;
+      totalFootingVolForBbs += e.quantities.volumeM3 || 0;
+    } else if (e.category === 'IfcPile' && e.materialType === 'Concrete') {
+      totalPileVolForBbs += e.quantities.volumeM3 || 0;
+    }
+  }
+  const hasSeparatePileEls = totalPileVolForBbs > 0;
+  const effFdnElCount = Math.max(footingElCountForBbs, fdnElementCount);
+
   for (const el of elements) {
     el.lodLevel = targetLod;
 
@@ -1457,7 +1656,14 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         el.phase = '1-Foundation'; el.phaseOrder = 1;
       } else if (el.discipline === 'Structural' && el.storeyElevation <= 0.05 && el.category === 'IfcBeam') {
         el.phase = '2-Substructure'; el.phaseOrder = 2;
-      } else if (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcMember' || el.category === 'IfcSlab' || el.category === 'IfcStair') {
+      } else if (
+        el.category === 'IfcColumn' ||
+        el.category === 'IfcBeam' ||
+        el.category === 'IfcMember' ||
+        el.category === 'IfcSlab' ||
+        el.category === 'IfcStair' ||
+        (el.category === 'IfcWall' && el.discipline === 'Structural')
+      ) {
         el.phase = '3-Superstructure'; el.phaseOrder = 3;
       } else if (el.category === 'IfcWall' || el.category === 'IfcCurtainWall' || el.category === 'IfcRoof') {
         el.phase = '4-Envelope'; el.phaseOrder = 4;
@@ -1487,7 +1693,16 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
 
       if (el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam' || el.category === 'IfcSlab' || el.category === 'IfcFooting' || el.category === 'IfcPile' || el.category === 'IfcStair' || el.category === 'IfcWall')) {
         let exactRebarFound = false;
-        if (el.linkedFrameId && bbsRows.length > 0) {
+        if (el.category === 'IfcWall' && el.discipline === 'Structural' && el.tag?.startsWith('SW_') && swBbsByStory.size > 0) {
+          const sk = el.tag.split('_')[1] || 'All';
+          const swBbs = swBbsByStory.get(sk);
+          const storyVol = swVolByStory.get(sk) || 0;
+          if (swBbs && swBbs.weightKg > 0 && storyVol > 0) {
+            rebarKg = Number(((vol / storyVol) * swBbs.weightKg).toFixed(1));
+            exactRebarFound = true;
+            if (swBbs.spec) mainBarSpec = swBbs.spec;
+          }
+        } else if (el.linkedFrameId && bbsRows.length > 0) {
           const matchingRows = bbsRows.filter(
             (r) => r.member.startsWith(`${el.linkedFrameId} `) || r.member.startsWith(`${el.linkedFrameId} (`)
           );
@@ -1511,9 +1726,18 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
           exactRebarFound = true;
           if (slabMainBbsRow) mainBarSpec = `T${slabMainBbsRow.dia} @ ${slabMainBbsRow.spacingOrCount}`;
         } else if (el.category === 'IfcFooting' && fdnBbsTotalWeightKg > 0) {
-          rebarKg = Number((fdnBbsTotalWeightKg / fdnElementCount).toFixed(1));
+          const targetFtgKg = hasSeparatePileEls && pileCageBbsWeightKg > 0 ? pileCapAndDowelBbsWeightKg : fdnBbsTotalWeightKg;
+          const share = totalFootingVolForBbs > 0 ? vol / totalFootingVolForBbs : 1 / effFdnElCount;
+          if (targetFtgKg > 0) {
+            rebarKg = Number((targetFtgKg * share).toFixed(1));
+            exactRebarFound = true;
+            if (fdnMainBbsRow) mainBarSpec = `T${fdnMainBbsRow.dia} @ ${fdnMainBbsRow.spacingOrCount}`;
+          }
+        } else if (el.category === 'IfcPile' && pileCageBbsWeightKg > 0 && totalPileVolForBbs > 0) {
+          const share = vol / totalPileVolForBbs;
+          rebarKg = Number((pileCageBbsWeightKg * share).toFixed(1));
           exactRebarFound = true;
-          if (fdnMainBbsRow) mainBarSpec = `T${fdnMainBbsRow.dia} @ ${fdnMainBbsRow.spacingOrCount}`;
+          if (pileCageBbsRow) mainBarSpec = `T${pileCageBbsRow.dia} (${pileCageBbsRow.spacingOrCount})`;
         }
 
         if (!exactRebarFound) {
@@ -1648,7 +1872,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     else if (el.source === 'imported') importedCount++;
 
     if (el.materialType === 'Concrete') totalConcreteM3 += el.quantities.volumeM3 || 0;
-    if (el.materialType === 'Steel') totalSteelKg += el.quantities.weightKg || 0;
+    if (el.materialType === 'Steel' && el.category !== 'IfcRoof') totalSteelKg += el.quantities.weightKg || 0;
     if (el.category === 'IfcSlab') totalGrossFloorAreaM2 += el.quantities.areaM2 || 0;
 
     // Fallback embodied carbon & cost rollups when element wasn't linked to a layered assembly

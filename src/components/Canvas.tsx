@@ -1828,12 +1828,48 @@ export default function Canvas({
       }
       return bestOn || bestOff;
     };
+    const pointInQuad = (
+      pt: { x: number; y: number },
+      a: { x: number; y: number },
+      b: { x: number; y: number },
+      c: { x: number; y: number },
+      d: { x: number; y: number }
+    ): boolean => {
+      const poly = [a, b, c, d];
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i].x, yi = poly[i].y;
+        const xj = poly[j].x, yj = poly[j].y;
+        const intersect = (yi > pt.y) !== (yj > pt.y) && pt.x < ((xj - xi) * (pt.y - yi)) / ((yj - yi) || 1e-9) + xi;
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    };
+
     const pickFrame = (threshold: number): Frame | null => {
+      const { panels: pickSwPanels, frameIds: pickSwFrameIds } = groupShearWallPanels(frames, joints, sections);
+      // 1. Hit-test solid shear wall polygons first (never hidden X-diagonal struts)
+      for (const panel of pickSwPanels) {
+        const pBI = toScreen3D(panel.bI.x, panel.bI.y, panel.bI.z || 0);
+        const pBJ = toScreen3D(panel.bJ.x, panel.bJ.y, panel.bJ.z || 0);
+        const pTJ = toScreen3D(panel.tJ.x, panel.tJ.y, panel.tJ.z || 0);
+        const pTI = toScreen3D(panel.tI.x, panel.tI.y, panel.tI.z || 0);
+        const hitWall = viewpoint === 'Top'
+          ? distToSegment({ x: clickX, y: clickY }, pBI, pBJ) < Math.max(threshold, panel.thicknessM * scale * 0.6)
+          : pointInQuad({ x: clickX, y: clickY }, pBI, pBJ, pTJ, pTI) ||
+            distToSegment({ x: clickX, y: clickY }, pBI, pBJ) < 5 ||
+            distToSegment({ x: clickX, y: clickY }, pTI, pTJ) < 5;
+        if (hitWall) {
+          const rep = frames.find((f) => f.id === panel.frameIds[0]);
+          if (rep) return rep;
+        }
+      }
       let bestOn: Frame | null = null;
       let bestOnDist = threshold;
       let bestOff: Frame | null = null;
       let bestOffDist = threshold;
       for (const f of frames) {
+        if (pickSwFrameIds.has(f.id)) continue;
         const nodeI = jointById.get(f.nodeI);
         const nodeJ = jointById.get(f.nodeJ);
         if (!nodeI || !nodeJ) continue;
@@ -2140,21 +2176,45 @@ export default function Canvas({
     }
 
     // Interactive member hover hit-test (live highlight + floating P-M/LTB tooltip)
+    const { panels: hoverSwPanels, frameIds: hoverSwFrameIds } = groupShearWallPanels(frames, joints, sections);
     let bestId: string | null = null;
     let bestDist = 11;
-    for (const f of frames) {
-      const nI = jointById.get(f.nodeI);
-      const nJ = jointById.get(f.nodeJ);
-      if (!nI || !nJ) continue;
-      const pI = toScreen3D(nI.x, nI.y, nI.z || 0);
-      const pJ = toScreen3D(nJ.x, nJ.y, nJ.z || 0);
-      const isVert = Math.abs(nI.x - nJ.x) < 0.05 && Math.abs((nI.z || 0) - (nJ.z || 0)) < 0.05;
-      const d = (viewpoint === 'Top' && isVert)
-        ? Math.hypot(pI.x - x, pI.y - y)
-        : distToSegment({ x, y }, pI, pJ);
-      if (d < bestDist) {
-        bestDist = d;
-        bestId = f.id;
+    for (const panel of hoverSwPanels) {
+      const pBI = toScreen3D(panel.bI.x, panel.bI.y, panel.bI.z || 0);
+      const pBJ = toScreen3D(panel.bJ.x, panel.bJ.y, panel.bJ.z || 0);
+      const pTJ = toScreen3D(panel.tJ.x, panel.tJ.y, panel.tJ.z || 0);
+      const pTI = toScreen3D(panel.tI.x, panel.tI.y, panel.tI.z || 0);
+      const poly = [pBI, pBJ, pTJ, pTI];
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-9) + xi) inside = !inside;
+      }
+      const hitWall = viewpoint === 'Top'
+        ? distToSegment({ x, y }, pBI, pBJ) < Math.max(9, panel.thicknessM * scale * 0.6)
+        : inside;
+      if (hitWall) {
+        bestId = panel.frameIds[0];
+        bestDist = 0;
+        break;
+      }
+    }
+    if (!bestId) {
+      for (const f of frames) {
+        if (hoverSwFrameIds.has(f.id)) continue;
+        const nI = jointById.get(f.nodeI);
+        const nJ = jointById.get(f.nodeJ);
+        if (!nI || !nJ) continue;
+        const pI = toScreen3D(nI.x, nI.y, nI.z || 0);
+        const pJ = toScreen3D(nJ.x, nJ.y, nJ.z || 0);
+        const isVert = Math.abs(nI.x - nJ.x) < 0.05 && Math.abs((nI.z || 0) - (nJ.z || 0)) < 0.05;
+        const d = (viewpoint === 'Top' && isVert)
+          ? Math.hypot(pI.x - x, pI.y - y)
+          : distToSegment({ x, y }, pI, pJ);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = f.id;
+        }
       }
     }
     if (bestId !== hoveredFrameId) setHoveredFrameId(bestId);
@@ -2555,7 +2615,7 @@ export default function Canvas({
               style={{ left: Math.max(8, leftPx), top: topPx }}
             >
               <div className="flex items-center justify-between gap-2 font-bold">
-                <span className="font-mono truncate">{hf.id} · {hf.type}</span>
+                <span className="font-mono truncate">{hf.id} · {hf.id.startsWith('SW_') ? 'Shear Wall' : hf.type}</span>
                 {hDes && (
                   <span className={`px-1 rounded text-[9px] font-mono ${isFail ? 'bg-rose-600 text-white' : 'bg-emerald-600/90 text-white'}`}>
                     {isFail ? 'FAIL' : 'PASS'} {Number.isFinite(hDes.ratio) ? hDes.ratio.toFixed(2) : '—'}
@@ -2590,7 +2650,7 @@ export default function Canvas({
         return (
           <div className={`absolute top-28 xl:top-16 right-4 z-20 w-64 rounded border px-3 py-2 text-[10px] shadow-xl pointer-events-auto ${isFail ? 'bg-rose-950/95 border-rose-500 text-rose-50' : 'bg-slate-900/95 border-slate-600 text-slate-100'}`}>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold font-mono">{sf.id} ({sf.type})</span>
+              <span className="font-bold font-mono">{sf.id} ({sf.id.startsWith('SW_') ? 'Shear Wall' : sf.type})</span>
               <button type="button" onClick={() => setSelectedFrameId(null)} className="text-slate-300 hover:text-white cursor-pointer font-bold">×</button>
             </div>
             <div className="text-slate-300 text-[9.5px] truncate">{sSec?.name}</div>
@@ -2628,7 +2688,21 @@ export default function Canvas({
       {viewMode === 'Design' && results.isAnalyzed && (() => {
         const counts = { cyan: 0, green: 0, yellow: 0, orange: 0, fail: 0 };
         const failIds: string[] = [];
+        const { panels: legendSwPanels, frameIds: legendSwIds } = groupShearWallPanels(frames, joints, sections);
+        for (const panel of legendSwPanels) {
+          const dA = results.frameForces[panel.frameIds[0]]?.design;
+          const dB = results.frameForces[panel.frameIds[1]]?.design;
+          if (!dA && !dB) continue;
+          const govRatio = Math.max(dA?.ratio ?? 0, dB?.ratio ?? 0);
+          const isFail = dA?.status === 'Fail' || dB?.status === 'Fail' || govRatio > 1.0;
+          if (isFail) { counts.fail++; failIds.push(panel.frameIds[0]); }
+          else if (govRatio > 0.90) counts.orange++;
+          else if (govRatio > 0.70) counts.yellow++;
+          else if (govRatio > 0.50) counts.green++;
+          else counts.cyan++;
+        }
         for (const f of frames) {
+          if (legendSwIds.has(f.id)) continue;
           const d = results.frameForces[f.id]?.design;
           if (!d) continue;
           if (d.status === 'Fail' || d.ratio > 1.0) { counts.fail++; failIds.push(f.id); }

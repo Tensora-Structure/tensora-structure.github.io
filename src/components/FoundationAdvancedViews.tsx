@@ -61,6 +61,7 @@ import {
   type FoundationScene3D,
   type RaftPile3D,
 } from './FoundationViewport3D';
+import type { AnalysisResults, SingleCaseResult } from '../types';
 
 // ---------------------------------------------------------------------------
 // SHARED TYPES, FORMATTERS & COLOR RAMPS
@@ -88,6 +89,7 @@ export interface FoundationTakeoffPayload {
 
 export interface PiledRaftViewProps {
   initialColumns: RaftColumnLoad[];
+  results?: AnalysisResults;
   fck?: number;
   fy?: number;
   depthMm?: number;
@@ -557,6 +559,7 @@ function generateAutoPileGrid(
 
 export function PiledRaftView({
   initialColumns,
+  results,
   fck = 30,
   fy = 500,
   depthMm = 700,
@@ -732,40 +735,89 @@ export function PiledRaftView({
     setRunningEnv(true);
     window.setTimeout(() => {
       try {
-        const makeComboCols = (
-          dlF: number,
-          llF: number,
-          eqSign: -1 | 0 | 1
-        ): RaftColumnLoad[] => {
-          const halfL = Math.max(1, L_m / 2);
-          return columns.map((c) => {
-            const pDL = 0.65 * c.P_kN;
-            const pLL = 0.35 * c.P_kN;
-            const mBaseX = c.Mx_kNm ?? 0;
-            const mBaseZ = c.Mz_kNm ?? 0;
-            // Representative lateral EQx overturning push-pull + column shear moment
-            const eqPush = eqSign * 0.14 * c.P_kN * (c.x_m / halfL);
-            const eqMx = eqSign * 0.08 * c.P_kN;
-            return {
-              ...c,
-              P_kN: Math.max(0, dlF * pDL + llF * pLL + eqPush),
-              Mx_kNm: dlF * 0.65 * mBaseX + llF * 0.35 * mBaseX + eqMx,
-              Mz_kNm: dlF * 0.65 * mBaseZ + llF * 0.35 * mBaseZ,
-              Pu_kN: Math.max(0, dlF * pDL + llF * pLL + eqPush),
-              Mux_kNm: dlF * 0.65 * mBaseX + llF * 0.35 * mBaseX + eqMx,
-              Muz_kNm: dlF * 0.65 * mBaseZ + llF * 0.35 * mBaseZ,
-            };
+        // Read real concurrent combinations from solver3D results.caseResults (exclude CASE_* and ENVELOPE)
+        const realCombos: RaftLoadCombo[] = [];
+        if (results?.isAnalyzed && results.caseResults) {
+          const entries = (Object.values(results.caseResults) as SingleCaseResult[]).filter((cr) => {
+            const id = cr.caseOrComboId || '';
+            const k = id.toLowerCase();
+            return !id.startsWith('CASE_') && !k.startsWith('case_') && id !== 'ENVELOPE' && k !== 'envelope';
           });
-        };
+          for (const cr of entries) {
+            const id = cr.caseOrComboId;
+            const name = cr.label || id;
+            const isSLS = Boolean(cr.isServiceability);
+            const factorMatch = id.match(/1\.\d+/) || name.match(/1\.\d+/);
+            const inferredUlsFactor = factorMatch ? clamp(Number(factorMatch[0]), 1.0, 2.0) : 1.5;
+            const matchedCols: RaftColumnLoad[] = [];
+            for (const c of columns) {
+              const r = cr.reactions[c.id];
+              if (!r) continue;
+              const fyVal = Number.isFinite(r.fy) ? r.fy : 0;
+              const mX = Number.isFinite(r.mz || 0) ? (r.mz || 0) : 0;
+              const mZ = Number.isFinite(r.mx || 0) ? -(r.mx || 0) : 0;
+              if (isSLS) {
+                matchedCols.push({
+                  ...c,
+                  P_kN: fyVal,
+                  Mx_kNm: mX,
+                  Mz_kNm: mZ,
+                  Pu_kN: fyVal * 1.5,
+                  Mux_kNm: mX * 1.5,
+                  Muz_kNm: mZ * 1.5,
+                });
+              } else {
+                matchedCols.push({
+                  ...c,
+                  P_kN: fyVal / inferredUlsFactor,
+                  Mx_kNm: mX / inferredUlsFactor,
+                  Mz_kNm: mZ / inferredUlsFactor,
+                  Pu_kN: fyVal,
+                  Mux_kNm: mX,
+                  Muz_kNm: mZ,
+                });
+              }
+            }
+            if (matchedCols.length > 0) {
+              realCombos.push({
+                id,
+                name,
+                isSLS,
+                isLateral: /eq|el|wl|wind|seismic/i.test(`${id} ${name}`),
+                columns: matchedCols,
+              });
+            }
+          }
+        }
 
-        const combos: RaftLoadCombo[] = [
-          { id: 'SLS-G', name: '1.0 (DL+LL)', isSLS: true, isLateral: false, columns: makeComboCols(1.0, 1.0, 0) },
-          { id: 'ULS-G', name: '1.5 (DL+LL)', isSLS: false, isLateral: false, columns: makeComboCols(1.5, 1.5, 0) },
-          { id: 'SLS-EQ+', name: '1.0 DL+EQx', isSLS: true, isLateral: true, columns: makeComboCols(1.0, 0.0, 1) },
-          { id: 'SLS-EQ-', name: '1.0 DL-EQx', isSLS: true, isLateral: true, columns: makeComboCols(1.0, 0.0, -1) },
-          { id: 'ULS-EQ+', name: '1.2 (DL+LL+EQx)', isSLS: false, isLateral: true, columns: makeComboCols(1.2, 1.2, 1) },
-          { id: 'ULS-EQ-', name: '1.2 (DL+LL-EQx)', isSLS: false, isLateral: true, columns: makeComboCols(1.2, 1.2, -1) },
-        ];
+        // If no analyzed caseResults match the columns, envelope only the current user-entered column load set (no fabricated EQ combos)
+        const combos: RaftLoadCombo[] =
+          realCombos.length > 0
+            ? realCombos
+            : [
+                {
+                  id: 'ACTIVE-SLS',
+                  name: 'Active Column Set (SLS)',
+                  isSLS: true,
+                  isLateral: false,
+                  columns: columns.map((c) => ({ ...c })),
+                },
+                {
+                  id: 'ACTIVE-ULS',
+                  name: 'Active Column Set (1.5× ULS)',
+                  isSLS: false,
+                  isLateral: false,
+                  columns: columns.map((c) => ({
+                    ...c,
+                    P_kN: c.Pu_kN ?? c.P_kN * 1.5,
+                    Mx_kNm: c.Mux_kNm ?? (c.Mx_kNm ?? 0) * 1.5,
+                    Mz_kNm: c.Muz_kNm ?? (c.Mz_kNm ?? 0) * 1.5,
+                    Pu_kN: c.Pu_kN ?? c.P_kN * 1.5,
+                    Mux_kNm: c.Mux_kNm ?? (c.Mx_kNm ?? 0) * 1.5,
+                    Muz_kNm: c.Muz_kNm ?? (c.Mz_kNm ?? 0) * 1.5,
+                  })),
+                },
+              ];
 
         const envInput: RaftEnvelopeInput = {
           L_m: Math.max(2, L_m),
@@ -950,7 +1002,9 @@ export function PiledRaftView({
       boqRows: buildBasicBoqRows(fck, fy, result.concreteVol, result.rebarWeightKg, result.pileConcreteVol),
       notes: [
         'Coupled hybrid FEM using 4-node ACM Kirchhoff plate elements (3×3 Gauss) with tension-cut-off Winkler soil springs and capped secant pile springs.',
-        envResult ? `Multi-combo envelope active across ${envResult.comboSummaries.length} combinations (IS 456 Table 18 + IS 1893 ±EQx).` : 'Single SLS/ULS load case view.',
+        envResult
+          ? `Multi-combo envelope active across ${envResult.comboSummaries.length} ${results?.isAnalyzed && results.caseResults ? 'concurrent analyzed' : 'active'} combinations.`
+          : 'Single SLS/ULS load case view.',
       ],
       svgHtml: svgRef.current?.outerHTML,
     };

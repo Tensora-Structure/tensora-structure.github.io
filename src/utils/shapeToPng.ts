@@ -1,8 +1,12 @@
 export const shapeToPngBase64 = (
   shapeCode: number,
-  stirrupConfig?: 'circular' | '2L' | '4L' | '6L' | '8L'
+  stirrupConfig?: 'circular' | '2L' | '4L' | '6L' | '8L',
+  memberKind?: 'Beam' | 'Column'
 ): Promise<string> => {
   return new Promise((resolve) => {
+    if (typeof document === 'undefined' || typeof Image === 'undefined') {
+      return resolve('');
+    }
     const strokeColor = '#1e3a8a';
     const innerColor = '#0f766e';
     const sw = 3.5;
@@ -31,7 +35,9 @@ export const shapeToPngBase64 = (
             `<path d="M 24 12 L 76 12 Q 82 12 82 18 L 82 42 Q 82 48 76 48 L 24 48 Q 18 48 18 42 L 18 18 Q 18 12 24 12" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />` +
             `<path d="M 24 12 L 34 22 M 18 18 L 28 28" fill="none" stroke="${strokeColor}" stroke-width="2.8" stroke-linecap="round" />`;
           if (stirrupConfig === '4L') {
-            body += `<polygon points="50,13 80,30 50,47 20,30" fill="none" stroke="${innerColor}" stroke-width="2.2" stroke-dasharray="3,2" />`;
+            body += memberKind === 'Beam'
+              ? `<rect x="37" y="13" width="26" height="34" rx="2" fill="none" stroke="${innerColor}" stroke-width="2.2" stroke-dasharray="3,2" />`
+              : `<polygon points="50,13 80,30 50,47 20,30" fill="none" stroke="${innerColor}" stroke-width="2.2" stroke-dasharray="3,2" />`;
           } else if (stirrupConfig === '6L') {
             body +=
               `<rect x="30" y="13" width="24" height="34" rx="2" fill="none" stroke="${innerColor}" stroke-width="2" stroke-dasharray="3,2" />` +

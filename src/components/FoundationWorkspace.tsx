@@ -221,14 +221,22 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     return sel.includes('sls') || sel.includes('service') || sel.includes('unfactored') ? 1.0 : 1 / 1.5;
   }, [results.selectedCombinationId]);
 
-  const serviceCaseEntries = useMemo<SingleCaseResult[]>(() => {
+  const realCombos = useMemo<SingleCaseResult[]>(() => {
     if (!results.caseResults) return [];
     return (Object.values(results.caseResults) as SingleCaseResult[]).filter((cr) => {
-      const k = (cr.caseOrComboId || '').toLowerCase();
-      const l = (cr.label || '').toLowerCase();
-      return Boolean(cr.isServiceability) || (!k.startsWith('case_') && (k.includes('sls') || k.includes('service') || l.includes('service') || l.includes('1.0 dl')));
+      const id = cr.caseOrComboId || '';
+      const k = id.toLowerCase();
+      return !id.startsWith('CASE_') && !k.startsWith('case_') && id !== 'ENVELOPE' && k !== 'envelope';
     });
   }, [results.caseResults]);
+
+  const serviceCaseEntries = useMemo<SingleCaseResult[]>(() => {
+    return realCombos.filter((cr) => {
+      const k = (cr.caseOrComboId || '').toLowerCase();
+      const l = (cr.label || '').toLowerCase();
+      return Boolean(cr.isServiceability) || k.includes('sls') || k.includes('service') || l.includes('service') || l.includes('1.0 dl');
+    });
+  }, [realCombos]);
 
   const colDimsById = useMemo(() => {
     const map: Record<string, { b: number; h: number }> = {};
@@ -245,38 +253,58 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       let Mz = 0;
       let Hx = 0;
       let Hz = 0;
+      let hasUplift = false;
       if (results.isAnalyzed) {
         if (serviceCaseEntries.length > 0) {
           let best = serviceCaseEntries[0].reactions[j.id];
-          let bestScore = -1;
+          let bestScore = -Infinity;
+          let hasComp = false;
+          let minFy = Infinity;
           for (const sc of serviceCaseEntries) {
             const r = sc.reactions[j.id];
             if (!r) continue;
-            const score = Math.abs(r.fy) + (Math.abs(r.mx || 0) + Math.abs(r.mz || 0)) * 0.5;
-            if (score > bestScore) {
-              bestScore = score;
-              best = r;
+            const fy = Number.isFinite(r.fy) ? r.fy : 0;
+            if (fy < minFy) minFy = fy;
+            if (fy > 0) {
+              hasComp = true;
+              const score = fy + (Math.abs(r.mx || 0) + Math.abs(r.mz || 0)) * 0.5;
+              if (score > bestScore) {
+                bestScore = score;
+                best = r;
+              }
+            } else if (!hasComp && fy <= minFy) {
+              best = r; // preserve signed uplift when no compression combo exists
+            }
+          }
+          // Check all real combos (incl. ULS 0.9DL ± 1.5EQ) for net uplift flag
+          for (const cr of realCombos) {
+            const r = cr.reactions[j.id];
+            if (r && Number.isFinite(r.fy) && r.fy < -1e-6) {
+              hasUplift = true;
+              break;
             }
           }
           if (best) {
-            P = Math.max(25, Math.abs(best.fy));
-            Mx = Math.abs(best.mz || 0);
-            Mz = Math.abs(best.mx || 0);
-            Hx = Math.abs(best.fx || 0);
-            Hz = Math.abs(best.fz || 0);
+            P = Number.isFinite(best.fy) ? best.fy : 0;
+            Mx = best.mz || 0;
+            Mz = -(best.mx || 0);
+            Hx = best.fx || 0;
+            Hz = best.fz || 0;
           }
         } else if (results.reactions[j.id]) {
           const r = results.reactions[j.id];
-          P = Math.max(25, Math.abs(r.fy) * serviceReactionScale);
-          Mx = Math.abs(r.mz || 0) * serviceReactionScale;
-          Mz = Math.abs(r.mx || 0) * serviceReactionScale;
-          Hx = Math.abs(r.fx || 0) * serviceReactionScale;
-          Hz = Math.abs(r.fz || 0) * serviceReactionScale;
+          P = (Number.isFinite(r.fy) ? r.fy : 0) * serviceReactionScale;
+          Mx = (r.mz || 0) * serviceReactionScale;
+          Mz = -(r.mx || 0) * serviceReactionScale;
+          Hx = (r.fx || 0) * serviceReactionScale;
+          Hz = (r.fz || 0) * serviceReactionScale;
+          if (P < -1e-6) hasUplift = true;
         }
       }
+      const upliftTag = hasUplift || P < 0 ? ' [UPLIFT]' : '';
       return {
         id: j.id,
-        label: `${j.id} (${j.x.toFixed(1)},${(j.z || 0).toFixed(1)}m) — ${Math.round(P)} kN`,
+        label: `${j.id} (${j.x.toFixed(1)},${(j.z || 0).toFixed(1)}m) — ${Math.round(P)} kN${upliftTag}`,
         P_kN: Number(P.toFixed(1)),
         Mx_kNm: Number(Mx.toFixed(1)),
         Mz_kNm: Number(Mz.toFixed(1)),
@@ -284,7 +312,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
         Hz_kN: Number(Hz.toFixed(1)),
       };
     });
-  }, [supportJoints, results, serviceCaseEntries, serviceReactionScale, footingP]);
+  }, [supportJoints, results, realCombos, serviceCaseEntries, serviceReactionScale, footingP]);
 
   const [selectedJointId, setSelectedJointId] = useState<string>('');
   const activeSupport = useMemo(() => {
@@ -295,7 +323,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     );
   }, [supportOptions, selectedJointId]);
 
-  // Convert structural support joints into centered RaftColumnLoad[] for Winkler FEM & Piled-Raft
+  // Convert structural support joints into centered RaftColumnLoad[] from a SINGLE concurrent governing service combo
   const raftColumns: RaftColumnLoad[] = useMemo(() => {
     if (supportJoints.length === 0) {
       return [
@@ -309,21 +337,59 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     const zs = supportJoints.map((j) => j.z || 0);
     const cx = 0.5 * (Math.min(...xs) + Math.max(...xs));
     const cz = 0.5 * (Math.min(...zs) + Math.max(...zs));
+
+    let govCombo: SingleCaseResult | null = null;
+    if (results.isAnalyzed && serviceCaseEntries.length > 0) {
+      let bestScore = -Infinity;
+      for (const sc of serviceCaseEntries) {
+        let sumFy = 0;
+        let sumM = 0;
+        let sumV = 0;
+        for (const j of supportJoints) {
+          const r = sc.reactions[j.id];
+          if (!r) continue;
+          sumFy += Number.isFinite(r.fy) ? r.fy : 0;
+          sumM += Math.abs(r.mx || 0) + Math.abs(r.mz || 0);
+          sumV += Math.abs(r.fx || 0) + Math.abs(r.fz || 0);
+        }
+        const score = Math.max(0, sumFy) + 0.5 * sumM + 0.25 * sumV;
+        if (score > bestScore) {
+          bestScore = score;
+          govCombo = sc;
+        }
+      }
+    }
+
     return supportJoints.map((j) => {
-      const opt = supportOptions.find((o) => o.id === j.id);
       const dims = colDimsById[j.id] || { b: 400, h: 400 };
+      let P = footingP;
+      let Mx = 0;
+      let Mz = 0;
+      if (results.isAnalyzed) {
+        if (govCombo?.reactions[j.id]) {
+          const r = govCombo.reactions[j.id];
+          P = Number.isFinite(r.fy) ? r.fy : 0;
+          Mx = r.mz || 0;
+          Mz = -(r.mx || 0);
+        } else if (results.reactions[j.id]) {
+          const r = results.reactions[j.id];
+          P = (Number.isFinite(r.fy) ? r.fy : 0) * serviceReactionScale;
+          Mx = (r.mz || 0) * serviceReactionScale;
+          Mz = -(r.mx || 0) * serviceReactionScale;
+        }
+      }
       return {
         id: j.id,
         x_m: Number((j.x - cx).toFixed(3)),
         z_m: Number(((j.z || 0) - cz).toFixed(3)),
         colB_mm: dims.b,
         colH_mm: dims.h,
-        P_kN: opt?.P_kN ?? footingP,
-        Mx_kNm: opt?.Mx_kNm ?? 0,
-        Mz_kNm: opt?.Mz_kNm ?? 0,
+        P_kN: Number(P.toFixed(1)),
+        Mx_kNm: Number(Mx.toFixed(1)),
+        Mz_kNm: Number(Mz.toFixed(1)),
       };
     });
-  }, [supportJoints, supportOptions, colDimsById, footingP]);
+  }, [supportJoints, results, serviceCaseEntries, serviceReactionScale, colDimsById, footingP]);
 
   const handleShallowTakeoff = (p: ShallowTakeoffPayload) => {
     if (!onSyncFoundationTakeoff) return;
@@ -604,6 +670,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
         {tab === 'PiledRaft' && (
           <PiledRaftView
             initialColumns={raftColumns}
+            results={results}
             fck={footingConcreteGrade}
             fy={rcSteelGrade}
             depthMm={Math.max(600, footingDepth + 250)}

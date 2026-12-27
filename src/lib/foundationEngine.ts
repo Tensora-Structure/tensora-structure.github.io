@@ -24,6 +24,11 @@ export interface FootingDesign {
   concreteVol: number; // m³
   steelWeight: number; // kg
   colSizeM: number; // m
+  mx?: number; // kNm (about X axis, eccentricity along Z)
+  mz?: number; // kNm (about Z axis, eccentricity along X)
+  upliftForceKN?: number; // max net uplift tension across real SLS/ULS combos
+  upliftFail?: boolean;
+  overturningFail?: boolean;
 }
 
 export interface StripFootingDesign {
@@ -105,6 +110,164 @@ function getSupportColumnDims(jointId: string, frames: Frame[], sections?: Secti
   };
 }
 
+function inferServiceLoadFactor(comboId?: string): number {
+  const id = (comboId || '').toLowerCase();
+  if (id.includes('sls') || id.includes('service') || id.includes('unfactored')) return 1.0;
+  const m = id.match(/1\.\d+/);
+  if (m) {
+    const f = Number(m[0]);
+    if (Number.isFinite(f) && f >= 1.0 && f <= 2.0) return f;
+  }
+  return 1.5;
+}
+
+function solve3x3(A: number[][], b: number[]): number[] | null {
+  const M = [
+    [A[0][0], A[0][1], A[0][2], b[0]],
+    [A[1][0], A[1][1], A[1][2], b[1]],
+    [A[2][0], A[2][1], A[2][2], b[2]],
+  ];
+  for (let col = 0; col < 3; col++) {
+    let pivotRow = col;
+    let pivotAbs = Math.abs(M[col][col]);
+    for (let r = col + 1; r < 3; r++) {
+      const v = Math.abs(M[r][col]);
+      if (v > pivotAbs) {
+        pivotAbs = v;
+        pivotRow = r;
+      }
+    }
+    if (pivotAbs < 1e-12) return null;
+    if (pivotRow !== col) {
+      const tmp = M[col];
+      M[col] = M[pivotRow];
+      M[pivotRow] = tmp;
+    }
+    const diag = M[col][col];
+    for (let r = col + 1; r < 3; r++) {
+      const factor = M[r][col] / diag;
+      for (let c = col; c < 4; c++) {
+        M[r][c] -= factor * M[col][c];
+      }
+    }
+  }
+  const x = [0, 0, 0];
+  for (let i = 2; i >= 0; i--) {
+    let s = M[i][3];
+    for (let j = i + 1; j < 3; j++) s -= M[i][j] * x[j];
+    x[i] = s / M[i][i];
+    if (!Number.isFinite(x[i])) return null;
+  }
+  return x;
+}
+
+/**
+ * Zero-tension biaxial bearing pressure solver (IS 1904 / IS 456).
+ * Returns peak corner pressure (kN/m²), or Infinity if net uplift/overturning (e_x >= L/2 or e_z >= B/2).
+ */
+function calcBiaxialBearingMax(
+  pVert: number,
+  mAboutZAbs: number,
+  mAboutXAbs: number,
+  L_x: number,
+  B_z: number
+): number {
+  if (pVert <= 1e-6) {
+    return pVert < -1e-6 || mAboutZAbs > 1e-6 || mAboutXAbs > 1e-6
+      ? Number.POSITIVE_INFINITY
+      : 0;
+  }
+  const ex = Math.abs(mAboutZAbs) / pVert;
+  const ez = Math.abs(mAboutXAbs) / pVert;
+  if (ex >= L_x * 0.5 - 1e-9 || ez >= B_z * 0.5 - 1e-9) {
+    return Number.POSITIVE_INFINITY;
+  }
+  // Exact full-contact kern formula: e_x/(L/6) + e_z/(B/6) <= 1
+  if (ex / (L_x / 6) + ez / (B_z / 6) <= 1.0 + 1e-9) {
+    return (pVert / (L_x * B_z)) * (1 + (6 * ex) / L_x + (6 * ez) / B_z);
+  }
+  // Exact partial-contact zero-tension Newton solve on a 24x24 grid
+  const n = 24;
+  const dx = L_x / n;
+  const dz = B_z / n;
+  const dA = dx * dz;
+  const targetMx = pVert * ex;
+  const targetMz = pVert * ez;
+  let q0 = pVert / (L_x * B_z);
+  let ax = (12 * targetMx) / (B_z * Math.pow(L_x, 3));
+  let az = (12 * targetMz) / (L_x * Math.pow(B_z, 3));
+
+  const evalRes = (c0: number, cx: number, cz: number) => {
+    let f0 = 0, f1 = 0, f2 = 0;
+    let j00 = 0, j01 = 0, j02 = 0, j11 = 0, j12 = 0, j22 = 0;
+    let active = 0;
+    for (let iz = 0; iz < n; iz++) {
+      const z = -B_z * 0.5 + (iz + 0.5) * dz;
+      for (let ix = 0; ix < n; ix++) {
+        const x = -L_x * 0.5 + (ix + 0.5) * dx;
+        const q = c0 + cx * x + cz * z;
+        if (q > 0) {
+          active++;
+          const qdA = q * dA;
+          f0 += qdA;
+          f1 += qdA * x;
+          f2 += qdA * z;
+          j00 += dA;
+          j01 += dA * x;
+          j02 += dA * z;
+          j11 += dA * x * x;
+          j12 += dA * x * z;
+          j22 += dA * z * z;
+        }
+      }
+    }
+    return {
+      active,
+      r: [f0 - pVert, f1 - targetMx, f2 - targetMz],
+      J: [
+        [j00, j01, j02],
+        [j01, j11, j12],
+        [j02, j12, j22],
+      ],
+    };
+  };
+
+  for (let iter = 0; iter < 40; iter++) {
+    const cur = evalRes(q0, ax, az);
+    const errNorm = Math.max(
+      Math.abs(cur.r[0]) / Math.max(1, pVert),
+      Math.abs(cur.r[1]) / Math.max(1, pVert * L_x),
+      Math.abs(cur.r[2]) / Math.max(1, pVert * B_z)
+    );
+    if (errNorm < 1e-5) break;
+    if (cur.active < 3) return Number.POSITIVE_INFINITY;
+    const step = solve3x3(cur.J, [-cur.r[0], -cur.r[1], -cur.r[2]]);
+    if (!step) return Number.POSITIVE_INFINITY;
+    const curObj = cur.r[0] ** 2 + (cur.r[1] / L_x) ** 2 + (cur.r[2] / B_z) ** 2;
+    let alpha = 1.0;
+    while (alpha >= 1 / 64) {
+      const trial = evalRes(q0 + alpha * step[0], ax + alpha * step[1], az + alpha * step[2]);
+      const trialObj = trial.r[0] ** 2 + (trial.r[1] / L_x) ** 2 + (trial.r[2] / B_z) ** 2;
+      if (trial.active >= 3 && trialObj < curObj) break;
+      alpha *= 0.5;
+    }
+    q0 += alpha * step[0];
+    ax += alpha * step[1];
+    az += alpha * step[2];
+  }
+  const finalRes = evalRes(q0, ax, az);
+  const finalErr = Math.abs(finalRes.r[0]) / Math.max(1, pVert);
+  if (finalErr > 0.05 || finalRes.active < 3) return Number.POSITIVE_INFINITY;
+  const qCorner = Math.max(
+    0,
+    q0 + ax * (L_x * 0.5) + az * (B_z * 0.5),
+    q0 + ax * (L_x * 0.5) - az * (B_z * 0.5),
+    q0 - ax * (L_x * 0.5) + az * (B_z * 0.5),
+    q0 - ax * (L_x * 0.5) - az * (B_z * 0.5)
+  );
+  return Number.isFinite(qCorner) ? qCorner : Number.POSITIVE_INFINITY;
+}
+
 export function calculateFoundationDesign(
   joints: Joint[],
   frames: Frame[],
@@ -129,48 +292,121 @@ export function calculateFoundationDesign(
   const depthMm = Math.max(150, footingDepth || 350);
   const rebarDia = Math.max(8, footingRebarDia || 12);
 
-  // 1. Determine unfactored SERVICE vertical load & base moments at each support
-  const serviceCaseEntries = results.caseResults
+  // 1. Determine signed unfactored SERVICE & ULS reactions at each support (exclude CASE_* & ENVELOPE)
+  const realCombos = results.caseResults
     ? Object.values(results.caseResults).filter(
-        (cr) => cr.isServiceability && !(cr.caseOrComboId || '').startsWith('CASE_') && cr.caseOrComboId !== 'ENVELOPE'
+        (cr) =>
+          !(cr.caseOrComboId || '').startsWith('CASE_') &&
+          !(cr.caseOrComboId || '').toLowerCase().startsWith('case_') &&
+          cr.caseOrComboId !== 'ENVELOPE'
       )
     : [];
+  const serviceCaseEntries = realCombos.filter((cr) => Boolean(cr.isServiceability));
+  const ulsCaseEntries = realCombos.filter((cr) => !cr.isServiceability);
   const activeIsService = Boolean(
     results.caseResults?.[results.selectedCombinationId]?.isServiceability ||
-    (results.selectedCombinationId || '').toLowerCase().includes('service')
+      (results.selectedCombinationId || '').toLowerCase().includes('service') ||
+      (results.selectedCombinationId || '').toLowerCase().includes('sls')
   );
-  const reactionServiceScale = activeIsService ? 1.0 : 1.0 / 1.5;
+  const reactionServiceScale = activeIsService ? 1.0 : 1.0 / inferServiceLoadFactor(results.selectedCombinationId);
 
   const individualLoads: Record<string, number> = {};
-  const individualMoments: Record<string, number> = {};
+  const individualMoments: Record<string, { mx: number; mz: number }> = {};
+  const individualUls: Record<string, { Pu: number; Mux: number; Muz: number }> = {};
+  const individualUplift: Record<string, { slsUplift: number; ulsUplift: number }> = {};
   supportJoints.forEach((j) => {
     let P = footingP;
-    let mBase = 0;
+    let mxBase = 0;
+    let mzBase = 0;
+    let Pu = 1.5 * footingP;
+    let Mux = 0;
+    let Muz = 0;
+    let hasExplicitUls = false;
+    let minFySls = Infinity;
+    let minFyUls = Infinity;
+
     if (results.isAnalyzed) {
       if (serviceCaseEntries.length > 0) {
-        let maxDemandScore = -1;
-        let govServiceP = 0;
-        let govServiceM = 0;
+        let maxCompScore = -Infinity;
+        let hasCompression = false;
+        let govP = 0;
+        let govMx = 0;
+        let govMz = 0;
         for (const sc of serviceCaseEntries) {
           const r = sc.reactions[j.id];
           if (!r) continue;
-          const pAbs = Math.abs(r.fy);
-          const mAbs = Math.abs(r.mx || 0) + Math.abs(r.mz || 0);
-          // Rank service combos by approximate max bearing pressure using an estimated footing width
-          const wEst = Math.max(1.0, Math.sqrt((1.10 * Math.max(25, pAbs)) / sbc));
-          const score = (1.10 * pAbs) / (wEst * wEst) + (6 * mAbs) / Math.pow(wEst, 3);
-          if (score >= maxDemandScore) {
-            maxDemandScore = score;
-            govServiceP = pAbs;
-            govServiceM = mAbs;
+          const fy = Number.isFinite(r.fy) ? r.fy : 0;
+          const mx = Number.isFinite(r.mx || 0) ? (r.mx || 0) : 0;
+          const mz = Number.isFinite(r.mz || 0) ? (r.mz || 0) : 0;
+          if (fy < minFySls) minFySls = fy;
+          if (fy > 0) {
+            hasCompression = true;
+            const wEst = Math.max(1.0, Math.sqrt((1.10 * Math.max(25, fy)) / sbc));
+            const score = (1.10 * fy) / (wEst * wEst) + (6 * (Math.abs(mx) + Math.abs(mz))) / Math.pow(wEst, 3);
+            if (score > maxCompScore) {
+              maxCompScore = score;
+              govP = fy;
+              govMx = mx;
+              govMz = mz;
+            }
+          } else if (!hasCompression && fy <= minFySls) {
+            govP = fy; // preserve signed uplift when no compression combo exists
+            govMx = mx;
+            govMz = mz;
           }
         }
-        P = Math.max(25.0, govServiceP);
-        mBase = govServiceM;
+        P = govP;
+        mxBase = govMx;
+        mzBase = govMz;
       } else if (results.reactions[j.id]) {
         const r = results.reactions[j.id];
-        P = Math.max(25.0, Math.abs(r.fy) * reactionServiceScale);
-        mBase = (Math.abs(r.mx || 0) + Math.abs(r.mz || 0)) * reactionServiceScale;
+        const fy = (Number.isFinite(r.fy) ? r.fy : 0) * reactionServiceScale;
+        P = fy;
+        minFySls = fy;
+        mxBase = (Number.isFinite(r.mx || 0) ? (r.mx || 0) : 0) * reactionServiceScale;
+        mzBase = (Number.isFinite(r.mz || 0) ? (r.mz || 0) : 0) * reactionServiceScale;
+      }
+
+      if (ulsCaseEntries.length > 0) {
+        hasExplicitUls = true;
+        let maxUlsScore = -Infinity;
+        let hasUlsComp = false;
+        let govPu = 0;
+        let govMux = 0;
+        let govMuz = 0;
+        for (const uc of ulsCaseEntries) {
+          const r = uc.reactions[j.id];
+          if (!r) continue;
+          const fy = Number.isFinite(r.fy) ? r.fy : 0;
+          const mx = Number.isFinite(r.mx || 0) ? (r.mx || 0) : 0;
+          const mz = Number.isFinite(r.mz || 0) ? (r.mz || 0) : 0;
+          if (fy < minFyUls) minFyUls = fy;
+          if (fy > 0) {
+            hasUlsComp = true;
+            const wEst = Math.max(1.0, Math.sqrt((1.10 * Math.max(25, fy / 1.5)) / sbc));
+            const score = fy / (wEst * wEst) + (6 * (Math.abs(mx) + Math.abs(mz))) / Math.pow(wEst, 3);
+            if (score > maxUlsScore) {
+              maxUlsScore = score;
+              govPu = fy;
+              govMux = mx;
+              govMuz = mz;
+            }
+          } else if (!hasUlsComp && fy <= minFyUls) {
+            govPu = fy; // preserve signed ULS uplift
+            govMux = mx;
+            govMuz = mz;
+          }
+        }
+        Pu = govPu;
+        Mux = govMux;
+        Muz = govMuz;
+      } else if (!activeIsService && results.reactions[j.id]) {
+        const r = results.reactions[j.id];
+        hasExplicitUls = true;
+        Pu = Number.isFinite(r.fy) ? r.fy : 0;
+        Mux = Number.isFinite(r.mx || 0) ? (r.mx || 0) : 0;
+        Muz = Number.isFinite(r.mz || 0) ? (r.mz || 0) : 0;
+        minFyUls = Pu;
       }
     } else {
       const xs = supportJoints.map((s) => s.x);
@@ -196,8 +432,20 @@ export function calculateFoundationDesign(
         }
       }
     }
+
+    if (!hasExplicitUls) {
+      Pu = 1.5 * P;
+      Mux = 1.5 * mxBase;
+      Muz = 1.5 * mzBase;
+    }
+
     individualLoads[j.id] = P;
-    individualMoments[j.id] = mBase;
+    individualMoments[j.id] = { mx: mxBase, mz: mzBase };
+    individualUls[j.id] = { Pu, Mux, Muz };
+    individualUplift[j.id] = {
+      slsUplift: Number.isFinite(minFySls) && minFySls < 0 ? -minFySls : 0,
+      ulsUplift: Number.isFinite(minFyUls) && minFyUls < 0 ? -minFyUls : 0,
+    };
   });
 
   // 2. Isolated Footing Design (IS 456 Cl. 34)
@@ -209,28 +457,25 @@ export function calculateFoundationDesign(
   const ruLim = 0.3616 * xuMaxOverD * (1 - 0.416 * xuMaxOverD);
 
   const isolatedDesigns: FootingDesign[] = supportJoints.map((j) => {
-    const P = individualLoads[j.id] || footingP;
-    const mServiceBase = individualMoments[j.id] || 0;
-    const Pu = 1.5 * P;
-    const A_req = (1.10 * P) / sbc; // including 10% self-weight surcharge
+    const P = individualLoads[j.id] !== undefined ? individualLoads[j.id] : footingP;
+    const momSls = individualMoments[j.id] || { mx: 0, mz: 0 };
+    const uls = individualUls[j.id] || { Pu: 1.5 * P, Mux: 1.5 * momSls.mx, Muz: 1.5 * momSls.mz };
+    const upliftInfo = individualUplift[j.id] || { slsUplift: 0, ulsUplift: 0 };
+    const upliftForceKN = Math.max(upliftInfo.slsUplift, upliftInfo.ulsUplift);
+    const upliftFail = upliftInfo.slsUplift > 1e-6 || upliftInfo.ulsUplift > 1e-6;
+    const Pu = uls.Pu;
+    const pForArea = Math.max(25.0, P);
+    const A_req = (1.10 * pForArea) / sbc; // including 10% self-weight surcharge
     const side = Math.sqrt(A_req);
     let sideRounded = (isolatedWidthManual && isolatedWidthManual > 0)
       ? isolatedWidthManual
       : Math.max(1.0, Math.ceil(side * 10) / 10);
 
-    // Exact zero-tension bearing pressure: linear trapezoidal for e <= w/6, triangular for w/6 < e < w/2 (IS 1904 / IS 456)
-    const calcBearingMax = (pVert: number, momentAbs: number, w: number) => {
-      if (pVert <= 1e-6) return momentAbs > 1e-6 ? Number.POSITIVE_INFINITY : 0;
-      const e = momentAbs / pVert;
-      if (e <= w / 6) {
-        return pVert / (w * w) + (6 * momentAbs) / Math.pow(w, 3);
-      }
-      if (e < w / 2) {
-        return (2 * pVert) / (3 * w * (w / 2 - e));
-      }
-      return Number.POSITIVE_INFINITY; // Eccentricity >= B/2 (overturning / uplift failure)
-    };
-    const calcMaxPressure = (w: number) => calcBearingMax(1.10 * P, mServiceBase, w);
+    // Exact zero-tension biaxial bearing pressure (IS 1904 / IS 456); returns Infinity if e >= B/2
+    const calcMaxPressure = (w: number) =>
+      P <= 1e-6
+        ? Number.POSITIVE_INFINITY
+        : calcBiaxialBearingMax(1.10 * P, Math.abs(momSls.mz), Math.abs(momSls.mx), w, w);
     if (!isolatedWidthManual || isolatedWidthManual <= 0) {
       while (calcMaxPressure(sideRounded) > sbc && sideRounded < 6.0) {
         sideRounded = Number((sideRounded + 0.1).toFixed(1));
@@ -238,9 +483,11 @@ export function calculateFoundationDesign(
     }
     const area = sideRounded * sideRounded;
 
-    // Gross soil pressure including 10% self-weight surcharge + uniaxial base moments (zero-tension checked)
+    // Gross soil pressure including 10% self-weight surcharge + biaxial base moments (zero-tension checked)
     const actualPressure = calcMaxPressure(sideRounded);
-    const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
+    const qu = calcBiaxialBearingMax(Pu, Math.abs(uls.Muz), Math.abs(uls.Mux), sideRounded, sideRounded);
+    const overturningFail = !Number.isFinite(actualPressure) || !Number.isFinite(qu);
+    const sbcStatus = !overturningFail && !upliftFail && actualPressure <= sbc ? 'PASS' : 'FAIL';
 
     const colDims = getSupportColumnDims(j.id, frames, sections);
     const colSize = Math.max(colDims.b, colDims.h);
@@ -248,36 +495,44 @@ export function calculateFoundationDesign(
     const ks = Math.min(1.0, 0.5 + betaC);
     const punchingLimit = ks * 0.25 * Math.sqrt(fck);
 
-    const qu = Number.isFinite(calcBearingMax(Pu, 1.5 * mServiceBase, sideRounded))
-      ? calcBearingMax(Pu, 1.5 * mServiceBase, sideRounded)
-      : Pu / area + (6 * 1.5 * mServiceBase) / Math.pow(sideRounded, 3); // Net peak factored upward pressure
+    // Never fall back to linear Navier pressure when overturning (e >= B/2)
+    const quCalc = Number.isFinite(qu) ? qu : 0;
     const projection = Math.max(0, (sideRounded - Math.min(colDims.b, colDims.h)) / 2);
-    const Mu = (qu * projection * projection) / 2; // kNm/m
+    const Mu = (quCalc * projection * projection) / 2; // kNm/m
 
     const b = 1000;
     const d_eff = Math.max(80, depthMm - 50 - rebarDia / 2);
     const muLim = ruLim * fck * b * d_eff * d_eff * 1e-6;
     let astRequired = minAst;
-    let momentFail = false;
+    let momentFail = overturningFail;
     const term = 1 - (4.6 * Mu * 1e6) / (fck * b * d_eff * d_eff);
-    if (Mu <= muLim && term > 0) {
+    if (!overturningFail && Mu <= muLim && term > 0) {
       astRequired = Math.max(minAst, ((0.5 * fck * b * d_eff) / fy) * (1 - Math.sqrt(term)));
-    } else {
+    } else if (!overturningFail) {
       momentFail = true;
       astRequired = Math.max(minAst, (Mu * 1e6) / (0.87 * fy * 0.8 * d_eff));
     }
 
-    // Two-way punching shear at d/2 from column face (IS 456 Cl. 31.6.3)
-    const critSideB = colDims.b + d_eff / 1000;
-    const critSideH = colDims.h + d_eff / 1000;
+    // Two-way punching shear at d/2 from column face including IS 456 Cl. 31.6.3.1 unbalanced moment transfer
+    const critSideB = colDims.b + d_eff / 1000; // along X (b1)
+    const critSideH = colDims.h + d_eff / 1000; // along Z (b2)
     const criticalArea = critSideB * critSideH;
-    const punchingForce = Pu * Math.max(0, 1 - criticalArea / area);
+    const punchingForce = Math.max(0, Pu) * Math.max(0, 1 - criticalArea / area);
     const punchingPerimeter = 2 * (critSideB + critSideH) * 1000; // mm
-    const punchingStress = (punchingForce * 1000) / (punchingPerimeter * d_eff);
+    const b1_mm = critSideB * 1000;
+    const b2_mm = critSideH * 1000;
+    const gammaVx = 1 - 1 / (1 + (2 / 3) * Math.sqrt(b1_mm / b2_mm));
+    const gammaVz = 1 - 1 / (1 + (2 / 3) * Math.sqrt(b2_mm / b1_mm));
+    const Jcx = (d_eff * Math.pow(b1_mm, 3)) / 6 + (b1_mm * Math.pow(d_eff, 3)) / 6 + (d_eff * b2_mm * Math.pow(b1_mm, 2)) / 2;
+    const Jcz = (d_eff * Math.pow(b2_mm, 3)) / 6 + (b2_mm * Math.pow(d_eff, 3)) / 6 + (d_eff * b1_mm * Math.pow(b2_mm, 2)) / 2;
+    const directPunchStress = (punchingForce * 1000) / (punchingPerimeter * d_eff);
+    const momentPunchX = (gammaVx * Math.abs(uls.Muz) * 1e6 * (b1_mm * 0.5)) / Math.max(1e-6, Jcx);
+    const momentPunchZ = (gammaVz * Math.abs(uls.Mux) * 1e6 * (b2_mm * 0.5)) / Math.max(1e-6, Jcz);
+    const punchingStress = directPunchStress + momentPunchX + momentPunchZ;
 
     // One-way beam shear at d from column face (IS 456 Cl. 34.2.4.1a)
     const oneWayArm = Math.max(0, projection - d_eff / 1000);
-    const oneWayShearForce = qu * oneWayArm; // kN/m
+    const oneWayShearForce = quCalc * oneWayArm; // kN/m
     const oneWayShearStress = (oneWayShearForce * 1000) / (b * d_eff);
 
     const spacingRounded = Math.min(
@@ -288,7 +543,14 @@ export function calculateFoundationDesign(
     const oneWayShearLimit = getIS456TauC(fck, (astProvided / (b * d_eff)) * 100);
     const oneWayShearFail = oneWayShearStress > oneWayShearLimit;
     const overallStatus: 'PASS' | 'FAIL' =
-      sbcStatus === 'PASS' && punchingStress <= punchingLimit && !oneWayShearFail && !momentFail ? 'PASS' : 'FAIL';
+      sbcStatus === 'PASS' &&
+      !upliftFail &&
+      !overturningFail &&
+      punchingStress <= punchingLimit &&
+      !oneWayShearFail &&
+      !momentFail
+        ? 'PASS'
+        : 'FAIL';
 
     const numBars = Math.ceil((sideRounded * 1000) / spacingRounded) + 1;
     const lenBar = Math.max(0.5, sideRounded - 0.1 + 0.3); // width - 2*50mm cover + end hooks
@@ -317,6 +579,11 @@ export function calculateFoundationDesign(
       concreteVol: area * (depthMm / 1000),
       steelWeight,
       colSizeM: colSize,
+      mx: momSls.mx,
+      mz: momSls.mz,
+      upliftForceKN,
+      upliftFail,
+      overturningFail,
     };
   });
 
@@ -385,16 +652,17 @@ export function calculateFoundationDesign(
     const maxC = Math.max(...coords);
     const length = Math.max(1.5, (maxC - minC) + 1.0);
 
-    const P_total = group.reduce((sum, j) => sum + (individualLoads[j.id] || footingP), 0);
-    const Pu_total = 1.5 * P_total;
+    const P_total = group.reduce((sum, j) => sum + (individualLoads[j.id] !== undefined ? individualLoads[j.id] : footingP), 0);
+    const Pu_total = group.reduce((sum, j) => sum + (individualUls[j.id] ? individualUls[j.id].Pu : 1.5 * footingP), 0);
+    const stripUplift = group.some((j) => (individualUplift[j.id]?.slsUplift || 0) > 1e-6 || (individualUplift[j.id]?.ulsUplift || 0) > 1e-6);
 
-    const widthRequired = (1.10 * P_total) / (length * sbc);
+    const widthRequired = (1.10 * Math.max(25, P_total)) / (length * sbc);
     const widthProvided = (stripWidthManual && stripWidthManual > 0)
       ? stripWidthManual
       : Math.max(1.0, Math.ceil(widthRequired * 10) / 10);
     const area = length * widthProvided;
-    const actualPressure = (1.10 * P_total) / area;
-    const sbcStatus = actualPressure <= sbc ? 'PASS' : 'FAIL';
+    const actualPressure = P_total > 0 ? (1.10 * P_total) / area : Number.POSITIVE_INFINITY;
+    const sbcStatus = !stripUplift && P_total > 0 && actualPressure <= sbc ? 'PASS' : 'FAIL';
 
     const avgColSize = group.reduce((s, j) => {
       const dims = getSupportColumnDims(j.id, frames, sections);
@@ -483,12 +751,33 @@ export function calculateFoundationDesign(
     : Math.max(2.0, (maxZ - minZ) + 1.2);
   const raftArea = raftLength * raftWidth;
 
-  const P_total_raft = supportJoints.reduce((sum, j) => sum + (individualLoads[j.id] || footingP), 0);
-  const Pu_total_raft = 1.5 * P_total_raft;
-  const raftD_mm = Math.max(450, depthMm + 100);
+  // Use concurrent signed sum across each real combo so uplift cancels compression rather than inflating total raft load
+  let P_total_raft = supportJoints.reduce(
+    (sum, j) => sum + (individualLoads[j.id] !== undefined ? individualLoads[j.id] : footingP),
+    0
+  );
+  if (results.isAnalyzed && serviceCaseEntries.length > 0 && supportJoints.length > 0) {
+    let bestSlsSum = -Infinity;
+    for (const sc of serviceCaseEntries) {
+      const s = supportJoints.reduce((acc, j) => acc + (Number.isFinite(sc.reactions[j.id]?.fy) ? sc.reactions[j.id].fy : 0), 0);
+      if (s > bestSlsSum) bestSlsSum = s;
+    }
+    if (Number.isFinite(bestSlsSum)) P_total_raft = bestSlsSum;
+  }
+  let Pu_total_raft = 1.5 * P_total_raft;
+  if (results.isAnalyzed && ulsCaseEntries.length > 0 && supportJoints.length > 0) {
+    let bestUlsSum = -Infinity;
+    for (const uc of ulsCaseEntries) {
+      const s = supportJoints.reduce((acc, j) => acc + (Number.isFinite(uc.reactions[j.id]?.fy) ? uc.reactions[j.id].fy : 0), 0);
+      if (s > bestUlsSum) bestUlsSum = s;
+    }
+    if (Number.isFinite(bestUlsSum)) Pu_total_raft = bestUlsSum;
+  }
+  // Keep Raft thickness transparent & consistent with input footingDepth / BIM (no silent +100 mm bump)
+  const raftD_mm = Math.max(300, depthMm);
   const raftSelfWeightPressure = (raftD_mm / 1000) * 25.0;
   const raftPressure = (P_total_raft / raftArea) + raftSelfWeightPressure;
-  const raftSbcStatus = raftPressure <= sbc ? 'PASS' : 'FAIL';
+  const raftSbcStatus = P_total_raft > 0 && raftPressure <= sbc ? 'PASS' : 'FAIL';
 
   const raftBarDia = Math.max(12, rebarDia);
   const raft_d_eff = Math.max(100, raftD_mm - 50 - raftBarDia / 2);

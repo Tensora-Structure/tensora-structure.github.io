@@ -364,9 +364,29 @@ function decodeHtmlEntitiesOnce(value: string): string {
   });
 }
 
+function decodeCssEscapes(css: string): string {
+  // Remove CSS backslash-newline continuations
+  let s = css.replace(/\\\r?\n/g, '');
+  // Decode CSS hex escapes: \([0-9a-fA-F]{1,6}) followed by optional single whitespace
+  s = s.replace(/\\([0-9a-fA-F]{1,6})[ \t\f]?/g, (_m, hex: string) => {
+    const cp = Number.parseInt(hex, 16);
+    if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff) return '\ufffd';
+    return String.fromCodePoint(cp);
+  });
+  // Decode single-character backslash escapes
+  s = s.replace(/\\(.)/g, '$1');
+  return s;
+}
+
 function hasUnsafeCssToken(css: string): boolean {
-  const compact = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\\/g, '').replace(/\s+/g, '');
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const decoded = decodeCssEscapes(noComments);
+  const compact = decoded.replace(/\s+/g, '');
   if (/(javascript|vbscript|expression|behavior|-moz-binding|@import|@charset|@namespace|data:)/i.test(compact)) {
+    return true;
+  }
+  // Reject any CSS declaration still containing a raw backslash escape
+  if (noComments.includes('\\')) {
     return true;
   }
   return false;
@@ -386,10 +406,12 @@ function sanitizeCssValue(raw: string): string | null {
 
 function sanitizeSvgStyleBlock(raw: string): string {
   const noComments = raw.replace(/\/\*[\s\S]*?\*\//g, '');
+  if (hasUnsafeCssToken(noComments)) {
+    return '';
+  }
   const noAtRules = noComments.replace(/@[^{;]+(?:\{[\s\S]*?\}|;)/gi, '');
   const safe = noAtRules
     .replace(/[<>&]/g, '')
-    .replace(/\\/g, '')
     .replace(/url\(([^)]*)\)/gi, (_m, inner: string) => {
       const cleaned = inner.trim().replace(/^['"]|['"]$/g, '').trim();
       return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(#${cleaned.slice(1)})` : 'none';
@@ -871,7 +893,14 @@ function escapeCsvCell(value: string | number, isTextField: boolean): string {
   let str = String(value ?? '');
   if (isTextField && str.length > 0) {
     const first = str[0];
-    if (first === '=' || first === '+' || first === '@' || first === '\t' || first === '\r') {
+    if (
+      first === '=' ||
+      first === '+' ||
+      first === '@' ||
+      first === '\t' ||
+      first === '\r' ||
+      first === '\n'
+    ) {
       str = `'${str}`;
     } else if (first === '-' && str.length > 1 && Number.isNaN(Number(str))) {
       str = `'${str}`;

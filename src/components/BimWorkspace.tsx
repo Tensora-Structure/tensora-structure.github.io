@@ -133,6 +133,7 @@ interface BimWorkspaceProps {
   gridSettings: GridSettings;
   fdnReport: FoundationReport | null;
   footingDepthMm: number;
+  footingConcreteGrade?: number;
   archElements: BimArchElement[];
   setArchElements: React.Dispatch<React.SetStateAction<BimArchElement[]>>;
   importedElements: BimElement[];
@@ -202,6 +203,7 @@ export default function BimWorkspace({
   gridSettings,
   fdnReport,
   footingDepthMm,
+  footingConcreteGrade,
   archElements,
   setArchElements,
   importedElements,
@@ -286,6 +288,7 @@ export default function BimWorkspace({
         gridSettings,
         fdnReport,
         footingDepthMm,
+        footingConcreteGrade,
         archElements,
         importedElements,
         bimMaterials,
@@ -298,7 +301,7 @@ export default function BimWorkspace({
         bbsRows,
         rates,
       }),
-    [joints, frames, slabs, materials, sections, results, gridSettings, fdnReport, footingDepthMm, archElements, importedElements, bimMaterials, bimAssemblies, projectName, siteName, buildingName, authorName, targetLod, bbsRows, rates]
+    [joints, frames, slabs, materials, sections, results, gridSettings, fdnReport, footingDepthMm, footingConcreteGrade, archElements, importedElements, bimMaterials, bimAssemblies, projectName, siteName, buildingName, authorName, targetLod, bbsRows, rates]
   );
 
   const bimBoq = useMemo(

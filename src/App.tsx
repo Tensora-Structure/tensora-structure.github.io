@@ -1,7 +1,7 @@
 const StructuralDetailing = React.lazy(() =>
   import('./components/StructuralDetailing').then((m) => ({ default: m.StructuralDetailing }))
 );
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Joint,
   Frame,
@@ -29,7 +29,7 @@ import { generateProjectTakeoff } from './lib/projectReportEngine';
 import { STEEL_CATALOG, STEEL_MATERIAL_PRESETS, CONCRETE_MATERIAL_PRESETS, catalogEntryToSection } from './lib/steelSections';
 import { optimizeSteelStructure } from './lib/steelOptimizer';
 import { optimizeRccStructure } from './lib/rccOptimizer';
-import { generateLateralCoreAndOutriggers } from './lib/lateralSystemGenerator';
+import { generateLateralCoreAndOutriggers, groupShearWallPanels } from './lib/lateralSystemGenerator';
 import { calculateFoundationDesign } from './lib/foundationEngine';
 import { buildBimModel } from './bim/modelBuilder';
 import { buildBimBoqReport } from './bim/bimBoqEngine';
@@ -504,6 +504,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const [rcMainBarDiaColumn, setRcMainBarDiaColumn] = useState<number>(20); // mm
   const [rcStirrupDia, setRcStirrupDia] = useState<number>(8); // mm
   const [rcStirrupLegs, setRcStirrupLegs] = useState<number>(2); // 2-legged
+  const [rcDuctileIS13920, setRcDuctileIS13920] = useState<boolean>(false); // IS 13920:2016 ductile detailing toggle
 
   // Top Dropdown Menu State
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
@@ -618,6 +619,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     rcMainBarDiaColumn,
     rcStirrupDia,
     rcStirrupLegs,
+    rcDuctileIS13920,
     solverPDelta,
     solverCrackedStiffness,
     solverTol,
@@ -663,6 +665,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     mainBarDiaColumn: rcMainBarDiaColumn,
     stirrupDia: rcStirrupDia,
     stirrupLegs: rcStirrupLegs,
+    ductileIS13920: rcDuctileIS13920,
   };
 
   // CAD Action: Run 3D / 2D stiffness analysis solver
@@ -1052,11 +1055,122 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setPropertyTab('results');
   };
 
+  const bimFdnReport = useMemo(() => {
+    if (viewMode !== 'BIM' || !joints.some((j) => j.support && j.support !== 'Free')) return null;
+    return calculateFoundationDesign(
+      joints,
+      frames,
+      results,
+      footingP,
+      footingSbc,
+      footingConcreteGrade,
+      footingRebarDia,
+      footingDepth,
+      foundationType,
+      isolatedWidthManual,
+      stripWidthManual,
+      raftLengthManual,
+      raftWidthManual,
+      sections,
+      rcSteelGrade
+    );
+  }, [
+    viewMode,
+    joints,
+    frames,
+    results,
+    footingP,
+    footingSbc,
+    footingConcreteGrade,
+    footingRebarDia,
+    footingDepth,
+    foundationType,
+    isolatedWidthManual,
+    stripWidthManual,
+    raftLengthManual,
+    raftWidthManual,
+    sections,
+    rcSteelGrade,
+  ]);
+
+  const bimTakeoffBbsRows = useMemo(() => {
+    if (viewMode !== 'BIM') return [];
+    return generateProjectTakeoff({
+      joints,
+      frames,
+      slabs,
+      loadCases,
+      materials,
+      sections,
+      results,
+      rcDesignSpecs,
+      slabLx,
+      slabLy,
+      slabLiveLoad,
+      slabFF,
+      slabThickness,
+      slabRebarDia,
+      footingP,
+      footingSbc,
+      footingConcreteGrade,
+      footingRebarDia,
+      footingDepth,
+      foundationType,
+      isolatedWidthManual,
+      stripWidthManual,
+      raftLengthManual,
+      raftWidthManual,
+      concreteRate,
+      rebarRate,
+      structuralSteelRate,
+      customFoundationBbsOverride: syncedFoundationOverride || undefined,
+    }).bbsRows;
+  }, [
+    viewMode,
+    joints,
+    frames,
+    slabs,
+    loadCases,
+    materials,
+    sections,
+    results,
+    rcConcreteGrade,
+    rcSteelGrade,
+    rcClearCoverBeam,
+    rcClearCoverColumn,
+    rcMainBarDiaBeam,
+    rcMainBarDiaColumn,
+    rcStirrupDia,
+    rcStirrupLegs,
+    rcDuctileIS13920,
+    slabLx,
+    slabLy,
+    slabLiveLoad,
+    slabFF,
+    slabThickness,
+    slabRebarDia,
+    footingP,
+    footingSbc,
+    footingConcreteGrade,
+    footingRebarDia,
+    footingDepth,
+    foundationType,
+    isolatedWidthManual,
+    stripWidthManual,
+    raftLengthManual,
+    raftWidthManual,
+    concreteRate,
+    rebarRate,
+    structuralSteelRate,
+    syncedFoundationOverride,
+  ]);
+
   // CAD Action: Reset structural model
   const handleClearAll = () => {
     setJoints([]);
     setFrames([]);
     setSlabs([]);
+    setSyncedFoundationOverride(null);
     setSelectedJointId(null);
     setSelectedFrameId(null);
     setSelectedSlabId(null);
@@ -1076,6 +1190,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setSelectedFrameId(null);
     setSelectedSlabId(null);
     setSlabs([]);
+    setSyncedFoundationOverride(null);
     setIsDesigned(false);
 
     if (type === 'portal') {
@@ -1245,6 +1360,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     // Clear selections & results
     setSelectedJointId(null);
     setSelectedFrameId(null);
+    setSyncedFoundationOverride(null);
     setResults({
       isAnalyzed: false,
       selectedCombinationId: activeComboId,
@@ -1899,9 +2015,12 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   };
   
   const handleDeleteFrame = (frameId: string) => {
-    setFrames((prev) => prev.filter((f) => f.id !== frameId));
-    setSelectedFrameIds((prev) => prev.filter((id) => id !== frameId));
-    if (selectedFrameId === frameId) setSelectedFrameId(null);
+    const { panels } = groupShearWallPanels(frames, joints, sections);
+    const parentPanel = panels.find((p) => p.frameIds.includes(frameId));
+    const toDelete = new Set<string>(parentPanel ? parentPanel.frameIds : [frameId]);
+    setFrames((prev) => prev.filter((f) => !toDelete.has(f.id)));
+    setSelectedFrameIds((prev) => prev.filter((id) => !toDelete.has(id)));
+    if (selectedFrameId && toDelete.has(selectedFrameId)) setSelectedFrameId(null);
   };
 
   // Multi-select frame toggle (ETABS Shift/Ctrl click)
@@ -2135,14 +2254,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleUpdateSlab = (updatedSlab: Slab) => {
     const manualThk = updatedSlab.overrides?.thicknessMm;
     if (manualThk && manualThk >= 75) {
-      let resolvedSecId = updatedSlab.sectionId;
-      setSections((prevSec) => {
-        const res = ensureSlabSection(prevSec, Math.round(manualThk), updatedSlab.sectionId);
-        resolvedSecId = res.sectionId;
-        return res.sections;
-      });
+      const res = ensureSlabSection(sections, Math.round(manualThk), updatedSlab.sectionId);
+      setSections(res.sections);
       setSlabs((prev) =>
-        prev.map((s) => (s.id === updatedSlab.id ? { ...updatedSlab, sectionId: resolvedSecId } : s))
+        prev.map((s) => (s.id === updatedSlab.id ? { ...updatedSlab, sectionId: res.sectionId } : s))
       );
       return;
     }
@@ -2742,6 +2857,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           releases: sourceFrame.releases ? { ...sourceFrame.releases } : undefined,
           rollAngleDeg: sourceFrame.rollAngleDeg,
           steelOverrides: sourceFrame.steelOverrides ? { ...sourceFrame.steelOverrides } : undefined,
+          rcOverrides: sourceFrame.rcOverrides ? { ...sourceFrame.rcOverrides } : undefined,
         };
         nextFrames.push(newF);
       }
@@ -3760,28 +3876,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               combinations={combinations}
               results={results}
               gridSettings={gridSettings}
-              fdnReport={
-                joints.some((j) => j.support && j.support !== 'Free')
-                  ? calculateFoundationDesign(
-                      joints,
-                      frames,
-                      results,
-                      footingP,
-                      footingSbc,
-                      footingConcreteGrade,
-                      footingRebarDia,
-                      footingDepth,
-                      foundationType,
-                      isolatedWidthManual,
-                      stripWidthManual,
-                      raftLengthManual,
-                      raftWidthManual,
-                      sections,
-                      rcSteelGrade
-                    )
-                  : null
-              }
+              fdnReport={bimFdnReport}
               footingDepthMm={footingDepth}
+              footingConcreteGrade={footingConcreteGrade}
               archElements={bimArchElements}
               setArchElements={setBimArchElements}
               importedElements={bimImportedElements}
@@ -3792,38 +3889,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               setBimMaterials={setBimMaterials}
               bimAssemblies={bimAssemblies}
               setBimAssemblies={setBimAssemblies}
-              bbsRows={
-                generateProjectTakeoff({
-                  joints,
-                  frames,
-                  slabs,
-                  loadCases,
-                  materials,
-                  sections,
-                  results,
-                  rcDesignSpecs,
-                  slabLx,
-                  slabLy,
-                  slabLiveLoad,
-                  slabFF,
-                  slabThickness,
-                  slabRebarDia,
-                  footingP,
-                  footingSbc,
-                  footingConcreteGrade,
-                  footingRebarDia,
-                  footingDepth,
-                  foundationType,
-                  isolatedWidthManual,
-                  stripWidthManual,
-                  raftLengthManual,
-                  raftWidthManual,
-                  concreteRate,
-                  rebarRate,
-                  structuralSteelRate,
-                  customFoundationBbsOverride: syncedFoundationOverride || undefined,
-                }).bbsRows
-              }
+              bbsRows={bimTakeoffBbsRows}
               rates={{ concreteRate, rebarRate, structuralSteelRate }}
               onTransferMaterialToStructural={(mat) => {
                 setMaterials((prev) => (prev.some((m) => m.id === mat.id) ? prev.map((m) => (m.id === mat.id ? mat : m)) : [...prev, mat]));
@@ -3842,6 +3908,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 setFrames(nextF);
                 setSlabs(nextS);
                 setGridSettings(nextG);
+                setSyncedFoundationOverride(null);
                 setSelectedJointId(null);
                 setSelectedFrameId(null);
                 setSelectedFrameIds([]);
@@ -4151,6 +4218,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           setRcStirrupDia={setRcStirrupDia}
           rcStirrupLegs={rcStirrupLegs}
           setRcStirrupLegs={setRcStirrupLegs}
+          rcDuctileIS13920={rcDuctileIS13920}
+          setRcDuctileIS13920={setRcDuctileIS13920}
+          syncedFoundationOverride={syncedFoundationOverride}
           onAutoAssignIS875Loads={handleAutoAssignIS875Loads}
         />
         </>
@@ -4211,12 +4281,15 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             rccFootingVol,
             rccColumnVol,
             rccBeamVol,
+            rccShearWallVol,
             rccSlabVol,
+            pccBlindingVol,
             totalConcreteVolOverall,
             totalExcavationVolume,
             footingFormworkArea,
             columnFormworkArea,
             beamFormworkArea,
+            shearWallFormworkArea,
             slabFormworkArea,
             totalFormworkArea,
             rates,
@@ -4275,20 +4348,26 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           const rateRccFooting = rates.rccFooting;
           const rateRccColumn = rates.rccColumn;
           const rateRccBeam = rates.rccBeam;
+          const rateRccShearWall = rates.rccShearWall;
           const rateRccSlab = rates.rccSlab;
+          const ratePccBlinding = rates.pccBlinding;
           const rateFormworkFooting = rates.formworkFooting;
           const rateFormworkColumn = rates.formworkColumn;
           const rateFormworkBeam = rates.formworkBeam;
+          const rateFormworkShearWall = rates.formworkShearWall;
           const rateFormworkSlab = rates.formworkSlab;
 
           const costExcavation = costs.excavation;
+          const costPccBlinding = costs.pccBlinding;
           const costFootingConcrete = costs.rccFooting;
           const costColumnConcrete = costs.rccColumn;
           const costBeamConcrete = costs.rccBeam;
+          const costShearWallConcrete = costs.rccShearWall;
           const costSlabConcrete = costs.rccSlab;
           const costFormworkFooting = costs.formworkFooting;
           const costFormworkColumn = costs.formworkColumn;
           const costFormworkBeam = costs.formworkBeam;
+          const costFormworkShearWall = costs.formworkShearWall;
           const costFormworkSlab = costs.formworkSlab;
           const costRebar = costs.rebar;
           const costStructuralSteel = costs.structuralSteel;
@@ -4300,6 +4379,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             : `M${rcDesignSpecs.concreteGrade}`;
 
           const handleExportToExcel = async () => {
+            try {
             // Sheet 1: Summary & Sizes
             const summaryData: any[][] = [
               ["TENSORA STRUCTURE - DESIGN DOSSIER SUMMARY"],
@@ -4466,11 +4546,12 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             } else {
               slabFootingData.push(["2.1 Bored RC Pile Foundation Schedule"]);
               slabFootingData.push(["Property / Specification", "Value", "Remarks"]);
-              slabFootingData.push(["Foundation Class", "IS 2911 Friction Piles", "Deep foundation design"]);
-              slabFootingData.push(["Number of Pile Caps", numFootings, "Corresponds to columns nodes count"]);
-              slabFootingData.push(["Standard Pile Diameter", "450 mm", "Cast-in-situ concrete"]);
-              slabFootingData.push(["Estimated Pile Depth", "12.0 m", "Bored depth"]);
-              slabFootingData.push(["Design Pile Cap Size", "1.5m x 1.5m", `Depth: ${footingDepth}mm`]);
+              slabFootingData.push(["Foundation Class", "IS 2911 Friction / End-Bearing Piles", "Deep foundation design"]);
+              slabFootingData.push(["Number of Pile Caps / Supports", numFootings, "Corresponds to column support nodes"]);
+              if (syncedFoundationOverride?.detailingSummary) {
+                slabFootingData.push(["Synced Foundation Studio Summary", syncedFoundationOverride.detailingSummary, syncedFoundationOverride.label]);
+              }
+              slabFootingData.push(["Recommended Pile Cap / Footing Depth", `${footingDepth} mm`, "Use Foundation Studio (Pile Plan) for site borehole layout"]);
               slabFootingData.push(["Status Message", fdnReport.pile.message, "Structural recommendations"]);
             }
 
@@ -4489,6 +4570,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 parseFloat(costExcavation.toFixed(0))
               ],
               ["SUB-HEAD V: REINFORCED CEMENT CONCRETE (As per IS-1200 Part II & V)"],
+              ...(pccBlindingVol > 0
+                ? [[
+                    "DSR 4.1.8",
+                    "Providing and laying PCC 1:4:8 (M10) leveling course / blinding below foundations (100 mm thick, 150 mm projection all round).",
+                    parseFloat(pccBlindingVol.toFixed(2)),
+                    "m³",
+                    parseFloat(ratePccBlinding.toFixed(0)),
+                    parseFloat(costPccBlinding.toFixed(0)),
+                  ]]
+                : []),
               [
                 "DSR 5.1.1",
                 `Providing and laying in position machine-mixed design mix M${footingConcreteGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.`,
@@ -4513,6 +4604,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 parseFloat(rateRccBeam.toFixed(0)),
                 parseFloat(costBeamConcrete.toFixed(0))
               ],
+              ...(rccShearWallVol > 0
+                ? [[
+                    "DSR 5.1.3A",
+                    `RCC ${concreteGradeLabel} grade in load-bearing shear walls / lift cores (IS 13920 Cl. 10), excluding reinforcement and shuttering.`,
+                    parseFloat(rccShearWallVol.toFixed(2)),
+                    "m³",
+                    parseFloat(rateRccShearWall.toFixed(0)),
+                    parseFloat(costShearWallConcrete.toFixed(0)),
+                  ]]
+                : []),
               [
                 "DSR 5.1.4",
                 `RCC M${rcDesignSpecs.concreteGrade} grade in suspended floors, roofs, slabs, and balconies, including hoisting, compacting, and finishing complete, excluding cost of reinforcement and shuttering.`,
@@ -4546,6 +4647,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 rateFormworkBeam,
                 parseFloat(costFormworkBeam.toFixed(0))
               ],
+              ...(shearWallFormworkArea > 0
+                ? [[
+                    "DSR 5.9.4",
+                    "Centering and shuttering (formwork) using waterproof plywood for: Shear walls / core walls (both faces).",
+                    parseFloat(shearWallFormworkArea.toFixed(1)),
+                    "m²",
+                    rateFormworkShearWall,
+                    parseFloat(costFormworkShearWall.toFixed(0)),
+                  ]]
+                : []),
               [
                 "DSR 5.9.5",
                 "Centering and shuttering (formwork) using waterproof plywood for: Suspended floors, roofs, and flat slabs.",
@@ -4620,7 +4731,20 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             summaryData.forEach(row => wsSummary.addRow(row));
             stressData.forEach(row => wsStress.addRow(row));
             slabFootingData.forEach(row => wsSlabFooting.addRow(row));
-            boqData.forEach(row => wsBOQ.addRow(row));
+            const boqAmountRows: number[] = [];
+            boqData.forEach((row) => {
+              const added = wsBOQ.addRow(row);
+              const rn = added.number;
+              if (typeof row[2] === 'number' && typeof row[4] === 'number' && typeof row[5] === 'number') {
+                added.getCell(6).value = { formula: `ROUND(C${rn}*E${rn},0)`, result: row[5] };
+                boqAmountRows.push(rn);
+              } else if (row[0] === 'GRAND TOTAL' && boqAmountRows.length > 0 && typeof row[5] === 'number') {
+                added.getCell(6).value = {
+                  formula: `SUM(${boqAmountRows.map((rNum) => `F${rNum}`).join(',')})`,
+                  result: row[5],
+                };
+              }
+            });
 
             // Sheet 2B: Steel IS 800 Detailed Breakdown
             wsSteel.addRow(["TENSORA STRUCTURE - IS 800 STRUCTURAL STEEL DESIGN DETAILS"]);
@@ -4658,7 +4782,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               wsBBS.addRow(bbsData[i]);
             }
 
-            // Write BBS Rows with images
+            // Write BBS Rows with cached embedded shape images
+            const bbsImageCache = new Map<string, number>();
             for (const r of bbsRows) {
               const row = wsBBS.addRow([
                 r.member,
@@ -4674,14 +4799,22 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 parseFloat(r.unitWeight.toFixed(3)),
                 parseFloat(r.totalWeight.toFixed(1))
               ]);
-              
-              const imgBase64 = await shapeToPngBase64(r.is2502ShapeCode, r.stirrupConfig);
-              if (imgBase64) {
-                const imageId = wb.addImage({
-                  base64: imgBase64.replace(/^data:image\/\w+;base64,/, ''),
-                  extension: 'png',
-                });
 
+              const memberKind: 'Beam' | 'Column' =
+                r.member.toLowerCase().includes('beam') || r.member.toLowerCase().includes('stirrup') ? 'Beam' : 'Column';
+              const cacheKey = `${r.is2502ShapeCode}:${r.stirrupConfig ?? ''}:${memberKind}`;
+              let imageId = bbsImageCache.get(cacheKey);
+              if (imageId === undefined) {
+                const imgBase64 = await shapeToPngBase64(r.is2502ShapeCode, r.stirrupConfig, memberKind);
+                if (imgBase64) {
+                  imageId = wb.addImage({
+                    base64: imgBase64.replace(/^data:image\/\w+;base64,/, ''),
+                    extension: 'png',
+                  });
+                  bbsImageCache.set(cacheKey, imageId);
+                }
+              }
+              if (imageId !== undefined) {
                 wsBBS.addImage(imageId, {
                   tl: { col: 3.14, row: row.number - 1 + 0.095 },
                   ext: { width: 90, height: 54 },
@@ -4730,7 +4863,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               const legsLabel = d?.stirrupConfig === 'circular' || tieRow?.stirrupConfig === 'circular'
                 ? 'Circular Hoop'
                 : `${d?.stirrupLegs ?? tieRow?.stirrupLegs ?? rcDesignSpecs.stirrupLegs}L`;
-              const confSp = confRow?.spacingOrCount.match(/@\s*(\d+)/)?.[1] || 'N/A';
+              const confSp = d?.confiningSpacingMm ?? (confRow?.spacingOrCount.match(/@\s*(\d+)/)?.[1] || 'N/A');
               const midSp = d?.stirrupSpacingMm ?? Number(tieRow?.spacingOrCount.match(/@\s*(\d+)/)?.[1] || 150);
               wsStirrups.addRow([
                 m.id,
@@ -4762,6 +4895,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             a.click();
             document.body.removeChild(a);
             setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+            } catch (err) {
+              console.error('Excel export failed:', err);
+              alert(`Excel export failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
           };
 
           return (
@@ -5290,6 +5427,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                         const reportBimModel = buildBimModel({
                           joints, frames, slabs, materials, sections, results, gridSettings, fdnReport,
                           footingDepthMm: footingDepth,
+                          footingConcreteGrade,
                           archElements: bimArchElements,
                           importedElements: bimImportedElements,
                           bimMaterials,
@@ -5351,6 +5489,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="bg-slate-50 border-b border-slate-300 font-bold text-slate-800">
                               <td className="p-2" colSpan={6}>SUB-HEAD V: REINFORCED CEMENT CONCRETE (As per IS-1200 Part II & V)</td>
                             </tr>
+                            {pccBlindingVol > 0 && (
+                              <tr className="border-b border-slate-200">
+                                <td className="p-2 font-bold text-[#004A99]">DSR 4.1.8</td>
+                                <td className="p-2 font-sans text-slate-700">
+                                  Providing and laying PCC 1:4:8 (M10) leveling course / blinding below foundations (100 mm thick, 150 mm projection all round).
+                                </td>
+                                <td className="p-2 text-right">{pccBlindingVol.toFixed(2)}</td>
+                                <td className="p-2 text-center">m³</td>
+                                <td className="p-2 text-right">{ratePccBlinding.toFixed(0)}</td>
+                                <td className="p-2 text-right font-bold">{costPccBlinding.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
+                              </tr>
+                            )}
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.1</td>
                               <td className="p-2 font-sans text-slate-700">
@@ -5381,6 +5531,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                               <td className="p-2 text-right">{rateRccBeam.toFixed(0)}</td>
                               <td className="p-2 text-right font-bold">{costBeamConcrete.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
                             </tr>
+                            {rccShearWallVol > 0 && (
+                              <tr className="border-b border-slate-200">
+                                <td className="p-2 font-bold text-[#004A99]">DSR 5.1.3A</td>
+                                <td className="p-2 font-sans text-slate-700">
+                                  RCC {concreteGradeLabel} grade in load-bearing shear walls / lift cores (IS 13920 Cl. 10), excluding reinforcement and shuttering.
+                                </td>
+                                <td className="p-2 text-right">{rccShearWallVol.toFixed(2)}</td>
+                                <td className="p-2 text-center">m³</td>
+                                <td className="p-2 text-right">{rateRccShearWall.toFixed(0)}</td>
+                                <td className="p-2 text-right font-bold">{costShearWallConcrete.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
+                              </tr>
+                            )}
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.4</td>
                               <td className="p-2 font-sans text-slate-700">
@@ -5423,6 +5585,18 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                               <td className="p-2 text-right">{rateFormworkBeam}</td>
                               <td className="p-2 text-right font-bold">{costFormworkBeam.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
                             </tr>
+                            {shearWallFormworkArea > 0 && (
+                              <tr className="border-b border-slate-200">
+                                <td className="p-2 font-bold text-[#004A99]">DSR 5.9.4</td>
+                                <td className="p-2 font-sans text-slate-700">
+                                  Centering and shuttering (formwork) using waterproof plywood for: Shear walls / core walls (both faces).
+                                </td>
+                                <td className="p-2 text-right">{shearWallFormworkArea.toFixed(1)}</td>
+                                <td className="p-2 text-center">m²</td>
+                                <td className="p-2 text-right">{rateFormworkShearWall}</td>
+                                <td className="p-2 text-right font-bold">{costFormworkShearWall.toLocaleString('en-IN', {maximumFractionDigits: 0})}</td>
+                              </tr>
+                            )}
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.9.5</td>
                               <td className="p-2 font-sans text-slate-700">
@@ -5500,7 +5674,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       </div>
 
                       {/* BBS Schedule table */}
-                      <div className="border border-[#D1D1D1] rounded-sm overflow-hidden">
+                      <div className="border border-[#D1D1D1] rounded-sm overflow-x-auto">
                         <table className="w-full text-left text-[10px] font-mono">
                           <thead className="bg-[#F0F0F0] text-slate-700 border-b border-[#D1D1D1]">
                             <tr className="bg-slate-200 text-slate-800 font-bold">
@@ -5524,7 +5698,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                 <td className="p-2 font-bold text-slate-900 font-sans align-middle">{r.member}</td>
                                 <td className="p-2 text-amber-900 font-bold align-middle">{r.shapeCode} <span className="text-[9px] text-slate-500 block font-normal font-sans">{r.shapeName}</span></td>
                                 <td className="p-2 text-slate-600 font-mono text-[9px] align-middle">{r.bendingFormula}</td>
-                                <td className="p-1.5 text-center align-middle bg-slate-50/50"><div className="w-16 h-10 mx-auto flex items-center justify-center overflow-hidden"><BbsShapeSketch shapeCode={r.is2502ShapeCode} stirrupConfig={r.stirrupConfig} /></div></td>
+                                <td className="p-1.5 text-center align-middle bg-slate-50/50"><div className="w-16 h-10 mx-auto flex items-center justify-center overflow-hidden"><BbsShapeSketch shapeCode={r.is2502ShapeCode} stirrupConfig={r.stirrupConfig} memberKind={r.member.toLowerCase().includes('beam') || r.member.toLowerCase().includes('stirrup') ? 'Beam' : 'Column'} /></div></td>
                                 <td className="p-2 text-center font-bold text-slate-800">{r.dia}</td>
                                 <td className="p-2 text-slate-600 font-sans">{r.spacingOrCount}</td>
                                 <td className="p-2 text-right font-bold text-slate-900">{r.cutLength.toFixed(2)}</td>

@@ -3924,8 +3924,57 @@ export interface RaftWinklerResult {
     excavationVol_m3: number;
     rebarWeightKg: number;
   };
+  bbsRows: BbsRow[];
   checks: FoundationCheckItem[];
   overallStatus: 'PASS' | 'FAIL';
+}
+
+export function buildRaftBbsRows(
+  L_m: number,
+  B_m: number,
+  D_mm: number,
+  coverEffMm: number,
+  woodArmer: {
+    suggestedBotX: BarSpacingSpec;
+    suggestedTopX: BarSpacingSpec;
+    suggestedBotZ: BarSpacingSpec;
+    suggestedTopZ: BarSpacingSpec;
+  }
+): { bbsRows: BbsRow[]; rebarWeightKg: number } {
+  const cEff = Math.max(40, coverEffMm);
+  const makeMeshRow = (
+    mark: string,
+    description: string,
+    spec: BarSpacingSpec,
+    spanRunM: number,
+    distSpanM: number
+  ): BbsRow => {
+    const count = Math.max(2, Math.ceil((distSpanM * 1000) / Math.max(50, spec.spacingMm)) + 1);
+    // IS 2502 Shape Code 21 U-bar with 90-degree bend deduction (2 * 2d)
+    const legMm = Math.max(150, D_mm - 2 * cEff - 2 * spec.diaMm);
+    const cutMm = Math.max(500, spanRunM * 1000 - 2 * cEff + 2 * legMm);
+    const totalLengthM = (count * cutMm) / 1000;
+    return {
+      mark,
+      description,
+      diaMm: spec.diaMm,
+      shape: 'U-Bar',
+      count,
+      spacingMm: Math.round(spec.spacingMm),
+      cuttingLengthMm: Math.round(cutMm),
+      totalLengthM,
+      weightKg: totalLengthM * barWeightPerM(spec.diaMm),
+    };
+  };
+
+  const bbsRows: BbsRow[] = [
+    makeMeshRow('RM-XB', 'Raft Bottom Mesh X', woodArmer.suggestedBotX, L_m, B_m),
+    makeMeshRow('RM-XT', 'Raft Top Mesh X', woodArmer.suggestedTopX, L_m, B_m),
+    makeMeshRow('RM-ZB', 'Raft Bottom Mesh Z', woodArmer.suggestedBotZ, B_m, L_m),
+    makeMeshRow('RM-ZT', 'Raft Top Mesh Z', woodArmer.suggestedTopZ, B_m, L_m),
+  ];
+  const rebarWeightKg = bbsRows.reduce((s, r) => s + r.weightKg, 0);
+  return { bbsRows, rebarWeightKg };
 }
 
 // 4-node ACM/MZC non-conforming rectangular plate element corners (xi, eta)
@@ -4658,10 +4707,16 @@ export function solveRaftWinklerFEM(input: RaftWinklerInput): RaftWinklerResult 
     gwtDepth_m: input.soil.gwtDepth_m,
   });
 
-  // Quantities (node-integrated steel area * steel density * 1.10 laps/chairs)
+  // Quantities reconciled 1:1 with IS 2502 Shape Code 21 Raft BBS rows
   const concreteVol_m3 = L * B * t_m;
   const excavationVol_m3 = (L + 1.0) * (B + 1.0) * (Df_m + 0.1);
-  const rebarWeightKg = (totalSteelMm2M2 / 1e6) * STEEL_DENSITY_KG_PER_M3 * 1.10;
+  const { bbsRows, rebarWeightKg } = buildRaftBbsRows(L, B, D_mm, Math.max(40, cover_mm), {
+    suggestedBotX,
+    suggestedTopX,
+    suggestedBotZ,
+    suggestedTopZ,
+  });
+  void totalSteelMm2M2;
 
   // IS-code check list
   const maxPunch = punchingChecks.reduce<PunchingShearResult | null>(
@@ -4797,6 +4852,7 @@ export function solveRaftWinklerFEM(input: RaftWinklerInput): RaftWinklerResult 
       excavationVol_m3,
       rebarWeightKg,
     },
+    bbsRows,
     checks,
     overallStatus: checks.every((c) => c.status !== 'FAIL') && !slsSol.unstable ? 'PASS' : 'FAIL',
   };

@@ -293,6 +293,15 @@ export interface FrameDesignResult {
   stirrupLayoutDesc?: string; // e.g. '4-Legged (Outer + Diamond Tie)'
   stirrupReason?: string; // IS 456 / IS 13920 / SP 34 selection basis
   stirrupUnsupportedLegMm?: number; // Max unsupported transverse hoop leg h (mm, IS 13920 Cl. 7.6.1 <= 300)
+  stirrupUnsupportedLegBMm?: number; // Max unsupported transverse hoop leg along B (mm)
+  stirrupUnsupportedLegHMm?: number; // Max unsupported transverse hoop leg along H/D (mm)
+  stirrupTieLegsB?: number; // Inner/outer tie legs restraining bars across B
+  stirrupTieLegsH?: number; // Inner/outer tie legs restraining bars across H/D
+  stirrupCongested?: boolean; // True if required leg count cannot physically fit longitudinal bars / clear spacing
+  confiningSpacingMm?: number; // IS 13920 Cl. 6.3.5 / 7.6.1 end-zone confining spacing (mm)
+  confiningZoneLengthMm?: number; // IS 13920 confining zone length l0 (col) or 2d (beam) (mm)
+  confiningAshReqMm2?: number; // IS 13920 Cl. 7.6.1(c) required confining hoop area A_sh (mm²)
+  sideFaceSteelReqMm2?: number; // IS 456 Cl. 26.5.1.3 (D>750) or Cl. 26.5.1.7(b) torsion (D>450) side-face steel (mm²)
   stirrupSpacingMm?: number; // mm
   clearCoverMm?: number; // mm
   torsionMomentKNm?: number; // kNm (factored design torsion)

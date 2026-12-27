@@ -56,6 +56,7 @@ import {
   designStrapFootingIS456,
   optimizeStrapFootingIS456,
   solveRaftWinklerFEM,
+  buildRaftBbsRows,
 } from '../lib/foundationStudioEngine';
 
 // ---------------------------------------------------------------------------
@@ -933,6 +934,8 @@ export function IsolatedPadView({
       const p = Math.max(10, Math.abs(initialP || 800));
       setDl({ P: Math.round(p * 0.65), Mx: Number((initialMx * 0.65).toFixed(1)), Mz: Number((initialMz * 0.65).toFixed(1)), Hx: Number((initialHx * 0.65).toFixed(1)), Hz: Number((initialHz * 0.65).toFixed(1)) });
       setLl({ P: Math.round(p * 0.35), Mx: Number((initialMx * 0.35).toFixed(1)), Mz: Number((initialMz * 0.35).toFixed(1)), Hx: Number((initialHx * 0.35).toFixed(1)), Hz: Number((initialHz * 0.35).toFixed(1)) });
+      setWlx({ P: 0, Mx: 0, Hx: 0 });
+      setElx({ P: 0, Mx: 0, Hx: 0 });
       setColB(Math.max(200, initialColBmm || 400));
       setColH(Math.max(200, initialColHmm || 400));
     }
@@ -3241,41 +3244,37 @@ export function RaftMatView({
     setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
   };
 
-  const buildRaftReportData = () => {
-    const coverEffMm = Math.max(40, cover_mm);
-    const makeMeshRow = (
-      mark: string,
-      member: string,
-      spec: BarSpacingSpec,
-      spanRunM: number,
-      distSpanM: number
-    ): FoundationBbsRow => {
-      const count = Math.max(2, Math.ceil((distSpanM * 1000) / Math.max(50, spec.spacingMm)) + 1);
-      const hookM = 2 * Math.max(0.25, (D_mm - 2 * coverEffMm) / 1000);
-      const cutLengthM = Math.max(0.5, spanRunM - (2 * coverEffMm) / 1000 + hookM);
-      const totalLengthM = count * cutLengthM;
-      const unitWtKgM = unitRebarWtKgM(spec.diaMm);
-      return {
-        mark,
-        member,
-        shapeCode: 'IS-2502: 21',
-        diaMm: spec.diaMm,
-        spacingOrCount: `@${Math.round(spec.spacingMm)} c/c`,
-        cutLengthM,
-        totalCount: count,
-        totalLengthM,
-        unitWtKgM,
-        totalWeightKg: totalLengthM * unitWtKgM,
-        formula: 'L - 2c + 2·L_leg (est.)',
-      };
-    };
+  const buildRaftBbsRowsAndWeight = (
+    res: ReturnType<typeof solveRaftWinklerFEM>,
+    curL: number,
+    curB: number,
+    curD: number,
+    coverEffMm: number
+  ): { bbsRows: FoundationBbsRow[]; bbsCardRows: BbsRow[]; rebarWeightKg: number } => {
+    const { bbsRows: bbsCardRows, rebarWeightKg } = buildRaftBbsRows(curL, curB, curD, coverEffMm, res.woodArmer);
+    const bbsRows: FoundationBbsRow[] = bbsCardRows.map((r) => ({
+      mark: r.mark,
+      member: r.description,
+      shapeCode: 'IS-2502: 21',
+      diaMm: r.diaMm,
+      spacingOrCount: `@${Math.round(r.spacingMm ?? 150)} c/c`,
+      cutLengthM: r.cuttingLengthMm / 1000,
+      totalCount: r.count,
+      totalLengthM: r.totalLengthM,
+      unitWtKgM: unitRebarWtKgM(r.diaMm),
+      totalWeightKg: r.weightKg,
+      formula: 'L - 2c + 2·(D - 2c - 2d)',
+    }));
+    return { bbsRows, bbsCardRows, rebarWeightKg };
+  };
 
-    const bbsRows: FoundationBbsRow[] = [
-      makeMeshRow('RM-XB', 'Raft Bottom Mesh X', result.woodArmer.suggestedBotX, L_m, B_m),
-      makeMeshRow('RM-XT', 'Raft Top Mesh X', result.woodArmer.suggestedTopX, L_m, B_m),
-      makeMeshRow('RM-ZB', 'Raft Bottom Mesh Z', result.woodArmer.suggestedBotZ, B_m, L_m),
-      makeMeshRow('RM-ZT', 'Raft Top Mesh Z', result.woodArmer.suggestedTopZ, B_m, L_m),
-    ];
+  const activeRaftBbs = useMemo(
+    () => buildRaftBbsRowsAndWeight(result, L_m, B_m, D_mm, Math.max(40, cover_mm)),
+    [result, L_m, B_m, D_mm, cover_mm]
+  );
+
+  const buildRaftReportData = () => {
+    const { bbsRows, rebarWeightKg } = activeRaftBbs;
     const perimeterFormwork_m2 = 2 * (L_m + B_m) * (D_mm / 1000);
     const boqRows = buildShallowBoqRows({
       memberLabel: `Raft / Mat Foundation (${fmt(L_m, 1)}×${fmt(B_m, 1)}m)`,
@@ -3283,7 +3282,7 @@ export function RaftMatView({
       fy_MPa: fyVal,
       concreteVol_m3: result.quantities.concreteVol_m3,
       excavationVol_m3: result.quantities.excavationVol_m3,
-      rebarWeightKg: result.quantities.rebarWeightKg,
+      rebarWeightKg,
       formworkArea_m2: perimeterFormwork_m2,
     });
     const sbcGrossLocal = result.bearingCapacity.qAllowableUsed + result.bearingCapacity.overburdenQ_kPa;
@@ -3319,14 +3318,14 @@ export function RaftMatView({
           { label: 'qMax vs Gross SBC', value: `${fmt(result.summary.qMax_kPa, 1)} / ${fmt(sbcGrossLocal, 0)} kPa`, status: result.summary.qMax_kPa <= sbcGrossLocal ? 'PASS' : 'FAIL' },
           { label: 'Uplift Nodes', value: `${result.summary.upliftNodeCount} / ${result.summary.totalNodeCount}`, status: result.summary.upliftNodeCount > 0 ? 'WARN' : 'PASS' },
           { label: 'Eq. Error', value: `${fmt(result.summary.equilibriumErrorPct, 2)}%`, status: result.summary.equilibriumErrorPct <= 1 ? 'PASS' : 'FAIL' },
-          { label: 'Concrete / Steel', value: `${fmt(result.quantities.concreteVol_m3, 1)} m³ / ${fmt(result.quantities.rebarWeightKg, 0)} kg` },
+          { label: 'Concrete / Steel', value: `${fmt(result.quantities.concreteVol_m3, 1)} m³ / ${fmt(rebarWeightKg, 0)} kg` },
         ],
         checks: mapChecksToReport(result.checks),
         bbsRows,
         boqRows,
         notes: [
           `Wood-Armer Peak Moments: MxBot=${fmt(result.woodArmer.peakMxBot_kNmpm, 1)}, MxTop=${fmt(result.woodArmer.peakMxTop_kNmpm, 1)}, MzBot=${fmt(result.woodArmer.peakMzBot_kNmpm, 1)}, MzTop=${fmt(result.woodArmer.peakMzTop_kNmpm, 1)} kNm/m.`,
-          `BBS rows represent nominal full-mat mesh quantities from Wood-Armer governing spacing — verify lap lengths and curtailment per SP 34:1987.`,
+          `Rebar mass (${fmt(rebarWeightKg, 1)} kg) equals exact Σ(BBS row weights) for full-mat uniform Wood-Armer meshes — verify lap lengths and curtailment per SP 34:1987.`,
           `Columns: ${columns.map((c) => `${c.id}(${fmt(c.x_m, 1)},${fmt(c.z_m, 1)}m, P=${fmt(c.P_kN, 0)}kN)`).join('; ')}.`,
         ],
         svgHtml: svgRef.current?.outerHTML,
@@ -3344,33 +3343,7 @@ export function RaftMatView({
 
   const pushRaftToModel = (res: ReturnType<typeof solveRaftWinklerFEM>, curL: number, curB: number, curD: number, curFck: number = fckVal) => {
     if (!onExportTakeoff) return;
-    const coverEffMm = Math.max(40, cover_mm);
-    const makeRow = (mark: string, member: string, spec: BarSpacingSpec, spanRunM: number, distSpanM: number): FoundationBbsRow => {
-      const count = Math.max(2, Math.ceil((distSpanM * 1000) / Math.max(50, spec.spacingMm)) + 1);
-      const hookM = 2 * Math.max(0.25, (curD - 2 * coverEffMm) / 1000);
-      const cutLengthM = Math.max(0.5, spanRunM - (2 * coverEffMm) / 1000 + hookM);
-      const totalLengthM = count * cutLengthM;
-      const unitWtKgM = unitRebarWtKgM(spec.diaMm);
-      return {
-        mark,
-        member,
-        shapeCode: 'IS-2502: 21',
-        diaMm: spec.diaMm,
-        spacingOrCount: `@${Math.round(spec.spacingMm)} c/c`,
-        cutLengthM,
-        totalCount: count,
-        totalLengthM,
-        unitWtKgM,
-        totalWeightKg: totalLengthM * unitWtKgM,
-        formula: 'L - 2c + 2·L_leg (est.)',
-      };
-    };
-    const bbsRows: FoundationBbsRow[] = [
-      makeRow('RM-XB', 'Raft Bottom Mesh X', res.woodArmer.suggestedBotX, curL, curB),
-      makeRow('RM-XT', 'Raft Top Mesh X', res.woodArmer.suggestedTopX, curL, curB),
-      makeRow('RM-ZB', 'Raft Bottom Mesh Z', res.woodArmer.suggestedBotZ, curB, curL),
-      makeRow('RM-ZT', 'Raft Top Mesh Z', res.woodArmer.suggestedTopZ, curB, curL),
-    ];
+    const { bbsRows, rebarWeightKg } = buildRaftBbsRowsAndWeight(res, curL, curB, curD, Math.max(40, cover_mm));
     const fw = 2 * (curL + curB) * (curD / 1000);
     const boqRows = buildShallowBoqRows({
       memberLabel: `Raft / Mat Foundation (${fmt(curL, 1)}×${fmt(curB, 1)}m)`,
@@ -3378,7 +3351,7 @@ export function RaftMatView({
       fy_MPa: fyVal,
       concreteVol_m3: res.quantities.concreteVol_m3,
       excavationVol_m3: res.quantities.excavationVol_m3,
-      rebarWeightKg: res.quantities.rebarWeightKg,
+      rebarWeightKg,
       formworkArea_m2: fw,
     });
     const maxDia = Math.max(
@@ -3392,7 +3365,7 @@ export function RaftMatView({
       concreteVol_m3: res.quantities.concreteVol_m3,
       excavationVol_m3: res.quantities.excavationVol_m3,
       formworkArea_m2: fw,
-      rebarWeightKg: res.quantities.rebarWeightKg,
+      rebarWeightKg,
       pccVol_m3: (curL + 0.3) * (curB + 0.3) * 0.1,
       summary: `${fmt(curL, 1)}×${fmt(curB, 1)}×${fmtInt(curD)} mm M${curFck} (${res.rigidity.classification}, ${res.overallStatus})`,
       boqRows,
@@ -4168,10 +4141,10 @@ export function RaftMatView({
         <ChecksTable checks={result.checks} />
 
         <BbsSummaryCard
-          rows={[]}
+          rows={activeRaftBbs.bbsCardRows}
           concreteVol_m3={result.quantities.concreteVol_m3}
           excavationVol_m3={result.quantities.excavationVol_m3}
-          rebarWeightKg={result.quantities.rebarWeightKg}
+          rebarWeightKg={activeRaftBbs.rebarWeightKg}
         />
       </div>
     </div>
