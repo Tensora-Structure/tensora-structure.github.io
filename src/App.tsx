@@ -4592,6 +4592,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             const wsSlabFooting = wb.addWorksheet("Slab & Footing Design");
             const wsBOQ = wb.addWorksheet("BOQ");
             const wsBBS = wb.addWorksheet("BBS");
+            const wsStirrups = wb.addWorksheet("Stirrup & Tie Schedule");
 
             summaryData.forEach(row => wsSummary.addRow(row));
             stressData.forEach(row => wsStress.addRow(row));
@@ -4680,6 +4681,51 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               { width: 10 },
               { width: 12 },
               { width: 12 },
+            ];
+
+            // Sheet 6: Stirrup & Lateral Tie Leg Schedule (2L / 4L / 6L / 8L)
+            wsStirrups.addRow(["TENSORA STRUCTURE - STIRRUP & LATERAL TIE LEG SCHEDULE (IS 456 / IS 13920 / SP 34)"]);
+            wsStirrups.addRow(["Member ID", "Type", "Size (mm)", "Main Bars", "Legs", "Stirrup/Tie Dia (mm)", "Confining Spacing (mm)", "Mid/Uniform Spacing (mm)", "Max Unsupported Leg h (mm)", "BBS Cut L/Set (m)", "Layout Configuration", "IS-Code Selection Basis"]);
+            [...concreteColumns, ...concreteBeams].forEach((m) => {
+              const sect = sections.find((s) => s.id === m.sectionId);
+              const d = results.frameForces[m.id]?.design;
+              const isCol = m.type === 'Column';
+              const tieRow = bbsRows.find((r) =>
+                r.member.startsWith(isCol ? `${m.id} Column Ties` : `${m.id} Shear Stirrups`) &&
+                !r.member.toLowerCase().includes('confin')
+              ) || bbsRows.find((r) => r.member.startsWith(isCol ? `${m.id} Column Ties` : `${m.id} Shear Stirrups`));
+              const confRow = bbsRows.find((r) =>
+                r.member.startsWith(isCol ? `${m.id} Column Ties` : `${m.id} Shear Stirrups`) &&
+                r.member.toLowerCase().includes('confin')
+              );
+              const sizeLabel = sect
+                ? sect.shape === 'Circular'
+                  ? `Ø${Math.round(sect.depth * 1000)}`
+                  : `${Math.round(sect.width * 1000)}×${Math.round(sect.depth * 1000)}`
+                : '-';
+              const legsLabel = d?.stirrupConfig === 'circular' || tieRow?.stirrupConfig === 'circular'
+                ? 'Circular Hoop'
+                : `${d?.stirrupLegs ?? tieRow?.stirrupLegs ?? rcDesignSpecs.stirrupLegs}L`;
+              const confSp = confRow?.spacingOrCount.match(/@\s*(\d+)/)?.[1] || 'N/A';
+              const midSp = d?.stirrupSpacingMm ?? Number(tieRow?.spacingOrCount.match(/@\s*(\d+)/)?.[1] || 150);
+              wsStirrups.addRow([
+                m.id,
+                m.type,
+                sizeLabel,
+                d?.mainBarsText || '-',
+                legsLabel,
+                d?.stirrupDia ?? tieRow?.dia ?? rcDesignSpecs.stirrupDia,
+                confSp,
+                midSp,
+                d?.stirrupUnsupportedLegMm ?? tieRow?.stirrupUnsupportedLegMm ?? '-',
+                tieRow ? Number(tieRow.cutLength.toFixed(2)) : '-',
+                d?.stirrupLayoutDesc ?? tieRow?.stirrupLayoutDesc ?? '-',
+                d?.stirrupReason ?? tieRow?.stirrupReason ?? 'IS 456 / SP 34 default',
+              ]);
+            });
+            wsStirrups.columns = [
+              { width: 14 }, { width: 10 }, { width: 12 }, { width: 22 }, { width: 14 }, { width: 14 },
+              { width: 16 }, { width: 16 }, { width: 18 }, { width: 14 }, { width: 34 }, { width: 48 },
             ];
 
             const buffer = await wb.xlsx.writeBuffer();

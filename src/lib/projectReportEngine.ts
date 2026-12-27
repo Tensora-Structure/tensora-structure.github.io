@@ -9,9 +9,11 @@ import {
   Slab,
 } from '../types';
 import {
+  computeMultiLegStirrupCutLengthM,
   deriveSlabPanelGeometryAndEdgeCondition,
   designSlabIS456,
   getSectionProperties3D,
+  resolveStirrupConfigurationIS,
   SlabDesignResult,
 } from './designEngine';
 import { calculateFoundationDesign, FoundationReport } from './foundationEngine';
@@ -50,6 +52,11 @@ export interface BBSRecord {
   totalWeight: number;
   is2502ShapeCode: number;
   bendingFormula: string;
+  stirrupLegs?: number;
+  stirrupConfig?: 'circular' | '2L' | '4L' | '6L' | '8L';
+  stirrupLayoutDesc?: string;
+  stirrupReason?: string;
+  stirrupUnsupportedLegMm?: number;
 }
 
 export function getIS1786UnitWeightKgM(diaMm: number): number {
@@ -516,16 +523,29 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
           const tieSpacing = design?.stirrupSpacingMm ?? Math.min(Math.round(Math.min(props.b, props.h) * 1000), 16 * barDia, 300);
           const aCol = Math.max(0.05, props.b - 2 * covM - dTieM);
           const bCol = Math.max(0.05, props.h - 2 * covM - dTieM);
-          const tieHookM = isDuctile ? Math.max(10 * dTieM, 0.075) : 10 * dTieM;
-          const rawTieCutLen = sect.shape === 'Circular'
-            ? Math.PI * aCol + 2 * tieHookM - 4 * dTieM
-            : 2 * (aCol + bCol) + 2 * tieHookM - 4 * dTieM;
-          const minTieCutLen = (sect.shape === 'Circular' ? Math.PI * aCol : 2 * (aCol + bCol)) + 12 * dTieM;
-          const tieCutLen = Math.max(minTieCutLen, rawTieCutLen);
+          const tieCfg = resolveStirrupConfigurationIS({
+            memberType: 'Column',
+            bMm: props.b * 1000,
+            hMm: props.h * 1000,
+            clearCoverMm: covM * 1000,
+            mainBarDiaMm: barDia,
+            tieDiaMm: tieDia,
+            barsCount: barCount,
+            userMinLegs: design?.stirrupLegs ?? rcDesignSpecs.stirrupLegs,
+            isCircular: sect.shape === 'Circular',
+            isDuctile: isDuctile,
+          });
+          const tieLegTag = tieCfg.config === 'circular' ? 'Circular Hoop' : `${tieCfg.legs}-Leg`;
+          const { cutLengthM: tieCutLen, formula: tieFormula } = computeMultiLegStirrupCutLengthM({
+            memberType: 'Column',
+            isCircular: sect.shape === 'Circular',
+            bCoreM: aCol,
+            hCoreM: bCol,
+            tieDiaM: dTieM,
+            legs: tieCfg.legs,
+            isDuctile,
+          });
           const tieUnitWt = getIS1786UnitWeightKgM(tieDia);
-          const tieFormula = sect.shape === 'Circular'
-            ? 'L = π*d_cl + 2*10d(135°,≥75mm) - 4d (SP 34 / IS 2502)'
-            : 'L = 2*(a_cl+b_cl) + 2*10d(135°,≥75mm) - 4d (SP 34 / IS 2502)';
 
           let tieWeight = 0;
           if (isDuctile) {
@@ -544,7 +564,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
             bbsRows.push({
               member: `${frame.id} Column Ties (Confining l0=${Math.round(loM * 1000)}mm)`,
               shapeCode: 'Shape Code 61',
-              shapeName: 'IS 13920 Confining Ties (2×l0)',
+              shapeName: `IS 13920 ${tieLegTag} Confining Ties (2×l0)`,
               dia: tieDia,
               spacingOrCount: `@ ${confSpacingMm} mm C/C`,
               cutLength: tieCutLen,
@@ -555,6 +575,11 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               totalWeight: confWeight,
               is2502ShapeCode: 61,
               bendingFormula: `${tieFormula}; l0=max(D,L/6,450)`,
+              stirrupLegs: tieCfg.legs,
+              stirrupConfig: tieCfg.config,
+              stirrupLayoutDesc: design?.stirrupLayoutDesc ?? tieCfg.layoutDesc,
+              stirrupReason: design?.stirrupReason ?? tieCfg.reason,
+              stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? tieCfg.unsupportedLegMm,
             });
             tieWeight += confWeight;
 
@@ -567,7 +592,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               bbsRows.push({
                 member: `${frame.id} Column Ties (Mid-Zone)`,
                 shapeCode: 'Shape Code 61',
-                shapeName: 'Lateral Ties / Rings (Mid)',
+                shapeName: `${tieLegTag} Lateral Ties (Mid)`,
                 dia: tieDia,
                 spacingOrCount: `@ ${tieSpacing} mm C/C`,
                 cutLength: tieCutLen,
@@ -578,6 +603,11 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
                 totalWeight: midWeight,
                 is2502ShapeCode: 61,
                 bendingFormula: tieFormula,
+                stirrupLegs: tieCfg.legs,
+                stirrupConfig: tieCfg.config,
+                stirrupLayoutDesc: design?.stirrupLayoutDesc ?? tieCfg.layoutDesc,
+                stirrupReason: design?.stirrupReason ?? tieCfg.reason,
+                stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? tieCfg.unsupportedLegMm,
               });
               tieWeight += midWeight;
             }
@@ -589,7 +619,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
             bbsRows.push({
               member: `${frame.id} Column Ties`,
               shapeCode: 'Shape Code 61',
-              shapeName: 'Lateral Ties / Rings',
+              shapeName: `${tieLegTag} Lateral Ties / Rings`,
               dia: tieDia,
               spacingOrCount: `@ ${tieSpacing} mm C/C`,
               cutLength: tieCutLen,
@@ -600,6 +630,11 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               totalWeight: tieWeight,
               is2502ShapeCode: 61,
               bendingFormula: tieFormula,
+              stirrupLegs: tieCfg.legs,
+              stirrupConfig: tieCfg.config,
+              stirrupLayoutDesc: design?.stirrupLayoutDesc ?? tieCfg.layoutDesc,
+              stirrupReason: design?.stirrupReason ?? tieCfg.reason,
+              stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? tieCfg.unsupportedLegMm,
             });
           }
 
@@ -702,19 +737,31 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
 
           const stDia = design?.stirrupDia ?? rcDesignSpecs.stirrupDia;
           const dStM = stDia / 1000;
-          const stLegs = design?.stirrupLegs ?? rcDesignSpecs.stirrupLegs;
+          const stCfg = resolveStirrupConfigurationIS({
+            memberType: 'Beam',
+            bMm: props.b * 1000,
+            hMm: props.h * 1000,
+            clearCoverMm: covM * 1000,
+            mainBarDiaMm: Math.max(topDia, botDia),
+            tieDiaMm: stDia,
+            barsCount: Math.max(topCount, botCount),
+            userMinLegs: design?.stirrupLegs ?? rcDesignSpecs.stirrupLegs,
+            isDuctile,
+            hasSignificantTorsion: Boolean(design?.torsionMomentKNm),
+          });
+          const stLegs = stCfg.legs;
           const stSpacing = design?.stirrupSpacingMm ?? 150;
           const aBeam = Math.max(0.05, props.b - 2 * covM - dStM);
           const bBeam = Math.max(0.05, props.h - 2 * covM - dStM);
-          const stHookM = isDuctile ? Math.max(10 * dStM, 0.075) : 10 * dStM;
-          const singleRingLen = Math.max(
-            2 * (aBeam + bBeam) + 12 * dStM,
-            2 * (aBeam + bBeam) + 2 * stHookM - 4 * dStM
-          );
-          const legMultiplier = stLegs >= 8 ? 3.1 : stLegs >= 6 ? 2.4 : stLegs >= 4 ? 1.7 : 1.0;
-          const stCutLen = singleRingLen * legMultiplier;
+          const { cutLengthM: stCutLen, formula: stFormula } = computeMultiLegStirrupCutLengthM({
+            memberType: 'Beam',
+            bCoreM: aBeam,
+            hCoreM: bBeam,
+            tieDiaM: dStM,
+            legs: stLegs,
+            isDuctile,
+          });
           const stUnitWt = getIS1786UnitWeightKgM(stDia);
-          const stFormula = 'L = [2*(a_cl+b_cl) + 2*10d(135°,≥75mm) - 4d] × legFactor (SP 34 / IS 2502)';
 
           let stWeight = 0;
           if (isDuctile) {
@@ -746,6 +793,11 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               totalWeight: confStWeight,
               is2502ShapeCode: 61,
               bendingFormula: `${stFormula}; 2d end zones`,
+              stirrupLegs: stLegs,
+              stirrupConfig: stCfg.config,
+              stirrupLayoutDesc: design?.stirrupLayoutDesc ?? stCfg.layoutDesc,
+              stirrupReason: design?.stirrupReason ?? stCfg.reason,
+              stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? stCfg.unsupportedLegMm,
             });
             stWeight += confStWeight;
 
@@ -769,6 +821,11 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
                 totalWeight: midStWeight,
                 is2502ShapeCode: 61,
                 bendingFormula: stFormula,
+                stirrupLegs: stLegs,
+                stirrupConfig: stCfg.config,
+                stirrupLayoutDesc: design?.stirrupLayoutDesc ?? stCfg.layoutDesc,
+                stirrupReason: design?.stirrupReason ?? stCfg.reason,
+                stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? stCfg.unsupportedLegMm,
               });
               stWeight += midStWeight;
             }
@@ -791,6 +848,11 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
               totalWeight: stWeight,
               is2502ShapeCode: 61,
               bendingFormula: stFormula,
+              stirrupLegs: stLegs,
+              stirrupConfig: stCfg.config,
+              stirrupLayoutDesc: design?.stirrupLayoutDesc ?? stCfg.layoutDesc,
+              stirrupReason: design?.stirrupReason ?? stCfg.reason,
+              stirrupUnsupportedLegMm: design?.stirrupUnsupportedLegMm ?? stCfg.unsupportedLegMm,
             });
           }
 

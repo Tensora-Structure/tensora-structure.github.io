@@ -29,6 +29,7 @@ import {
   Ruler,
   Save,
   Scissors,
+  Search,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -100,7 +101,10 @@ import {
   generateParametricBuilding,
   runBimScriptCommands,
   SAMPLE_BIM_SCRIPT,
+  VERTICAL_BUILDING_PRESETS,
+  type BuildingCategoryTag,
   type ParametricPresetId,
+  type VerticalBuildingPresetMeta,
 } from '../bim/parametricBuilder';
 import { generateBimSheet, generateSheetPackHtml, type DrawingSheetKind } from '../bim/drawingGenerator';
 import { downloadBlob, exportObjectToGlbOrGltf, exportObjectToObj } from '../bim/exporters3d';
@@ -458,6 +462,10 @@ export default function BimWorkspace({
   const [pRoofType, setPRoofType] = useState<'flat' | 'gable' | 'shed'>('flat');
   const [pIncludePiles, setPIncludePiles] = useState(false);
   const [pTargetLod, setPTargetLod] = useState<BimLodLevel>(500);
+  const [pOverrideParams, setPOverrideParams] = useState(false);
+  const [pSearch, setPSearch] = useState('');
+  const [pStructFilter, setPStructFilter] = useState<'ALL' | 'RCC' | 'Steel'>('ALL');
+  const [pCategoryFilter, setPCategoryFilter] = useState<'ALL' | BuildingCategoryTag>('ALL');
 
   const applyTargetLod = (lod: BimLodLevel) => {
     setTargetLod(lod);
@@ -960,15 +968,32 @@ export default function BimWorkspace({
     } catch { notify('Invalid JSON.'); } finally { e.target.value = ''; }
   };
 
+  const loadPresetIntoInputs = (meta: VerticalBuildingPresetMeta) => {
+    setPBaysX(String(meta.defaults.baysX));
+    setPBaysZ(String(meta.defaults.baysZ));
+    setPStories(String(meta.defaults.stories));
+    setPRoofType(meta.defaults.roofType);
+    setPIncludePiles(meta.defaults.includePiles);
+    setPOverrideParams(true);
+    notify(`Loaded #${meta.rank} ${meta.name} defaults into manual overrides.`);
+  };
+
   const handleRunPreset = (preset: ParametricPresetId, transferToStructural: boolean) => {
-    const gen = generateParametricBuilding(preset, materials, sections, {
-      baysX: Math.max(1, parseInt(pBaysX, 10) || 3),
-      baysZ: Math.max(1, parseInt(pBaysZ, 10) || 2),
-      stories: Math.max(1, parseInt(pStories, 10) || 3),
-      roofType: pRoofType,
-      includePiles: pIncludePiles,
-      targetLod: pTargetLod,
-    });
+    const gen = generateParametricBuilding(
+      preset,
+      materials,
+      sections,
+      pOverrideParams
+        ? {
+            baysX: Math.max(1, parseInt(pBaysX, 10) || 3),
+            baysZ: Math.max(1, parseInt(pBaysZ, 10) || 2),
+            stories: Math.max(1, parseInt(pStories, 10) || 3),
+            roofType: pRoofType,
+            includePiles: pIncludePiles,
+            targetLod: pTargetLod,
+          }
+        : { targetLod: pTargetLod }
+    );
     mutateArch(() => gen.archElements);
     applyTargetLod(gen.targetLod);
     if (transferToStructural) {
@@ -978,6 +1003,22 @@ export default function BimWorkspace({
     setStudioMode('3d');
     setTimeout(() => triggerPreset('Fit'), 80);
   };
+
+  const filteredPresets = useMemo(() => {
+    const q = pSearch.trim().toLowerCase();
+    return VERTICAL_BUILDING_PRESETS.filter((meta) => {
+      if (pStructFilter !== 'ALL' && meta.structureType !== pStructFilter) return false;
+      if (pCategoryFilter !== 'ALL' && meta.category !== pCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        meta.name.toLowerCase().includes(q) ||
+        meta.description.toLowerCase().includes(q) ||
+        meta.category.toLowerCase().includes(q) ||
+        meta.isCodeNote.toLowerCase().includes(q) ||
+        meta.costRangeINRPerSqft.toLowerCase().includes(q)
+      );
+    });
+  }, [pSearch, pStructFilter, pCategoryFilter]);
   const handleRunScript = () => {
     const log = runBimScriptCommands(scriptText);
     setScriptLogs(log.messages);
@@ -1926,34 +1967,135 @@ export default function BimWorkspace({
       {/* MODE 5: PARAMETRIC & SCRIPTING */}
       {studioMode === 'parametric' && (
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
-          <div className="bg-white border border-[#D1D1D1] rounded-sm p-3 space-y-3">
-            <div className="border-b border-[#EAEAEA] pb-1.5">
-              <div className="font-bold text-[#004A99] uppercase text-[11px]">Vertical Building Generators (LOD 100 → 500)</div>
-              <div className="text-[9.5px] text-slate-500">Strictly vertical multi-storey BIM: piles → superstructure → envelope → vertical MEP risers → fabrication → as-built handover.</div>
-            </div>
-            <div className="grid grid-cols-6 gap-2 text-[10px]">
-              <div><label className="text-[9px] text-slate-500 block">Bays X</label><input type="number" min="1" max="8" value={pBaysX} onChange={(e) => setPBaysX(e.target.value)} className="w-full" /></div>
-              <div><label className="text-[9px] text-slate-500 block">Bays Z</label><input type="number" min="1" max="6" value={pBaysZ} onChange={(e) => setPBaysZ(e.target.value)} className="w-full" /></div>
-              <div><label className="text-[9px] text-slate-500 block">Stories</label><input type="number" min="1" max="10" value={pStories} onChange={(e) => setPStories(e.target.value)} className="w-full" /></div>
-              <div><label className="text-[9px] text-slate-500 block">Roof</label><select value={pRoofType} onChange={(e) => setPRoofType(e.target.value as 'flat' | 'gable' | 'shed')} className="w-full"><option value="flat">Flat</option><option value="gable">Gable</option><option value="shed">Shed</option></select></div>
-              <div><label className="text-[9px] text-emerald-700 font-bold block">Target LOD</label><select value={pTargetLod} onChange={(e) => setPTargetLod(parseInt(e.target.value, 10) as BimLodLevel)} className="w-full font-mono font-bold border-emerald-400">{BIM_LOD_LEVELS.map((l) => <option key={l.level} value={l.level}>{l.code} ({l.shortLabel})</option>)}</select></div>
-              <label className="flex items-center gap-1 mt-3 font-semibold cursor-pointer"><input type="checkbox" checked={pIncludePiles} onChange={(e) => setPIncludePiles(e.target.checked)} /> Piles</label>
-            </div>
-            <div className="space-y-2">
-              {([
-                ['office_g3', 'Multi-Bay RCC Office', 'Moment frame + slabs + curtain walls + stairs + flat roof.'],
-                ['portal_warehouse', 'Industrial Steel Portal Warehouse', 'ISMB frame + diagonal bracing + gable insulated roof.'],
-                ['villa_g1', 'Modern Residential Villa', 'RCC frame + cavity masonry + windows + pitched roof.'],
-                ['tower_pile_g5', 'Mid-Rise Core Tower + Piles', 'Concrete tower with bored pile foundation & core.'],
-              ] as const).map(([id, title, desc]) => (
-                <div key={id} className="border border-[#D1D1D1] bg-[#F9F9F9] rounded-sm p-2.5 flex items-center justify-between gap-2">
-                  <div><div className="font-bold">{title}</div><div className="text-[9.5px] text-slate-500">{desc}</div></div>
-                  <div className="flex flex-col gap-1 flex-shrink-0">
-                    <button type="button" onClick={() => handleRunPreset(id, true)} className="px-2 py-1 bg-[#004A99] text-white text-[9.5px] font-bold rounded-sm cursor-pointer">Generate + Transfer</button>
-                    <button type="button" onClick={() => handleRunPreset(id, false)} className="px-2 py-0.5 bg-white border border-[#D1D1D1] text-[9px] font-bold rounded-sm cursor-pointer">BIM Shell Only</button>
-                  </div>
+          <div className="bg-white border border-[#D1D1D1] rounded-sm p-3 flex flex-col gap-2.5 min-h-0 lg:max-h-[calc(100vh-180px)]">
+            <div className="border-b border-[#EAEAEA] pb-1.5 flex items-start justify-between gap-2">
+              <div>
+                <div className="font-bold text-[#004A99] uppercase text-[11px]">
+                  Vertical Building Generators ({VERTICAL_BUILDING_PRESETS.length} Indian Typologies · LOD 100 → 500)
                 </div>
-              ))}
+                <div className="text-[9.5px] text-slate-500">
+                  Sorted from most common &amp; cheapest (#1 ₹1,100/sq.ft) to rarest &amp; most specialized (#{VERTICAL_BUILDING_PRESETS.length} ₹11,000/sq.ft). BOQ &amp; BBS derive directly from selected geometry.
+                </div>
+              </div>
+              <span className="px-1.5 py-0.5 bg-blue-50 border border-blue-200 text-[#004A99] rounded-xs text-[9px] font-mono font-bold whitespace-nowrap">
+                {filteredPresets.length}/{VERTICAL_BUILDING_PRESETS.length}
+              </span>
+            </div>
+
+            <div className="bg-[#F6F8FB] border border-[#D8E1EC] rounded-sm p-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <label className="text-[9px] text-emerald-700 font-bold">Target LOD</label>
+                  <select value={pTargetLod} onChange={(e) => setPTargetLod(parseInt(e.target.value, 10) as BimLodLevel)} className="font-mono font-bold border-emerald-400 text-[9.5px]">
+                    {BIM_LOD_LEVELS.map((l) => <option key={l.level} value={l.level}>{l.code} ({l.shortLabel})</option>)}
+                  </select>
+                </div>
+                <label className="flex items-center gap-1.5 text-[9.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={pOverrideParams} onChange={(e) => setPOverrideParams(e.target.checked)} />
+                  Override typology dimensions manually
+                </label>
+              </div>
+              <div className={`grid grid-cols-5 gap-2 text-[10px] ${pOverrideParams ? '' : 'opacity-50'}`}>
+                <div><label className="text-[9px] text-slate-500 block">Bays X</label><input type="number" min="1" max="8" disabled={!pOverrideParams} value={pBaysX} onChange={(e) => setPBaysX(e.target.value)} className="w-full" /></div>
+                <div><label className="text-[9px] text-slate-500 block">Bays Z</label><input type="number" min="1" max="6" disabled={!pOverrideParams} value={pBaysZ} onChange={(e) => setPBaysZ(e.target.value)} className="w-full" /></div>
+                <div><label className="text-[9px] text-slate-500 block">Stories</label><input type="number" min="1" max="20" disabled={!pOverrideParams} value={pStories} onChange={(e) => setPStories(e.target.value)} className="w-full" /></div>
+                <div><label className="text-[9px] text-slate-500 block">Roof</label><select disabled={!pOverrideParams} value={pRoofType} onChange={(e) => setPRoofType(e.target.value as 'flat' | 'gable' | 'shed')} className="w-full"><option value="flat">Flat</option><option value="gable">Gable</option><option value="shed">Shed</option></select></div>
+                <label className="flex items-center gap-1 mt-3 font-semibold cursor-pointer"><input type="checkbox" disabled={!pOverrideParams} checked={pIncludePiles} onChange={(e) => setPIncludePiles(e.target.checked)} /> Piles</label>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="relative flex-1 min-w-[140px]">
+                <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={pSearch}
+                  onChange={(e) => setPSearch(e.target.value)}
+                  placeholder="Search typology, IS code, cost..."
+                  className="w-full pl-6 pr-2 py-1 text-[9.5px] border border-[#D1D1D1] rounded-sm bg-white"
+                />
+              </div>
+              <div className="flex items-center border border-[#D1D1D1] rounded-sm overflow-hidden text-[9px] font-bold">
+                {(['ALL', 'RCC', 'Steel'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setPStructFilter(st)}
+                    className={`px-2 py-1 cursor-pointer ${pStructFilter === st ? 'bg-[#004A99] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    {st === 'ALL' ? 'All' : st}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={pCategoryFilter}
+                onChange={(e) => setPCategoryFilter(e.target.value as 'ALL' | BuildingCategoryTag)}
+                className="text-[9.5px] border border-[#D1D1D1] rounded-sm py-1 px-1.5 bg-white"
+              >
+                <option value="ALL">All Sectors</option>
+                <option value="Residential">Residential</option>
+                <option value="Commercial">Commercial</option>
+                <option value="Institutional">Institutional</option>
+                <option value="Industrial">Industrial</option>
+                <option value="Hospitality">Hospitality</option>
+                <option value="Healthcare">Healthcare</option>
+                <option value="Special / Infrastructure">Special / Infrastructure</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5 overflow-y-auto pr-1 flex-1 min-h-72">
+              {filteredPresets.map((meta) => {
+                const d = meta.defaults;
+                const commonCls =
+                  meta.commonality === 'Very High' || meta.commonality === 'High'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : meta.commonality === 'Medium-High' || meta.commonality === 'Medium'
+                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                      : meta.commonality === 'Medium-Low' || meta.commonality === 'Low'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-rose-50 text-rose-700 border-rose-200';
+                const structSummary =
+                  meta.structureType === 'Steel'
+                    ? `${d.steelColDesignation || 'ISMB'} / ${d.steelBeamDesignation || 'ISMB'}${d.braced ? ' · Braced' : ''}${d.hasSlabs ? ` · ${Math.round(d.slabThicknessM * 1000)}mm deck` : ''}`
+                    : `Col ${Math.round(d.colWidthM * 1000)}×${Math.round(d.colDepthM * 1000)} · Bm ${Math.round(d.beamWidthM * 1000)}×${Math.round(d.beamDepthM * 1000)} · Slab ${Math.round(d.slabThicknessM * 1000)}mm`;
+                return (
+                  <div key={meta.id} className="border border-[#D1D1D1] hover:border-[#004A99]/60 bg-[#F9F9F9] rounded-sm p-2 flex items-center justify-between gap-2 transition-colors">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-1.5 py-0.2 bg-slate-800 text-white rounded-xs text-[8.5px] font-mono font-bold">#{meta.rank}</span>
+                        <span className="font-bold text-[10.5px] text-slate-900">{meta.name}</span>
+                        <span className={`px-1 py-0.2 rounded-xs text-[8px] font-bold border ${meta.structureType === 'Steel' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-stone-100 text-stone-700 border-stone-300'}`}>
+                          {meta.structureType}
+                        </span>
+                        <span className={`px-1 py-0.2 rounded-xs text-[8px] font-semibold border ${commonCls}`}>
+                          {meta.commonality}
+                        </span>
+                        <span className="text-[9px] font-mono font-bold text-[#004A99] bg-blue-50 border border-blue-200 px-1 rounded-xs">
+                          {meta.costRangeINRPerSqft}
+                        </span>
+                      </div>
+                      <div className="text-[9.5px] text-slate-600 leading-snug">{meta.description}</div>
+                      <div className="text-[8.5px] font-mono text-slate-500 flex flex-wrap gap-x-2 gap-y-0.5">
+                        <span>{d.baysX}×{d.baysZ} bays ({d.bayWidthX}×{d.bayDepthZ}m) · {d.stories}S ({d.storyHeight}m)</span>
+                        <span>{structSummary}</span>
+                        <span>LL {d.liveLoadKNm2} kN/m²</span>
+                        <span>{d.includePiles ? `Piles Ø${Math.round(d.pileDiameterM * 1000)}×${d.pileLengthM}m` : 'Shallow Footings'}</span>
+                        <span className="text-slate-600">{meta.isCodeNote}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1 flex-shrink-0">
+                      <button type="button" onClick={() => handleRunPreset(meta.id, true)} className="px-2 py-1 bg-[#004A99] hover:bg-[#003a7a] text-white text-[9.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap">Generate + Transfer</button>
+                      <div className="flex gap-1">
+                        <button type="button" onClick={() => handleRunPreset(meta.id, false)} className="flex-1 px-1.5 py-0.5 bg-white border border-[#D1D1D1] text-[8.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap">Shell Only</button>
+                        <button type="button" onClick={() => loadPresetIntoInputs(meta)} title="Load typology defaults into manual override inputs" className="px-1.5 py-0.5 bg-white border border-[#D1D1D1] text-[#004A99] text-[8.5px] font-bold rounded-sm cursor-pointer whitespace-nowrap">Edit</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {filteredPresets.length === 0 && (
+                <div className="text-center py-6 text-[10px] text-slate-400">No building typologies match your filter.</div>
+              )}
             </div>
           </div>
 

@@ -2,11 +2,680 @@ import type { Frame, GridSettings, Joint, Material, Section, Slab } from '../typ
 import { STEEL_CATALOG, catalogEntryToSection } from '../lib/steelSections';
 import type { BimArchElement, BimLodLevel } from './types';
 
-export type ParametricPresetId = 'office_g3' | 'portal_warehouse' | 'villa_g1' | 'tower_pile_g5';
+export type ParametricPresetId =
+  | 'rural_load_bearing'
+  | 'row_house_g1'
+  | 'rural_shop_g1'
+  | 'villa_g1'
+  | 'school_g2'
+  | 'duplex_g2'
+  | 'apt_walkup_g4'
+  | 'portal_warehouse'
+  | 'hostel_pg_g5'
+  | 'peb_factory'
+  | 'clinic_g3'
+  | 'office_g3'
+  | 'apt_midrise_g8'
+  | 'showroom_g3'
+  | 'tower_pile_g5'
+  | 'hotel_business_g7'
+  | 'mall_retail_g4'
+  | 'cold_storage_ind'
+  | 'hospital_g6'
+  | 'it_park_glass_g10'
+  | 'highrise_res_g15'
+  | 'data_center_g4'
+  | 'steel_highrise_diagrid'
+  | 'airport_terminal_shell';
+
+export type BuildingCommonality =
+  | 'Very High'
+  | 'High'
+  | 'Medium-High'
+  | 'Medium'
+  | 'Medium-Low'
+  | 'Low'
+  | 'Very Low'
+  | 'Rare';
+
+export type BuildingCategoryTag =
+  | 'Residential'
+  | 'Commercial'
+  | 'Institutional'
+  | 'Industrial'
+  | 'Hospitality'
+  | 'Healthcare'
+  | 'Special / Infrastructure';
+
+export type FacadeSide = 'south' | 'east' | 'west' | 'north';
+
+export interface VerticalBuildingPresetDefaults {
+  baysX: number;
+  baysZ: number;
+  bayWidthX: number;
+  bayDepthZ: number;
+  stories: number;
+  storyHeight: number;
+  roofType: 'flat' | 'gable' | 'shed';
+  includePiles: boolean;
+  hasSlabs: boolean;
+  colWidthM: number;
+  colDepthM: number;
+  beamWidthM: number;
+  beamDepthM: number;
+  slabThicknessM: number;
+  liveLoadKNm2: number;
+  floorFinishKNm2: number;
+  beamDeadUdlKNm: number;
+  wallThicknessM: number;
+  wallAssemblyId: string;
+  roofAssemblyId: string;
+  curtainWallSides: FacadeSide[];
+  braced: boolean;
+  steelColDesignation?: string;
+  steelBeamDesignation?: string;
+  steelBraceDesignation?: string;
+  pileDiameterM: number;
+  pileLengthM: number;
+  spaceNamePrefix: string;
+  occupancy: string;
+}
+
+export interface VerticalBuildingPresetMeta {
+  id: ParametricPresetId;
+  code: string;
+  rank: number; // 1 = most common / cheapest in India, 24 = rarest / most expensive
+  name: string;
+  description: string;
+  category: BuildingCategoryTag;
+  structureType: 'RCC' | 'Steel';
+  costMinINRPerSqft: number;
+  costMaxINRPerSqft: number;
+  costRangeINRPerSqft: string;
+  commonality: BuildingCommonality;
+  isCodeNote: string;
+  defaults: VerticalBuildingPresetDefaults;
+}
+
+/**
+ * 24 Indian vertical building generators ordered strictly from most commonly constructed
+ * (lowest cost per sq.ft) to least commonly constructed (highest cost & niche engineering).
+ */
+export const VERTICAL_BUILDING_PRESETS: VerticalBuildingPresetMeta[] = [
+  {
+    id: 'rural_load_bearing',
+    code: 'RLB',
+    rank: 1,
+    name: 'G+0/G+1 Load-Bearing Brick House',
+    description: 'Confined brick masonry shell with tie-columns, plinth/lintel bands, thin RCC roof slab & minimal MEP.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1100,
+    costMaxINRPerSqft: 1450,
+    costRangeINRPerSqft: '₹1,100–1,450/sq.ft',
+    commonality: 'Very High',
+    isCodeNote: 'IS 4326 / IS 1905 / IS 456',
+    defaults: {
+      baysX: 2, baysZ: 2, bayWidthX: 3.6, bayDepthZ: 3.6, stories: 1, storyHeight: 3.0,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.23, colDepthM: 0.23, beamWidthM: 0.23, beamDepthM: 0.30, slabThicknessM: 0.12,
+      liveLoadKNm2: 1.5, floorFinishKNm2: 1.0, beamDeadUdlKNm: 5.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_CAVITY', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.4, pileLengthM: 6.0,
+      spaceNamePrefix: 'Dwelling Room', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'row_house_g1',
+    code: 'ROW',
+    rank: 2,
+    name: 'G+1 Affordable Row House (EWS/LIG)',
+    description: 'Compact repeated RCC frame with brick infill, 125mm slabs, single stair flight & economical finishes.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1350,
+    costMaxINRPerSqft: 1650,
+    costRangeINRPerSqft: '₹1,350–1,650/sq.ft',
+    commonality: 'Very High',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (2.0 kN/m²)',
+    defaults: {
+      baysX: 2, baysZ: 2, bayWidthX: 3.8, bayDepthZ: 4.0, stories: 2, storyHeight: 3.0,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.23, colDepthM: 0.30, beamWidthM: 0.23, beamDepthM: 0.35, slabThicknessM: 0.125,
+      liveLoadKNm2: 2.0, floorFinishKNm2: 1.0, beamDeadUdlKNm: 6.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.4, pileLengthM: 6.0,
+      spaceNamePrefix: 'Unit Floor', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'rural_shop_g1',
+    code: 'RSH',
+    rank: 3,
+    name: 'G+1 Shop-cum-Residence (Bazaar Block)',
+    description: 'Ground-floor retail bays with rolling shutter opening and residential floor above.',
+    category: 'Commercial',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1450,
+    costMaxINRPerSqft: 1800,
+    costRangeINRPerSqft: '₹1,450–1,800/sq.ft',
+    commonality: 'Very High',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (3.0 kN/m²)',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 4.0, bayDepthZ: 4.2, stories: 2, storyHeight: 3.2,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.30, colDepthM: 0.30, beamWidthM: 0.23, beamDepthM: 0.40, slabThicknessM: 0.13,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.25, beamDeadUdlKNm: 7.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.45, pileLengthM: 7.0,
+      spaceNamePrefix: 'Retail / Living', occupancy: 'Mercantile',
+    },
+  },
+  {
+    id: 'villa_g1',
+    code: 'VIL',
+    rank: 4,
+    name: 'Modern G+1 Residential Villa',
+    description: 'RCC moment frame, cavity masonry walls, living zone spaces, core stair & monopitch roof.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1600,
+    costMaxINRPerSqft: 2100,
+    costRangeINRPerSqft: '₹1,600–2,100/sq.ft',
+    commonality: 'High',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (2.0 kN/m²)',
+    defaults: {
+      baysX: 2, baysZ: 2, bayWidthX: 5.0, bayDepthZ: 4.5, stories: 2, storyHeight: 3.2,
+      roofType: 'shed', includePiles: false, hasSlabs: true,
+      colWidthM: 0.30, colDepthM: 0.35, beamWidthM: 0.23, beamDepthM: 0.40, slabThicknessM: 0.15,
+      liveLoadKNm2: 2.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_CAVITY', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.45, pileLengthM: 8.0,
+      spaceNamePrefix: 'Living Zone', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'school_g2',
+    code: 'SCH',
+    rank: 5,
+    name: 'G+2 School / Coaching Block',
+    description: 'Linear classroom bays with wide corridor loading, cross-ventilation ribbon windows & double staircases.',
+    category: 'Institutional',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1650,
+    costMaxINRPerSqft: 2150,
+    costRangeINRPerSqft: '₹1,650–2,150/sq.ft',
+    commonality: 'High',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (3.0 kN/m²)',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 5.0, bayDepthZ: 4.5, stories: 3, storyHeight: 3.3,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.30, colDepthM: 0.45, beamWidthM: 0.23, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.25, beamDeadUdlKNm: 8.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.5, pileLengthM: 8.0,
+      spaceNamePrefix: 'Classroom Floor', occupancy: 'Educational',
+    },
+  },
+  {
+    id: 'duplex_g2',
+    code: 'DUP',
+    rank: 6,
+    name: 'G+2 Independent Urban Duplex',
+    description: 'Multi-level urban house with front glazed balcony facade, AAC blockwork & terrace parapet roof.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1700,
+    costMaxINRPerSqft: 2250,
+    costRangeINRPerSqft: '₹1,700–2,250/sq.ft',
+    commonality: 'High',
+    isCodeNote: 'IS 456 / SP 34 / IS 875 Pt 2',
+    defaults: {
+      baysX: 2, baysZ: 2, bayWidthX: 4.8, bayDepthZ: 4.5, stories: 3, storyHeight: 3.15,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.30, colDepthM: 0.40, beamWidthM: 0.23, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 2.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 8.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south'], braced: false, pileDiameterM: 0.45, pileLengthM: 8.0,
+      spaceNamePrefix: 'Duplex Level', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'apt_walkup_g4',
+    code: 'AW4',
+    rank: 7,
+    name: 'Stilt+4 Walk-Up Apartment (Tier 2/3)',
+    description: 'Workhorse Indian builder-floor typology: stilt parking plus 4 typical residential slabs on shallow footings.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1750,
+    costMaxINRPerSqft: 2250,
+    costRangeINRPerSqft: '₹1,750–2,250/sq.ft',
+    commonality: 'High',
+    isCodeNote: 'IS 456 / IS 13920 / Soft-Storey Check',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 4.5, bayDepthZ: 4.5, stories: 5, storyHeight: 3.0,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.30, colDepthM: 0.45, beamWidthM: 0.23, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 2.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.5, pileLengthM: 10.0,
+      spaceNamePrefix: 'Apartment Floor', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'portal_warehouse',
+    code: 'PWH',
+    rank: 8,
+    name: 'Industrial Steel Portal Warehouse',
+    description: 'ISMB steel frame, pinned diagonal braces, gable insulated roof, loading shutter & enclosure.',
+    category: 'Industrial',
+    structureType: 'Steel',
+    costMinINRPerSqft: 1600,
+    costMaxINRPerSqft: 2400,
+    costRangeINRPerSqft: '₹1,600–2,400/sq.ft',
+    commonality: 'Medium-High',
+    isCodeNote: 'IS 800:2007 / IS 875 Pt 3 Wind',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 6.0, bayDepthZ: 6.0, stories: 1, storyHeight: 6.0,
+      roofType: 'gable', includePiles: false, hasSlabs: false,
+      colWidthM: 0.35, colDepthM: 0.35, beamWidthM: 0.23, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 0.75, floorFinishKNm2: 0.5, beamDeadUdlKNm: 4.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_INSUL',
+      curtainWallSides: ['east'], braced: true,
+      steelColDesignation: 'ISMB 350', steelBeamDesignation: 'ISMB 350', steelBraceDesignation: 'TATA RHS 120x60x4.0',
+      pileDiameterM: 0.5, pileLengthM: 8.0,
+      spaceNamePrefix: 'Warehouse Bay', occupancy: 'Industrial Storage',
+    },
+  },
+  {
+    id: 'hostel_pg_g5',
+    code: 'HST',
+    rank: 9,
+    name: 'G+5 Student Hostel / PG Block',
+    description: 'High-density modular RCC grid with repetitive partition walls, central wet risers & stair core.',
+    category: 'Institutional',
+    structureType: 'RCC',
+    costMinINRPerSqft: 1800,
+    costMaxINRPerSqft: 2350,
+    costRangeINRPerSqft: '₹1,800–2,350/sq.ft',
+    commonality: 'Medium-High',
+    isCodeNote: 'IS 456 / IS 13920 / NBC Fire',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 4.2, bayDepthZ: 4.0, stories: 6, storyHeight: 3.0,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.30, colDepthM: 0.50, beamWidthM: 0.23, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: [], braced: false, pileDiameterM: 0.5, pileLengthM: 10.0,
+      spaceNamePrefix: 'Hostel Floor', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'peb_factory',
+    code: 'PEB',
+    rank: 10,
+    name: 'PEB Manufacturing Shed (Crane-Ready)',
+    description: 'Heavy-duty steel shed with wide 7×8m bays, ISMB/ISWB portal frames, diagonal bracing & insulated gable.',
+    category: 'Industrial',
+    structureType: 'Steel',
+    costMinINRPerSqft: 1800,
+    costMaxINRPerSqft: 2600,
+    costRangeINRPerSqft: '₹1,800–2,600/sq.ft',
+    commonality: 'Medium-High',
+    isCodeNote: 'IS 800:2007 / IS 807 Crane / Wind',
+    defaults: {
+      baysX: 5, baysZ: 2, bayWidthX: 7.0, bayDepthZ: 8.0, stories: 1, storyHeight: 8.0,
+      roofType: 'gable', includePiles: false, hasSlabs: false,
+      colWidthM: 0.45, colDepthM: 0.45, beamWidthM: 0.25, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 0.75, floorFinishKNm2: 0.5, beamDeadUdlKNm: 6.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_INSUL',
+      curtainWallSides: [], braced: true,
+      steelColDesignation: 'ISMB 450', steelBeamDesignation: 'ISWB 400', steelBraceDesignation: 'TATA RHS 160x80x5.0',
+      pileDiameterM: 0.5, pileLengthM: 10.0,
+      spaceNamePrefix: 'Production Bay', occupancy: 'Industrial',
+    },
+  },
+  {
+    id: 'clinic_g3',
+    code: 'CLN',
+    rank: 11,
+    name: 'G+3 Polyclinic / Diagnostic Centre',
+    description: 'Moderate-span RCC frame with front glazing, heavy equipment-friendly floor slabs & vertical wet/HVAC risers.',
+    category: 'Healthcare',
+    structureType: 'RCC',
+    costMinINRPerSqft: 2100,
+    costMaxINRPerSqft: 2700,
+    costRangeINRPerSqft: '₹2,100–2,700/sq.ft',
+    commonality: 'Medium',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (3.0 kN/m²)',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 5.0, bayDepthZ: 5.0, stories: 4, storyHeight: 3.3,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.35, colDepthM: 0.45, beamWidthM: 0.23, beamDepthM: 0.50, slabThicknessM: 0.15,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south'], braced: false, pileDiameterM: 0.5, pileLengthM: 10.0,
+      spaceNamePrefix: 'Clinic Floor', occupancy: 'Institutional',
+    },
+  },
+  {
+    id: 'office_g3',
+    code: 'OFF',
+    rank: 12,
+    name: 'G+2/G+3 Multi-Bay RCC Office',
+    description: 'RCC moment frame, slabs, glazed curtain walls, ribbon windows, core stairs & flat insulated roof.',
+    category: 'Commercial',
+    structureType: 'RCC',
+    costMinINRPerSqft: 2200,
+    costMaxINRPerSqft: 2900,
+    costRangeINRPerSqft: '₹2,200–2,900/sq.ft',
+    commonality: 'Medium',
+    isCodeNote: 'IS 456 / IS 1893 / IS 875 Pt 2',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 5.0, bayDepthZ: 4.5, stories: 3, storyHeight: 3.2,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.35, colDepthM: 0.35, beamWidthM: 0.23, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east'], braced: false, pileDiameterM: 0.5, pileLengthM: 8.0,
+      spaceNamePrefix: 'Office Floor', occupancy: 'Office',
+    },
+  },
+  {
+    id: 'apt_midrise_g8',
+    code: 'AM8',
+    rank: 13,
+    name: 'G+8 Mid-Rise Residential Tower + Piles',
+    description: 'Metro-city gated-community residential block on Ø600 bored piles with ductile RCC columns & lifts.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 2300,
+    costMaxINRPerSqft: 3000,
+    costRangeINRPerSqft: '₹2,300–3,000/sq.ft',
+    commonality: 'Medium',
+    isCodeNote: 'IS 456 / IS 13920 / IS 2911 Piles',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 4.8, bayDepthZ: 4.5, stories: 9, storyHeight: 3.05,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.40, colDepthM: 0.55, beamWidthM: 0.25, beamDepthM: 0.50, slabThicknessM: 0.16,
+      liveLoadKNm2: 2.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south'], braced: false, pileDiameterM: 0.6, pileLengthM: 12.0,
+      spaceNamePrefix: 'Tower Residence', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'showroom_g3',
+    code: 'SHW',
+    rank: 14,
+    name: 'G+3 Auto / Retail Glass Showroom',
+    description: 'High-headroom 4.0m display floors with 3-sided structural glazing, 6.5m bays & 4.0 kN/m² retail live load.',
+    category: 'Commercial',
+    structureType: 'RCC',
+    costMinINRPerSqft: 2400,
+    costMaxINRPerSqft: 3200,
+    costRangeINRPerSqft: '₹2,400–3,200/sq.ft',
+    commonality: 'Medium',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (4.0 kN/m²)',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 6.5, bayDepthZ: 5.5, stories: 4, storyHeight: 4.0,
+      roofType: 'flat', includePiles: false, hasSlabs: true,
+      colWidthM: 0.45, colDepthM: 0.45, beamWidthM: 0.30, beamDepthM: 0.55, slabThicknessM: 0.175,
+      liveLoadKNm2: 4.0, floorFinishKNm2: 1.75, beamDeadUdlKNm: 7.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east', 'west'], braced: false, pileDiameterM: 0.6, pileLengthM: 12.0,
+      spaceNamePrefix: 'Showroom Floor', occupancy: 'Mercantile',
+    },
+  },
+  {
+    id: 'tower_pile_g5',
+    code: 'TWP',
+    rank: 15,
+    name: 'Mid-Rise Core Tower + Bored Piles',
+    description: 'Mid-rise concrete tower with deep bored pile foundation, curtain walls & full vertical core.',
+    category: 'Commercial',
+    structureType: 'RCC',
+    costMinINRPerSqft: 2500,
+    costMaxINRPerSqft: 3200,
+    costRangeINRPerSqft: '₹2,500–3,200/sq.ft',
+    commonality: 'Medium',
+    isCodeNote: 'IS 456 / IS 13920 / IS 2911',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 5.0, bayDepthZ: 4.5, stories: 5, storyHeight: 3.2,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.35, colDepthM: 0.45, beamWidthM: 0.23, beamDepthM: 0.50, slabThicknessM: 0.15,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.5, beamDeadUdlKNm: 9.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east'], braced: false, pileDiameterM: 0.5, pileLengthM: 8.0,
+      spaceNamePrefix: 'Office Floor', occupancy: 'Office',
+    },
+  },
+  {
+    id: 'hotel_business_g7',
+    code: 'HTL',
+    rank: 16,
+    name: 'G+7 Business Hotel',
+    description: '8-storey hospitality block with podium banquet clearance, dual glazed faces, heavy MEP risers & piles.',
+    category: 'Hospitality',
+    structureType: 'RCC',
+    costMinINRPerSqft: 2800,
+    costMaxINRPerSqft: 3800,
+    costRangeINRPerSqft: '₹2,800–3,800/sq.ft',
+    commonality: 'Medium-Low',
+    isCodeNote: 'IS 456 / IS 13920 / NBC Fire / IS 2911',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 5.2, bayDepthZ: 4.8, stories: 8, storyHeight: 3.3,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.45, colDepthM: 0.55, beamWidthM: 0.25, beamDepthM: 0.50, slabThicknessM: 0.16,
+      liveLoadKNm2: 3.0, floorFinishKNm2: 1.75, beamDeadUdlKNm: 10.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east'], braced: false, pileDiameterM: 0.6, pileLengthM: 14.0,
+      spaceNamePrefix: 'Guest Floor', occupancy: 'Hospitality',
+    },
+  },
+  {
+    id: 'mall_retail_g4',
+    code: 'MAL',
+    rank: 17,
+    name: 'G+4 Shopping Mall / Multiplex Podium',
+    description: 'Long-span 7.5×7.5m grid, 4.5m floor height, heavy 200mm slabs, 3-sided glazing & Ø750 bored piles.',
+    category: 'Commercial',
+    structureType: 'RCC',
+    costMinINRPerSqft: 3000,
+    costMaxINRPerSqft: 4200,
+    costRangeINRPerSqft: '₹3,000–4,200/sq.ft',
+    commonality: 'Medium-Low',
+    isCodeNote: 'IS 456 / IS 875 Pt 2 (4.0 kN/m²) / IS 2911',
+    defaults: {
+      baysX: 4, baysZ: 3, bayWidthX: 7.5, bayDepthZ: 7.5, stories: 5, storyHeight: 4.5,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.60, colDepthM: 0.60, beamWidthM: 0.35, beamDepthM: 0.65, slabThicknessM: 0.20,
+      liveLoadKNm2: 4.0, floorFinishKNm2: 2.0, beamDeadUdlKNm: 10.5,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east', 'west'], braced: false, pileDiameterM: 0.75, pileLengthM: 14.0,
+      spaceNamePrefix: 'Mall Atrium / Retail', occupancy: 'Mercantile',
+    },
+  },
+  {
+    id: 'cold_storage_ind',
+    code: 'CSG',
+    rank: 18,
+    name: 'Cold Storage Insulated Steel Facility',
+    description: 'Tall 9.5m braced ISHB/ISMB thermal envelope on piled slab for agri/pharma cold-chain logistics.',
+    category: 'Industrial',
+    structureType: 'Steel',
+    costMinINRPerSqft: 3200,
+    costMaxINRPerSqft: 4600,
+    costRangeINRPerSqft: '₹3,200–4,600/sq.ft',
+    commonality: 'Low',
+    isCodeNote: 'IS 800:2007 / PUF Envelope / IS 2911',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 6.5, bayDepthZ: 7.0, stories: 1, storyHeight: 9.5,
+      roofType: 'gable', includePiles: true, hasSlabs: false,
+      colWidthM: 0.35, colDepthM: 0.35, beamWidthM: 0.25, beamDepthM: 0.45, slabThicknessM: 0.15,
+      liveLoadKNm2: 0.75, floorFinishKNm2: 0.75, beamDeadUdlKNm: 5.5,
+      wallThicknessM: 0.20, wallAssemblyId: 'ASM_WALL_CAVITY', roofAssemblyId: 'ASM_ROOF_INSUL',
+      curtainWallSides: [], braced: true,
+      steelColDesignation: 'ISHB 350', steelBeamDesignation: 'ISMB 400', steelBraceDesignation: 'TATA RHS 160x80x5.0',
+      pileDiameterM: 0.5, pileLengthM: 10.0,
+      spaceNamePrefix: 'Chiller Chamber', occupancy: 'Industrial Storage',
+    },
+  },
+  {
+    id: 'hospital_g6',
+    code: 'HSP',
+    rank: 19,
+    name: 'G+6 Multi-Speciality Hospital',
+    description: 'Importance factor 1.5 seismic RCC frame with 3.9m ceiling plenum for heavy HVAC/medical gas MEP & Ø750 piles.',
+    category: 'Healthcare',
+    structureType: 'RCC',
+    costMinINRPerSqft: 3400,
+    costMaxINRPerSqft: 4800,
+    costRangeINRPerSqft: '₹3,400–4,800/sq.ft',
+    commonality: 'Low',
+    isCodeNote: 'IS 1893 (I=1.5) / IS 13920 / IS 2911',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 6.5, bayDepthZ: 6.0, stories: 7, storyHeight: 3.9,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.50, colDepthM: 0.60, beamWidthM: 0.30, beamDepthM: 0.60, slabThicknessM: 0.175,
+      liveLoadKNm2: 3.5, floorFinishKNm2: 2.0, beamDeadUdlKNm: 11.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east'], braced: false, pileDiameterM: 0.75, pileLengthM: 16.0,
+      spaceNamePrefix: 'Clinical Ward', occupancy: 'Institutional',
+    },
+  },
+  {
+    id: 'it_park_glass_g10',
+    code: 'ITP',
+    rank: 20,
+    name: 'G+10 Grade-A IT Park Tower',
+    description: '360° structural glass curtain-wall corporate tower, wide 7.5×6.5m column-free floor plates & Ø800 piles.',
+    category: 'Commercial',
+    structureType: 'RCC',
+    costMinINRPerSqft: 3800,
+    costMaxINRPerSqft: 5200,
+    costRangeINRPerSqft: '₹3,800–5,200/sq.ft',
+    commonality: 'Low',
+    isCodeNote: 'IS 13920 / IS 875 (4.0 kN/m²) / IS 2911',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 7.5, bayDepthZ: 6.5, stories: 11, storyHeight: 3.8,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.60, colDepthM: 0.60, beamWidthM: 0.30, beamDepthM: 0.60, slabThicknessM: 0.18,
+      liveLoadKNm2: 4.0, floorFinishKNm2: 2.0, beamDeadUdlKNm: 7.0,
+      wallThicknessM: 0.12, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east', 'west', 'north'], braced: false, pileDiameterM: 0.8, pileLengthM: 18.0,
+      spaceNamePrefix: 'Grade-A Office Plate', occupancy: 'Office',
+    },
+  },
+  {
+    id: 'highrise_res_g15',
+    code: 'HRR',
+    rank: 21,
+    name: 'G+15 High-Rise Residential Tower',
+    description: '16-storey slender RCC residential tower with deep Ø900 bored piles, rectangular ductile columns & vertical risers.',
+    category: 'Residential',
+    structureType: 'RCC',
+    costMinINRPerSqft: 3800,
+    costMaxINRPerSqft: 5500,
+    costRangeINRPerSqft: '₹3,800–5,500/sq.ft',
+    commonality: 'Low',
+    isCodeNote: 'IS 16700 / IS 13920 / IS 2911',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 5.5, bayDepthZ: 5.0, stories: 16, storyHeight: 3.15,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.50, colDepthM: 0.75, beamWidthM: 0.30, beamDepthM: 0.55, slabThicknessM: 0.175,
+      liveLoadKNm2: 2.0, floorFinishKNm2: 1.75, beamDeadUdlKNm: 10.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south', 'east'], braced: false, pileDiameterM: 0.9, pileLengthM: 20.0,
+      spaceNamePrefix: 'High-Rise Residence', occupancy: 'Residential',
+    },
+  },
+  {
+    id: 'data_center_g4',
+    code: 'DTC',
+    rank: 22,
+    name: 'G+4 Tier-III Data Center',
+    description: 'Heavy server-rack floor loading (12 kN/m² LL), 225mm slabs, 650×650 columns, 4.8m plenum & Ø900 piles.',
+    category: 'Special / Infrastructure',
+    structureType: 'RCC',
+    costMinINRPerSqft: 5500,
+    costMaxINRPerSqft: 8500,
+    costRangeINRPerSqft: '₹5,500–8,500/sq.ft',
+    commonality: 'Very Low',
+    isCodeNote: 'IS 456 / 12 kN/m² Rack LL / Tier-III',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 7.5, bayDepthZ: 7.5, stories: 5, storyHeight: 4.8,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.65, colDepthM: 0.65, beamWidthM: 0.40, beamDepthM: 0.75, slabThicknessM: 0.225,
+      liveLoadKNm2: 12.0, floorFinishKNm2: 2.5, beamDeadUdlKNm: 12.0,
+      wallThicknessM: 0.23, wallAssemblyId: 'ASM_WALL_CAVITY', roofAssemblyId: 'ASM_ROOF_RCC',
+      curtainWallSides: ['south'], braced: false, pileDiameterM: 0.9, pileLengthM: 18.0,
+      spaceNamePrefix: 'Data Hall', occupancy: 'Industrial',
+    },
+  },
+  {
+    id: 'steel_highrise_diagrid',
+    code: 'SDG',
+    rank: 23,
+    name: 'G+12 Braced Steel Corporate HQ',
+    description: 'Fast-track composite steel tower using JSPL WPB 400 columns, ISMB 500 beams, SHS perimeter bracing & 360° glass.',
+    category: 'Special / Infrastructure',
+    structureType: 'Steel',
+    costMinINRPerSqft: 5800,
+    costMaxINRPerSqft: 9000,
+    costRangeINRPerSqft: '₹5,800–9,000/sq.ft',
+    commonality: 'Rare',
+    isCodeNote: 'IS 800:2007 / IS 11384 Composite / IS 2911',
+    defaults: {
+      baysX: 3, baysZ: 2, bayWidthX: 7.5, bayDepthZ: 7.0, stories: 12, storyHeight: 3.9,
+      roofType: 'flat', includePiles: true, hasSlabs: true,
+      colWidthM: 0.40, colDepthM: 0.40, beamWidthM: 0.25, beamDepthM: 0.50, slabThicknessM: 0.175,
+      liveLoadKNm2: 4.0, floorFinishKNm2: 2.0, beamDeadUdlKNm: 7.0,
+      wallThicknessM: 0.12, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_INSUL',
+      curtainWallSides: ['south', 'east', 'west', 'north'], braced: true,
+      steelColDesignation: 'JSPL WPB 400x400', steelBeamDesignation: 'ISMB 500', steelBraceDesignation: 'TATA SHS 180x180x6.0',
+      pileDiameterM: 0.9, pileLengthM: 20.0,
+      spaceNamePrefix: 'Steel Tower Plate', occupancy: 'Office',
+    },
+  },
+  {
+    id: 'airport_terminal_shell',
+    code: 'APT',
+    rank: 24,
+    name: 'Long-Span Steel Terminal / Convention Hall',
+    description: 'Monumental 12×10m clear-height steel terminal with WPB 400 columns, welded plate girders, CHS bracing & glass envelope.',
+    category: 'Special / Infrastructure',
+    structureType: 'Steel',
+    costMinINRPerSqft: 6500,
+    costMaxINRPerSqft: 11000,
+    costRangeINRPerSqft: '₹6,500–11,000/sq.ft',
+    commonality: 'Rare',
+    isCodeNote: 'IS 800:2007 / Plate Girder / IS 875 Wind',
+    defaults: {
+      baysX: 4, baysZ: 2, bayWidthX: 12.0, bayDepthZ: 10.0, stories: 1, storyHeight: 12.0,
+      roofType: 'shed', includePiles: true, hasSlabs: false,
+      colWidthM: 0.40, colDepthM: 0.40, beamWidthM: 0.35, beamDepthM: 0.90, slabThicknessM: 0.15,
+      liveLoadKNm2: 0.75, floorFinishKNm2: 0.75, beamDeadUdlKNm: 8.5,
+      wallThicknessM: 0.12, wallAssemblyId: 'ASM_WALL_AAC230', roofAssemblyId: 'ASM_ROOF_INSUL',
+      curtainWallSides: ['south', 'east', 'west', 'north'], braced: true,
+      steelColDesignation: 'JSPL WPB 400x400', steelBeamDesignation: 'PG 900x350x16x28', steelBraceDesignation: 'TATA CHS 219.1x6.0',
+      pileDiameterM: 1.0, pileLengthM: 20.0,
+      spaceNamePrefix: 'Concourse Hall', occupancy: 'Assembly',
+    },
+  },
+];
+
+export const VERTICAL_BUILDING_PRESET_MAP: Record<ParametricPresetId, VerticalBuildingPresetMeta> =
+  VERTICAL_BUILDING_PRESETS.reduce((acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  }, {} as Record<ParametricPresetId, VerticalBuildingPresetMeta>);
 
 export interface ParametricGenerationResult {
   name: string;
   description: string;
+  presetMeta: VerticalBuildingPresetMeta;
   targetLod: BimLodLevel;
   archElements: BimArchElement[];
   structural: {
@@ -30,15 +699,11 @@ export interface ParametricOptions {
   targetLod?: BimLodLevel;
 }
 
-function findSectionId(sections: Section[], matcher: (s: Section) => boolean, fallback: string): string {
-  return sections.find(matcher)?.id || fallback;
-}
-
 /**
  * Parametric building generator (pure TypeScript equivalent of procedural BIM scripting):
  * Produces BOTH architectural BIM elements (walls, curtain walls, doors, windows, roofs,
- * stairs, spaces, piles) AND a valid, connected 3D structural frame ready to push directly
- * into Tensora's DSM analysis solver.
+ * stairs, spaces, piles, MEP risers/mains) AND a valid, connected 3D structural frame ready
+ * to push directly into Tensora's DSM analysis solver and automated BOQ/BBS engines.
  */
 export function generateParametricBuilding(
   preset: ParametricPresetId,
@@ -46,6 +711,10 @@ export function generateParametricBuilding(
   existingSections: Section[],
   opts: ParametricOptions = {}
 ): ParametricGenerationResult {
+  const meta = VERTICAL_BUILDING_PRESET_MAP[preset] ?? VERTICAL_BUILDING_PRESET_MAP.office_g3;
+  const d = meta.defaults;
+  const isSteelPreset = meta.structureType === 'Steel';
+
   const concMatId = existingMaterials.find((m) => m.type === 'Concrete')?.id || existingMaterials[0]?.id || 'M2';
   const steelMatId = existingMaterials.find((m) => m.type === 'Steel')?.id || existingMaterials[0]?.id || 'M1';
   const extraSections: Section[] = [];
@@ -58,67 +727,62 @@ export function generateParametricBuilding(
     return created.id;
   };
 
-  const colRcId = findSectionId(
-    existingSections,
-    (s) => s.materialId === concMatId && s.shape === 'Rectangular' && s.depth >= 0.3 && s.width >= 0.3,
-    ensureSection('RC Col 350x350 (BIM)', () => ({
-      id: 'S_BIM_COL350',
-      name: 'RC Col 350x350 (BIM)',
-      materialId: concMatId,
-      shape: 'Rectangular',
-      width: 0.35,
-      depth: 0.35,
-    }))
-  );
+  const colWmm = Math.round(d.colWidthM * 1000);
+  const colDmm = Math.round(d.colDepthM * 1000);
+  const bmWmm = Math.round(d.beamWidthM * 1000);
+  const bmDmm = Math.round(d.beamDepthM * 1000);
+  const slMmm = Math.round(d.slabThicknessM * 1000);
 
-  const beamRcId = findSectionId(
-    existingSections,
-    (s) => s.materialId === concMatId && s.shape === 'Rectangular' && s.depth >= 0.4 && s.width <= 0.3,
-    ensureSection('RC Beam 230x450 (BIM)', () => ({
-      id: 'S_BIM_BM230',
-      name: 'RC Beam 230x450 (BIM)',
-      materialId: concMatId,
-      shape: 'Rectangular',
-      width: 0.23,
-      depth: 0.45,
-    }))
-  );
+  const colRcId = ensureSection(`RC Col ${colWmm}x${colDmm} (BIM)`, () => ({
+    id: `S_BIM_C${colWmm}x${colDmm}`,
+    name: `RC Col ${colWmm}x${colDmm} (BIM)`,
+    materialId: concMatId,
+    shape: 'Rectangular',
+    width: d.colWidthM,
+    depth: d.colDepthM,
+  }));
 
-  const slabId = findSectionId(
-    existingSections,
-    (s) => s.shape === 'Slab',
-    ensureSection('RC Slab 150mm (BIM)', () => ({
-      id: 'S_BIM_SLAB150',
-      name: 'RC Slab 150mm (BIM)',
-      materialId: concMatId,
-      shape: 'Slab',
-      width: 1.0,
-      depth: 0.15,
-    }))
-  );
+  const beamRcId = ensureSection(`RC Beam ${bmWmm}x${bmDmm} (BIM)`, () => ({
+    id: `S_BIM_B${bmWmm}x${bmDmm}`,
+    name: `RC Beam ${bmWmm}x${bmDmm} (BIM)`,
+    materialId: concMatId,
+    shape: 'Rectangular',
+    width: d.beamWidthM,
+    depth: d.beamDepthM,
+  }));
 
-  const steelIsmb = STEEL_CATALOG.find((e) => e.designation === 'ISMB 350') || STEEL_CATALOG.find((e) => e.shape === 'I-Shape');
-  const steelColId = steelIsmb
-    ? ensureSection(`${steelIsmb.designation} (${steelIsmb.catalogSource})`, () =>
-        catalogEntryToSection(steelIsmb, steelMatId, 'S_BIM_SCOL')
-      )
-    : colRcId;
-  const steelBrace = STEEL_CATALOG.find((e) => e.shape === 'HollowRect') || STEEL_CATALOG.find((e) => e.shape === 'Angle');
-  const braceId = steelBrace
-    ? ensureSection(`${steelBrace.designation} (${steelBrace.catalogSource})`, () =>
-        catalogEntryToSection(steelBrace, steelMatId, 'S_BIM_BRC')
-      )
-    : steelColId;
+  const slabId = ensureSection(`RC Slab ${slMmm}mm (BIM)`, () => ({
+    id: `S_BIM_SL${slMmm}`,
+    name: `RC Slab ${slMmm}mm (BIM)`,
+    materialId: concMatId,
+    shape: 'Slab',
+    width: 1.0,
+    depth: d.slabThicknessM,
+  }));
 
-  const isSteelPreset = preset === 'portal_warehouse';
-  const baysX = opts.baysX ?? (preset === 'villa_g1' ? 2 : preset === 'portal_warehouse' ? 4 : 3);
-  const baysZ = opts.baysZ ?? (preset === 'villa_g1' ? 2 : 2);
-  const bayW = opts.bayWidthX ?? (preset === 'portal_warehouse' ? 6.0 : 5.0);
-  const bayD = opts.bayDepthZ ?? (preset === 'portal_warehouse' ? 6.0 : 4.5);
-  const stories = opts.stories ?? (preset === 'portal_warehouse' ? 1 : preset === 'villa_g1' ? 2 : preset === 'tower_pile_g5' ? 5 : 3);
-  const storyH = opts.storyHeight ?? (preset === 'portal_warehouse' ? 6.0 : 3.2);
-  const roofType = opts.roofType ?? (preset === 'portal_warehouse' ? 'gable' : preset === 'villa_g1' ? 'shed' : 'flat');
-  const includePiles = opts.includePiles ?? preset === 'tower_pile_g5';
+  const ensureSteel = (designation: string | undefined, fallbackShape: 'I-Shape' | 'HollowRect', idPrefix: string, fallbackId: string): string => {
+    const entry =
+      (designation ? STEEL_CATALOG.find((e) => e.designation === designation) : undefined) ||
+      STEEL_CATALOG.find((e) => e.shape === fallbackShape);
+    if (!entry) return fallbackId;
+    const safeTag = entry.designation.replace(/[^A-Za-z0-9]/g, '').slice(0, 14);
+    return ensureSection(`${entry.designation} (${entry.catalogSource})`, () =>
+      catalogEntryToSection(entry, steelMatId, `${idPrefix}_${safeTag}`)
+    );
+  };
+
+  const steelColId = ensureSteel(d.steelColDesignation, 'I-Shape', 'S_BIM_SC', colRcId);
+  const steelBmId = ensureSteel(d.steelBeamDesignation, 'I-Shape', 'S_BIM_SB', steelColId);
+  const braceId = ensureSteel(d.steelBraceDesignation, 'HollowRect', 'S_BIM_BR', steelColId);
+
+  const baysX = Math.max(1, opts.baysX ?? d.baysX);
+  const baysZ = Math.max(1, opts.baysZ ?? d.baysZ);
+  const bayW = Math.max(2.0, opts.bayWidthX ?? d.bayWidthX);
+  const bayD = Math.max(2.0, opts.bayDepthZ ?? d.bayDepthZ);
+  const stories = Math.max(1, opts.stories ?? d.stories);
+  const storyH = Math.max(2.4, opts.storyHeight ?? d.storyHeight);
+  const roofType = opts.roofType ?? d.roofType;
+  const includePiles = opts.includePiles ?? d.includePiles;
   const targetLod: BimLodLevel = opts.targetLod ?? 350;
 
   const joints: Joint[] = [];
@@ -126,8 +790,8 @@ export function generateParametricBuilding(
   const slabs: Slab[] = [];
   const archElements: BimArchElement[] = [];
 
-  const totalX = baysX * bayW;
-  const totalZ = baysZ * bayD;
+  const totalX = Number((baysX * bayW).toFixed(3));
+  const totalZ = Number((baysZ * bayD).toFixed(3));
   const jid = (ix: number, iy: number, iz: number) => `J_S${iy}_X${ix}_Z${iz}`;
 
   for (let iy = 0; iy <= stories; iy++) {
@@ -148,8 +812,9 @@ export function generateParametricBuilding(
   let colIdx = 1;
   let bmIdx = 1;
   let slIdx = 1;
+  let brIdx = 1;
   const activeColSec = isSteelPreset ? steelColId : colRcId;
-  const activeBmSec = isSteelPreset ? steelColId : beamRcId;
+  const activeBmSec = isSteelPreset ? steelBmId : beamRcId;
 
   for (let iy = 0; iy < stories; iy++) {
     for (let ix = 0; ix <= baysX; ix++) {
@@ -165,26 +830,46 @@ export function generateParametricBuilding(
       }
     }
 
-    // Perimeter cross-bracing on industrial steel warehouse
-    if (isSteelPreset && baysX >= 2) {
+    // Perimeter cross-bracing on braced steel typologies
+    if (d.braced && baysX >= 2) {
       frames.push({
-        id: `Brace_BR1`,
-        nodeI: jid(0, 0, 0),
-        nodeJ: jid(1, 1, 0),
+        id: `Brace_BR${brIdx++}`,
+        nodeI: jid(0, iy, 0),
+        nodeJ: jid(1, iy + 1, 0),
         type: 'Brace',
         sectionId: braceId,
         loads: [],
         releases: { m3I: true, m3J: true, m2I: true, m2J: true },
       });
       frames.push({
-        id: `Brace_BR2`,
-        nodeI: jid(0, 0, baysZ),
-        nodeJ: jid(1, 1, baysZ),
+        id: `Brace_BR${brIdx++}`,
+        nodeI: jid(0, iy, baysZ),
+        nodeJ: jid(1, iy + 1, baysZ),
         type: 'Brace',
         sectionId: braceId,
         loads: [],
         releases: { m3I: true, m3J: true, m2I: true, m2J: true },
       });
+      if (stories >= 4) {
+        frames.push({
+          id: `Brace_BR${brIdx++}`,
+          nodeI: jid(baysX, iy, 0),
+          nodeJ: jid(baysX - 1, iy + 1, 0),
+          type: 'Brace',
+          sectionId: braceId,
+          loads: [],
+          releases: { m3I: true, m3J: true, m2I: true, m2J: true },
+        });
+        frames.push({
+          id: `Brace_BR${brIdx++}`,
+          nodeI: jid(baysX, iy, baysZ),
+          nodeJ: jid(baysX - 1, iy + 1, baysZ),
+          type: 'Brace',
+          sectionId: braceId,
+          loads: [],
+          releases: { m3I: true, m3J: true, m2I: true, m2J: true },
+        });
+      }
     }
   }
 
@@ -197,9 +882,7 @@ export function generateParametricBuilding(
           nodeJ: jid(ix + 1, iy, iz),
           type: 'Beam',
           sectionId: activeBmSec,
-          loads: isSteelPreset
-            ? [{ id: `LP_B${bmIdx}_D`, type: 'UDL', direction: 'GlobalY', value: 4.5, loadCaseId: 'LC1' }]
-            : [{ id: `LP_B${bmIdx}_D`, type: 'UDL', direction: 'GlobalY', value: 9.0, loadCaseId: 'LC1' }],
+          loads: [{ id: `LP_B${bmIdx}_D`, type: 'UDL', direction: 'GlobalY', value: d.beamDeadUdlKNm, loadCaseId: 'LC1' }],
         });
       }
     }
@@ -216,7 +899,7 @@ export function generateParametricBuilding(
       }
     }
 
-    if (!isSteelPreset) {
+    if (d.hasSlabs) {
       for (let ix = 0; ix < baysX; ix++) {
         for (let iz = 0; iz < baysZ; iz++) {
           slabs.push({
@@ -224,8 +907,8 @@ export function generateParametricBuilding(
             nodeIds: [jid(ix, iy, iz), jid(ix + 1, iy, iz), jid(ix + 1, iy, iz + 1), jid(ix, iy, iz + 1)],
             sectionId: slabId,
             loads: [
-              { id: `LP_SL${slIdx}_D`, type: 'UDL', value: 1.5, loadCaseId: 'LC1' },
-              { id: `LP_SL${slIdx}_L`, type: 'UDL', value: preset === 'villa_g1' ? 2.0 : 3.0, loadCaseId: 'LC2' },
+              { id: `LP_SL${slIdx}_D`, type: 'UDL', value: d.floorFinishKNm2, loadCaseId: 'LC1' },
+              { id: `LP_SL${slIdx}_L`, type: 'UDL', value: d.liveLoadKNm2, loadCaseId: 'LC2' },
             ],
           });
         }
@@ -234,7 +917,9 @@ export function generateParametricBuilding(
   }
 
   // Architectural shell per story
-  const stamp = preset.toUpperCase().slice(0, 4);
+  const stamp = meta.code;
+  const isGlazed = (side: FacadeSide) => d.curtainWallSides.includes(side);
+
   for (let iy = 0; iy < stories; iy++) {
     const elev = Number((iy * storyH).toFixed(3));
     const wallH = Math.max(2.4, storyH - (isSteelPreset ? 0.25 : 0.18));
@@ -246,74 +931,75 @@ export function generateParametricBuilding(
     archElements.push(
       {
         id: southId,
-        kind: preset === 'office_g3' || preset === 'tower_pile_g5' ? 'curtainWall' : 'wall',
+        kind: isGlazed('south') ? 'curtainWall' : 'wall',
         name: `South Facade L${iy}`,
         storeyElevation: elev,
         start: { x: 0, z: totalZ },
         end: { x: totalX, z: totalZ },
         height: wallH,
-        thickness: preset === 'office_g3' || preset === 'tower_pile_g5' ? 0.12 : 0.23,
-        assemblyId: 'ASM_WALL_AAC230',
-        fireRating: preset === 'office_g3' || preset === 'tower_pile_g5' ? 'EI 30' : 'REI 180',
-        loadBearing: false,
+        thickness: isGlazed('south') ? 0.12 : d.wallThicknessM,
+        assemblyId: d.wallAssemblyId,
+        fireRating: isGlazed('south') ? 'EI 30' : 'REI 180',
+        loadBearing: preset === 'rural_load_bearing',
       },
       {
         id: northId,
-        kind: 'wall',
+        kind: isGlazed('north') ? 'curtainWall' : 'wall',
         name: `North Wall L${iy}`,
         storeyElevation: elev,
         start: { x: 0, z: 0 },
         end: { x: totalX, z: 0 },
         height: wallH,
-        thickness: 0.23,
-        assemblyId: 'ASM_WALL_AAC230',
-        fireRating: 'REI 180',
-        loadBearing: false,
+        thickness: isGlazed('north') ? 0.12 : d.wallThicknessM,
+        assemblyId: d.wallAssemblyId,
+        fireRating: isGlazed('north') ? 'EI 30' : 'REI 180',
+        loadBearing: preset === 'rural_load_bearing',
       },
       {
         id: eastId,
-        kind: preset === 'villa_g1' ? 'wall' : 'curtainWall',
+        kind: isGlazed('east') ? 'curtainWall' : 'wall',
         name: `East Facade L${iy}`,
         storeyElevation: elev,
         start: { x: totalX, z: 0 },
         end: { x: totalX, z: totalZ },
         height: wallH,
-        thickness: preset === 'villa_g1' ? 0.23 : 0.12,
-        assemblyId: preset === 'villa_g1' ? 'ASM_WALL_CAVITY' : undefined,
-        fireRating: preset === 'villa_g1' ? 'REI 180' : 'EI 30',
-        loadBearing: false,
+        thickness: isGlazed('east') ? 0.12 : d.wallThicknessM,
+        assemblyId: isGlazed('east') ? undefined : d.wallAssemblyId,
+        fireRating: isGlazed('east') ? 'EI 30' : 'REI 180',
+        loadBearing: preset === 'rural_load_bearing',
       },
       {
         id: westId,
-        kind: 'wall',
+        kind: isGlazed('west') ? 'curtainWall' : 'wall',
         name: `West Wall L${iy}`,
         storeyElevation: elev,
         start: { x: 0, z: 0 },
         end: { x: 0, z: totalZ },
         height: wallH,
-        thickness: 0.23,
-        assemblyId: 'ASM_WALL_AAC230',
-        fireRating: 'REI 180',
-        loadBearing: false,
+        thickness: isGlazed('west') ? 0.12 : d.wallThicknessM,
+        assemblyId: isGlazed('west') ? undefined : d.wallAssemblyId,
+        fireRating: isGlazed('west') ? 'EI 30' : 'REI 180',
+        loadBearing: preset === 'rural_load_bearing',
       }
     );
 
     if (iy === 0 && targetLod >= 300) {
+      const isWideDoor = isSteelPreset || preset === 'rural_shop_g1' || preset === 'showroom_g3' || preset === 'mall_retail_g4';
       archElements.push({
         id: `P_${stamp}_DOOR_MAIN`,
         kind: 'door',
-        name: isSteelPreset ? 'Loading Bay Shutter Door' : 'Main Entrance Door',
+        name: isSteelPreset ? 'Loading Bay Shutter Door' : isWideDoor ? 'Main Wide Entry / Shutter' : 'Main Entrance Door',
         storeyElevation: 0,
         hostWallId: southId,
         offsetAlongWall: totalX * 0.5,
-        width: isSteelPreset ? 3.4 : 1.8,
+        width: isSteelPreset ? 3.4 : isWideDoor ? 2.8 : 1.8,
         openingHeight: isSteelPreset ? 3.8 : 2.2,
         fireRating: 'FD 60',
       });
     }
 
-    // Ribbon windows along north wall (LOD 300+)
-    if (targetLod >= 300) {
+    // Ribbon windows along north wall if opaque masonry (LOD 300+)
+    if (targetLod >= 300 && !isGlazed('north')) {
       const winCount = Math.max(1, baysX);
       for (let w = 0; w < winCount; w++) {
         archElements.push({
@@ -335,12 +1021,12 @@ export function generateParametricBuilding(
     archElements.push({
       id: `P_${stamp}_SP_${iy}`,
       kind: 'space',
-      name: isSteelPreset ? 'Warehouse Bay' : preset === 'villa_g1' ? `Living Zone L${iy}` : `Office Floor L${iy}`,
+      name: stories === 1 ? d.spaceNamePrefix : `${d.spaceNamePrefix} L${iy}`,
       storeyElevation: elev,
       spaceMin: { x: 0.25, z: 0.25 },
-      spaceMax: { x: totalX - 0.25, z: totalZ - 0.25 },
+      spaceMax: { x: Math.max(0.75, totalX - 0.25), z: Math.max(0.75, totalZ - 0.25) },
       spaceHeight: Math.max(2.4, wallH - 0.1),
-      occupancy: isSteelPreset ? 'Industrial Storage' : preset === 'villa_g1' ? 'Residential' : 'Office',
+      occupancy: d.occupancy,
     });
 
     // Stair core flight between levels (LOD 300+)
@@ -365,6 +1051,7 @@ export function generateParametricBuilding(
       const runY = Number((elev + Math.max(2.35, storyH - 0.6)).toFixed(3));
       const xMin = 0.6;
       const xMax = Math.max(1.6, totalX - 0.6);
+      const isHeavyMep = preset === 'data_center_g4' || preset === 'hospital_g6' || preset === 'mall_retail_g4' || preset === 'airport_terminal_shell';
       archElements.push(
         {
           id: `P_${stamp}_DUCT_${iy}`,
@@ -374,8 +1061,8 @@ export function generateParametricBuilding(
           mepStart: { x: xMin, y: runY, z: midZ },
           mepEnd: { x: xMax, y: runY, z: midZ },
           mepSystem: 'HVAC Supply',
-          mepWidth: 0.5,
-          mepHeight: 0.28,
+          mepWidth: isHeavyMep ? 0.75 : 0.5,
+          mepHeight: isHeavyMep ? 0.4 : 0.28,
         },
         {
           id: `P_${stamp}_PIPE_${iy}`,
@@ -385,7 +1072,7 @@ export function generateParametricBuilding(
           mepStart: { x: xMin, y: Number((runY - 0.22).toFixed(3)), z: Math.min(totalZ - 0.5, midZ + 0.85) },
           mepEnd: { x: xMax, y: Number((runY - 0.22).toFixed(3)), z: Math.min(totalZ - 0.5, midZ + 0.85) },
           mepSystem: 'Fire Sprinkler',
-          mepDiameter: 0.12,
+          mepDiameter: isHeavyMep ? 0.16 : 0.12,
         },
         {
           id: `P_${stamp}_TRAY_${iy}`,
@@ -395,8 +1082,8 @@ export function generateParametricBuilding(
           mepStart: { x: xMin, y: Number((runY + 0.05).toFixed(3)), z: Math.max(0.5, midZ - 0.85) },
           mepEnd: { x: xMax, y: Number((runY + 0.05).toFixed(3)), z: Math.max(0.5, midZ - 0.85) },
           mepSystem: 'Electrical Tray',
-          mepWidth: 0.35,
-          mepHeight: 0.08,
+          mepWidth: isHeavyMep ? 0.55 : 0.35,
+          mepHeight: isHeavyMep ? 0.12 : 0.08,
         }
       );
       for (let b = 0; b < baysX; b++) {
@@ -466,39 +1153,39 @@ export function generateParametricBuilding(
     roofStyle: roofType,
     roofPitchHeight: roofType === 'flat' ? 0.35 : roofType === 'shed' ? 1.4 : 2.2,
     roofOverhang: roofType === 'flat' ? 0.45 : 0.65,
-    thickness: 0.18,
-    assemblyId: isSteelPreset ? 'ASM_ROOF_INSUL' : 'ASM_ROOF_RCC',
+    thickness: isSteelPreset ? 0.12 : 0.18,
+    assemblyId: d.roofAssemblyId,
     fireRating: 'REI 90',
   });
 
   // Structural Piles beneath columns if enabled
   if (includePiles) {
     let pileIdx = 1;
+    const pDiaMm = Math.round(d.pileDiameterM * 1000);
     for (let ix = 0; ix <= baysX; ix++) {
       for (let iz = 0; iz <= baysZ; iz++) {
         archElements.push({
           id: `P_${stamp}_PILE_${pileIdx++}`,
           kind: 'pile',
-          name: `Pile P${pileIdx - 1} (Ø500×12m)`,
+          name: `Pile P${pileIdx - 1} (Ø${pDiaMm}×${d.pileLengthM}m)`,
           storeyElevation: 0,
           pileCenter: { x: Number((ix * bayW).toFixed(3)), z: Number((iz * bayD).toFixed(3)) },
-          pileDiameter: 0.5,
-          pileLength: 8.0,
+          pileDiameter: d.pileDiameterM,
+          pileLength: d.pileLengthM,
         });
       }
     }
   }
 
-  const labelMap: Record<ParametricPresetId, { name: string; description: string }> = {
-    office_g3: { name: `G+${stories - 1} Multi-Bay Office`, description: 'RCC moment frame, slabs, glazed curtain walls, ribbon windows, core stairs & flat insulated roof.' },
-    portal_warehouse: { name: 'Industrial Steel Portal Warehouse', description: 'ISMB steel frame, pinned diagonal braces, gable insulated roof, loading shutter & enclosure.' },
-    villa_g1: { name: 'Modern G+1 Residential Villa', description: 'RCC frame, cavity masonry walls, living zone spaces, core stair & monopitch roof.' },
-    tower_pile_g5: { name: `G+${stories - 1} Core Tower + Piles`, description: 'Mid-rise concrete tower with deep bored pile foundation, curtain walls & full vertical core.' },
-  };
+  const displayName =
+    stories !== d.stories
+      ? `${meta.name} [${stories}S Custom]`
+      : meta.name;
 
   return {
-    name: `${labelMap[preset].name} (LOD ${targetLod})`,
-    description: labelMap[preset].description,
+    name: `${displayName} (LOD ${targetLod})`,
+    description: meta.description,
+    presetMeta: meta,
     targetLod,
     archElements,
     structural: {
@@ -512,7 +1199,7 @@ export function generateParametricBuilding(
         ySpacing: storyH,
         zLines: baysZ + 1,
         zSpacing: bayD,
-        rigidDiaphragm: true,
+        rigidDiaphragm: d.hasSlabs,
       },
       extraSections,
     },

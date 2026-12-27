@@ -288,7 +288,11 @@ export interface FrameDesignResult {
   botBarDia?: number; // mm (beams)
   botBarsCount?: number; // bars at bottom (beams)
   stirrupDia?: number; // mm
-  stirrupLegs?: number;
+  stirrupLegs?: number; // 2, 4, 6, 8
+  stirrupConfig?: 'circular' | '2L' | '4L' | '6L' | '8L';
+  stirrupLayoutDesc?: string; // e.g. '4-Legged (Outer + Diamond Tie)'
+  stirrupReason?: string; // IS 456 / IS 13920 / SP 34 selection basis
+  stirrupUnsupportedLegMm?: number; // Max unsupported transverse hoop leg h (mm, IS 13920 Cl. 7.6.1 <= 300)
   stirrupSpacingMm?: number; // mm
   clearCoverMm?: number; // mm
   torsionMomentKNm?: number; // kNm (factored design torsion)

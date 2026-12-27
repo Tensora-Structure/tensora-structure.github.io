@@ -106,6 +106,8 @@ export function buildBimBoqReport(
   let mepHangersCount = 0;
   let mepFlangesCount = 0;
   let archExtraCostINR = 0;
+  let metalRoofAreaM2 = 0;
+  let metalRoofCostINR = 0;
   let bimEstRebarKg = 0;
 
   for (const el of model.elements) {
@@ -137,6 +139,9 @@ export function buildBimBoqReport(
       }
       concreteBuckets.set(el.category, bucket);
       bimEstRebarKg += el.fabrication?.rebarKg ?? 0;
+    } else if (el.materialType === 'Steel' && el.category === 'IfcRoof') {
+      metalRoofAreaM2 += area;
+      metalRoofCostINR += el.estimatedCostINR ?? area * 1800;
     } else if (el.materialType === 'Steel') {
       structuralSteelKg += wt;
       structuralSteelPaintM2 += area;
@@ -298,6 +303,20 @@ export function buildBimBoqReport(
       grossQty: Number(glassAreaM2.toFixed(2)),
       rateINR: glassRate,
       amountINR: Math.round(glassAreaM2 * glassRate),
+      source: 'BIM-Model',
+    });
+  }
+  if (metalRoofAreaM2 > 0) {
+    items.push({
+      code: 'ARC-ROOF',
+      discipline: 'Architectural',
+      description: 'Insulated Standing-Seam Metal Roofing / Cladding',
+      unit: 'm²',
+      netQty: Number(metalRoofAreaM2.toFixed(1)),
+      wastagePct: 0,
+      grossQty: Number(metalRoofAreaM2.toFixed(1)),
+      rateINR: Math.round(metalRoofCostINR / Math.max(0.1, metalRoofAreaM2)),
+      amountINR: Math.round(metalRoofCostINR),
       source: 'BIM-Model',
     });
   }

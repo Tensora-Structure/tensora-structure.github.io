@@ -16,6 +16,279 @@ import {
   SteelDesignBreakdown,
 } from '../types';
 
+export interface StirrupConfigInfo {
+  legs: 2 | 4 | 6 | 8;
+  config: 'circular' | '2L' | '4L' | '6L' | '8L';
+  layoutDesc: string;
+  reason: string;
+  unsupportedLegMm: number;
+  perimeterBarsB?: number;
+  perimeterBarsH?: number;
+}
+
+/**
+ * Distributes longitudinal bars uniformly around the perimeter of a rectangular column
+ * (returns bar counts along B and D faces including corner bars; always >= 2 each).
+ */
+export function computeColumnPerimeterGrid(
+  barsCount: number,
+  bMm: number,
+  hMm: number
+): { nB: number; nH: number } {
+  const total = Math.max(4, Math.round(barsCount));
+  let nB = 2;
+  let nH = 2;
+  while (2 * (nB + nH) - 4 < total) {
+    const pitchB = bMm / (nB - 1);
+    const pitchH = hMm / (nH - 1);
+    if (pitchB >= pitchH) nB += 1;
+    else nH += 1;
+  }
+  return { nB, nH };
+}
+
+function snapLegCount(n: number): 2 | 4 | 6 | 8 {
+  if (n >= 7) return 8;
+  if (n >= 5) return 6;
+  if (n >= 3) return 4;
+  return 2;
+}
+
+/**
+ * Single-source-of-truth IS 456:2000 / IS 13920:2016 / SP 34:1987 stirrup & lateral-tie
+ * leg-count resolver (2L / 4L / 6L / 8L or Circular Hoop).
+ */
+export function resolveStirrupConfigurationIS(params: {
+  memberType: 'Beam' | 'Column';
+  bMm: number;
+  hMm: number;
+  clearCoverMm: number;
+  mainBarDiaMm: number;
+  tieDiaMm: number;
+  barsCount: number; // Columns: total perimeter bars; Beams: max(topBarsCount, botBarsCount)
+  userMinLegs?: number;
+  isCircular?: boolean;
+  isDuctile?: boolean;
+  hasSignificantTorsion?: boolean;
+  steppedByShear?: boolean;
+  previousGeoLegs?: number;
+}): StirrupConfigInfo {
+  const {
+    memberType,
+    bMm,
+    hMm,
+    clearCoverMm,
+    mainBarDiaMm,
+    tieDiaMm,
+    barsCount,
+    userMinLegs = 2,
+    isCircular = false,
+    isDuctile = false,
+    hasSignificantTorsion = false,
+    steppedByShear = false,
+    previousGeoLegs,
+  } = params;
+
+  const bCore = Math.max(30, bMm - 2 * clearCoverMm - 2 * tieDiaMm - mainBarDiaMm);
+  const hCore = Math.max(30, hMm - 2 * clearCoverMm - 2 * tieDiaMm - mainBarDiaMm);
+  const snappedUser = snapLegCount(userMinLegs);
+
+  if (memberType === 'Column' && isCircular) {
+    return {
+      legs: 2,
+      config: 'circular',
+      layoutDesc: 'Circular Hoop / Spiral (2 effective shear legs)',
+      reason: 'IS 456 Cl. 26.5.3.2(c)(3): circular column longitudinal bars restrained by continuous circular hoop.',
+      unsupportedLegMm: Math.round(bCore),
+    };
+  }
+
+  if (memberType === 'Column') {
+    const { nB, nH } = computeColumnPerimeterGrid(barsCount, bMm, hMm);
+    const sB = bCore / Math.max(1, nB - 1);
+    const sH = hCore / Math.max(1, nH - 1);
+    const maxFaceBars = Math.max(nB, nH);
+    const maxCore = Math.max(bCore, hCore);
+    const maxDim = Math.max(bMm, hMm);
+    const maxPitch = Math.max(sB, sH);
+
+    let geoLegs: 2 | 4 | 6 | 8 = 2;
+    let geoReason = `IS 456 Cl. 26.5.3.2(c): ${nB}×${nH} grid (${barsCount} bars), all corner bars restrained by outer closed tie.`;
+
+    if (maxFaceBars <= 2) {
+      geoLegs = 2;
+      if (isDuctile && maxCore > 300) {
+        geoReason = `4 corner bars (no intermediate bars); note IS 13920 Cl. 7.6.1 hoop leg h=${Math.round(maxCore)}mm > 300mm — add intermediate bars & cross-ties.`;
+      }
+    } else if ((nB === 3 && nH === 2) || (nH === 3 && nB === 2)) {
+      if (maxPitch <= 75 && !(isDuctile && maxCore > 300)) {
+        geoLegs = 2;
+        geoReason = `IS 456 Cl. 26.5.3.2(c): ${nB}×${nH} grid, bar pitch ${Math.round(maxPitch)}mm ≤ 75mm (outer tie satisfies restraint).`;
+      } else {
+        geoLegs = 4;
+        geoReason = isDuctile && maxCore > 300
+          ? `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars), core ${Math.round(maxCore)}mm > 300mm — inner tie/cross-tie required.`
+          : `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars), bar pitch ${Math.round(maxPitch)}mm > 75mm — intermediate bar must be tied.`;
+      }
+    } else if (maxFaceBars === 3) {
+      geoLegs = 4;
+      geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars) — outer closed tie + inner diamond tie restrains all alternate bars.`;
+    } else if (maxFaceBars === 4) {
+      if (barsCount >= 12 || maxDim >= 550 || (isDuctile && maxCore > 300)) {
+        geoLegs = 6;
+        geoReason = `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 2 overlapping inner closed ties keep h ≤ 300mm.`;
+      } else {
+        geoLegs = 4;
+        geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars) — outer closed tie + inner diamond tie.`;
+      }
+    } else {
+      if (barsCount >= 16 || maxDim >= 750) {
+        geoLegs = 8;
+        geoReason = `IS 13920 Cl. 7.6.1 / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 3 overlapping inner closed ties.`;
+      } else {
+        geoLegs = 6;
+        geoReason = `IS 456 Cl. 26.5.3.2(c) / SP 34: ${nB}×${nH} grid (${barsCount} bars, max dim ${Math.round(maxDim)}mm) — outer + 2 overlapping inner closed ties.`;
+      }
+    }
+
+    const legs = snapLegCount(Math.max(geoLegs, snappedUser));
+    const innerLoops = Math.max(0, legs / 2 - 1);
+    const unsupportedLegMm = Math.round(maxCore / (innerLoops + 1));
+
+    const layoutDesc =
+      legs === 2 ? '2-Legged Closed Outer Tie'
+      : legs === 4 ? '4-Legged (Outer Closed Tie + Inner Diamond Tie)'
+      : legs === 6 ? '6-Legged (Outer + 2 Overlapping Inner Closed Ties)'
+      : '8-Legged (Outer + 3 Overlapping Inner Closed Ties)';
+
+    let reason = geoReason;
+    if (steppedByShear && previousGeoLegs !== undefined && legs > previousGeoLegs) {
+      reason = `IS 456 Cl. 40.2.2 column shear stepped ${previousGeoLegs}L→${legs}L (spacing/capacity control).`;
+    } else if (snappedUser > geoLegs) {
+      reason = `User override (${snappedUser}L ≥ geometric ${geoLegs}L) — ${geoReason}`;
+    }
+
+    return {
+      legs,
+      config: `${legs}L` as '2L' | '4L' | '6L' | '8L',
+      layoutDesc,
+      reason,
+      unsupportedLegMm,
+      perimeterBarsB: nB,
+      perimeterBarsH: nH,
+    };
+  }
+
+  // Beam stirrup leg selection (IS 456 Cl. 40, Cl. 41.4.3, IS 13920 Cl. 6.3, SP 34 Sec. 6.5)
+  const minClear = Math.max(mainBarDiaMm, 25);
+  const availW = Math.max(0, bMm - 2 * clearCoverMm - 2 * tieDiaMm);
+  const maxPerLayer = Math.max(2, Math.floor((availW + minClear) / (mainBarDiaMm + minClear)));
+  const barsAcross = Math.min(Math.max(2, Math.round(barsCount)), maxPerLayer);
+
+  let geoLegs: 2 | 4 | 6 | 8 = 2;
+  let geoReason = `SP 34 / IS 456 Cl. 40: standard width b=${Math.round(bMm)}mm (${barsAcross} bars/layer) — 2-legged closed stirrup.`;
+
+  if ((bMm >= 750 && barsAcross >= 8) || (bMm >= 800 && barsAcross >= 6)) {
+    geoLegs = 8;
+    geoReason = `SP 34 / IS 456 Cl. 40: very wide beam/transfer girder b=${Math.round(bMm)}mm (${barsAcross} bars/layer) — 8L reduces transverse leg pitch.`;
+  } else if ((bMm >= 550 && barsAcross >= 6) || (bMm >= 600 && barsAcross >= 5)) {
+    geoLegs = 6;
+    geoReason = `SP 34 / IS 456 Cl. 40: wide beam b=${Math.round(bMm)}mm (${barsAcross} bars/layer) — 6L restrains intermediate bars.`;
+  } else if ((bMm >= 350 && barsAcross >= 4) || bMm >= 400) {
+    geoLegs = 4;
+    geoReason = `SP 34 / IS 456 Cl. 40: wide beam b=${Math.round(bMm)}mm (${barsAcross} bars/layer) — 4L keeps intermediate bars & leg spacing controlled.`;
+  }
+
+  const legs = snapLegCount(Math.max(geoLegs, snappedUser));
+  const unsupportedLegMm = Math.round(bCore / Math.max(1, legs - 1));
+  const layoutDesc =
+    legs === 2 ? '2-Legged Closed Stirrup'
+    : legs === 4 ? '4-Legged (Outer + 1 Inner Closed Stirrup)'
+    : legs === 6 ? '6-Legged (Outer + 2 Overlapping Inner Closed Stirrups)'
+    : '8-Legged (Outer + 3 Overlapping Inner Closed Stirrups)';
+
+  let reason = geoReason;
+  if (steppedByShear && previousGeoLegs !== undefined && legs > previousGeoLegs) {
+    reason = hasSignificantTorsion
+      ? `IS 456 Cl. 40 / Cl. 41.3 torsion+shear stepped ${previousGeoLegs}L→${legs}L to maintain sv ≥ 75mm.`
+      : `IS 456 Cl. 40 shear stepped ${previousGeoLegs}L→${legs}L to maintain sv ≥ 75mm.`;
+  } else if (snappedUser > geoLegs) {
+    reason = `User override (${snappedUser}L ≥ geometric ${geoLegs}L) — ${geoReason}`;
+  }
+
+  return {
+    legs,
+    config: `${legs}L` as '2L' | '4L' | '6L' | '8L',
+    layoutDesc,
+    reason,
+    unsupportedLegMm,
+  };
+}
+
+/**
+ * Exact IS 2502:1963 / SP 34:1987 total centerline cut length (m) for 1 transverse stirrup/tie set
+ * comprising 2L (outer ring), 4L (outer + diamond for column OR outer + inner closed stirrup for beam),
+ * 6L (outer + 2 overlapping inner closed ties), 8L (outer + 3 overlapping inner closed ties), or circular hoop.
+ */
+export function computeMultiLegStirrupCutLengthM(params: {
+  memberType: 'Beam' | 'Column';
+  isCircular?: boolean;
+  bCoreM: number;
+  hCoreM: number;
+  tieDiaM: number;
+  legs: number;
+  isDuctile?: boolean;
+}): { cutLengthM: number; formula: string } {
+  const { memberType, isCircular = false, bCoreM, hCoreM, tieDiaM, legs, isDuctile = false } = params;
+  const a = Math.max(0.05, bCoreM);
+  const b = Math.max(0.05, hCoreM);
+  const hookM = isDuctile ? Math.max(10 * tieDiaM, 0.075) : 10 * tieDiaM;
+  const ringLen = (perim: number) => Math.max(perim + 12 * tieDiaM, perim + 2 * hookM - 4 * tieDiaM);
+
+  if (memberType === 'Column' && isCircular) {
+    return {
+      cutLengthM: ringLen(Math.PI * a),
+      formula: 'L = π*d_cl + 2*10d(135°,≥75mm) - 4d (Circular hoop, SP 34 / IS 2502)',
+    };
+  }
+
+  const outerLen = ringLen(2 * (a + b));
+  const snapped = snapLegCount(legs);
+
+  if (snapped === 2) {
+    return {
+      cutLengthM: outerLen,
+      formula: 'L = 2*(a_cl+b_cl) + 2*10d(135°,≥75mm) - 4d (2L outer, SP 34 / IS 2502)',
+    };
+  }
+  if (snapped === 4) {
+    if (memberType === 'Column') {
+      const diamondPerim = 4 * Math.hypot(a / 2, b / 2);
+      return {
+        cutLengthM: outerLen + ringLen(diamondPerim),
+        formula: 'L = Outer[2*(a+b)] + Diamond[4*√((a/2)²+(b/2)²)] + 4*10d(135°) - 8d (4L, SP 34)',
+      };
+    }
+    const innerLen = ringLen(2 * (a / 3 + b));
+    return {
+      cutLengthM: outerLen + innerLen,
+      formula: 'L = Outer[2*(a+b)] + Inner[2*(a/3+b)] + 4*10d(135°) - 8d (4L beam, SP 34)',
+    };
+  }
+  if (snapped === 6) {
+    const innerLen = ringLen(2 * (0.40 * a + b));
+    return {
+      cutLengthM: outerLen + 2 * innerLen,
+      formula: 'L = Outer[2*(a+b)] + 2×Inner[2*(0.40a+b)] + 6*10d(135°) - 12d (6L, SP 34)',
+    };
+  }
+  const innerLen = ringLen(2 * (0.30 * a + b));
+  return {
+    cutLengthM: outerLen + 3 * innerLen,
+    formula: 'L = Outer[2*(a+b)] + 3×Inner[2*(0.30a+b)] + 8*10d(135°) - 16d (8L, SP 34)',
+  };
+}
+
 export interface SectionProps3D {
   A: number;   // Area (m²)
   Iz: number;  // Major moment of inertia about local z' axis (bending in x'-y' plane) (m⁴)
@@ -1846,8 +2119,21 @@ export function checkFrameCapacity(
       tau_c_max *= 0.62;
     }
 
+    const geoBeamStirrup = resolveStirrupConfigurationIS({
+      memberType: 'Beam',
+      bMm: b_mm,
+      hMm: h_mm,
+      clearCoverMm: clearCover,
+      mainBarDiaMm: barDia,
+      tieDiaMm: stirrupDiaDefault,
+      barsCount: Math.max(topBarsCount, botBarsCount),
+      userMinLegs: stirrupLegsDefault,
+      isDuctile: isDuctileMember,
+      hasSignificantTorsion,
+    });
     let chosenStirrupDia = stirrupDiaDefault;
-    let chosenStirrupLegs = stirrupLegsDefault;
+    let chosenStirrupLegs: number = geoBeamStirrup.legs;
+    let beamSteppedByShear = false;
     const evalStirrupSpacing = (sDia: number, sLegs: number) => {
       const Asv = sLegs * ((Math.PI * sDia * sDia) / 4);
       const AsvClosed = 2 * ((Math.PI * sDia * sDia) / 4);
@@ -1894,6 +2180,7 @@ export function checkFrameCapacity(
         if (tryDia < chosenStirrupDia && tryLegs <= chosenStirrupLegs) continue;
         const resTry = evalStirrupSpacing(tryDia, tryLegs);
         if (resTry.svReq > svReq) {
+          if (tryLegs > geoBeamStirrup.legs) beamSteppedByShear = true;
           chosenStirrupDia = tryDia;
           chosenStirrupLegs = tryLegs;
           svReq = resTry.svReq;
@@ -1902,6 +2189,21 @@ export function checkFrameCapacity(
         if (svReq >= 75) break;
       }
     }
+    const finalBeamStirrup = resolveStirrupConfigurationIS({
+      memberType: 'Beam',
+      bMm: b_mm,
+      hMm: h_mm,
+      clearCoverMm: clearCover,
+      mainBarDiaMm: barDia,
+      tieDiaMm: chosenStirrupDia,
+      barsCount: Math.max(topBarsCount, botBarsCount),
+      userMinLegs: chosenStirrupLegs,
+      isDuctile: isDuctileMember,
+      hasSignificantTorsion,
+      steppedByShear: beamSteppedByShear,
+      previousGeoLegs: geoBeamStirrup.legs,
+    });
+    chosenStirrupLegs = finalBeamStirrup.legs;
 
     let svRounded = Math.max(0, Math.floor(svMax / 10) * 10);
     let shearStirrupsText = '';
@@ -2032,6 +2334,10 @@ export function checkFrameCapacity(
       botBarsCount,
       stirrupDia: chosenStirrupDia,
       stirrupLegs: chosenStirrupLegs,
+      stirrupConfig: finalBeamStirrup.config,
+      stirrupLayoutDesc: finalBeamStirrup.layoutDesc,
+      stirrupReason: finalBeamStirrup.reason,
+      stirrupUnsupportedLegMm: finalBeamStirrup.unsupportedLegMm,
       stirrupSpacingMm: svRounded,
       clearCoverMm: clearCover,
       torsionMomentKNm: hasSignificantTorsion ? Tu_kNm : undefined,
@@ -2323,8 +2629,21 @@ export function checkFrameCapacity(
     tau_c_max_col *= 0.62;
   }
 
+  const geoColTie = resolveStirrupConfigurationIS({
+    memberType: 'Column',
+    bMm: b_mm,
+    hMm: h_mm,
+    clearCoverMm: clearCover,
+    mainBarDiaMm: barDia,
+    tieDiaMm: stirrupDia,
+    barsCount: numBars,
+    userMinLegs: stirrupLegs,
+    isCircular,
+    isDuctile: isDuctileMember,
+  });
   let chosenColTieDia = stirrupDia;
-  let chosenColTieLegs = stirrupLegs;
+  let chosenColTieLegs: number = geoColTie.legs;
+  let colTieSteppedByShear = false;
   const evalColTie = (tDia: number, tLegs: number) => {
     const asv = tLegs * ((Math.PI * tDia * tDia) / 4);
     let sp = maxTieFloor;
@@ -2347,26 +2666,27 @@ export function checkFrameCapacity(
   };
 
   let bestColTie = evalColTie(chosenColTieDia, chosenColTieLegs);
-  if (tau_v_col <= tau_c_max_col && bestColTie.ratio > 1.0) {
+  if (tau_v_col <= tau_c_max_col && bestColTie.ratio > 1.0 && !isCircular) {
     const tieCands: [number, number][] = [
-      [stirrupDia, Math.max(4, stirrupLegs)],
-      [10, stirrupLegs],
-      [10, Math.max(4, stirrupLegs)],
-      [12, Math.max(4, stirrupLegs)],
+      [chosenColTieDia, Math.max(4, chosenColTieLegs)],
+      [10, chosenColTieLegs],
+      [10, Math.max(4, chosenColTieLegs)],
+      [12, Math.max(4, chosenColTieLegs)],
     ];
     if (leastLateralDim >= 400) {
-      tieCands.push([10, Math.max(6, stirrupLegs)], [12, Math.max(6, stirrupLegs)]);
+      tieCands.push([10, Math.max(6, chosenColTieLegs)], [12, Math.max(6, chosenColTieLegs)]);
     }
     if (leastLateralDim >= 600) {
-      tieCands.push([12, Math.max(8, stirrupLegs)], [16, Math.max(6, stirrupLegs)]);
+      tieCands.push([12, Math.max(8, chosenColTieLegs)], [16, Math.max(6, chosenColTieLegs)]);
     }
     if (leastLateralDim >= 900) {
-      tieCands.push([16, Math.max(8, stirrupLegs)]);
+      tieCands.push([16, Math.max(8, chosenColTieLegs)]);
     }
     for (const [tDia, tLegs] of tieCands) {
-      if (tDia < stirrupDia && tLegs <= stirrupLegs) continue;
+      if (tDia < chosenColTieDia && tLegs <= chosenColTieLegs) continue;
       const candRes = evalColTie(tDia, tLegs);
       if (candRes.ratio < bestColTie.ratio) {
+        if (tLegs > geoColTie.legs) colTieSteppedByShear = true;
         bestColTie = candRes;
         chosenColTieDia = tDia;
         chosenColTieLegs = tLegs;
@@ -2374,6 +2694,21 @@ export function checkFrameCapacity(
       if (candRes.ratio <= 1.0) break;
     }
   }
+  const finalColTie = resolveStirrupConfigurationIS({
+    memberType: 'Column',
+    bMm: b_mm,
+    hMm: h_mm,
+    clearCoverMm: clearCover,
+    mainBarDiaMm: barDia,
+    tieDiaMm: chosenColTieDia,
+    barsCount: numBars,
+    userMinLegs: chosenColTieLegs,
+    isCircular,
+    isDuctile: isDuctileMember,
+    steppedByShear: colTieSteppedByShear,
+    previousGeoLegs: geoColTie.legs,
+  });
+  chosenColTieLegs = finalColTie.legs;
 
   const tieSpacingMm = bestColTie.sp;
   const Vn_colZ = bestColTie.vnZ;
@@ -2381,7 +2716,9 @@ export function checkFrameCapacity(
   const columnShearRatio = bestColTie.ratio;
   const Vu_col = Math.hypot(maxShearY, maxShearZ);
   const Vn_col = tau_vZ >= tau_vY ? Vn_colZ : Vn_colY;
-  const shearStirrupsText = `${chosenColTieLegs}L-T${chosenColTieDia} lateral ties @ ${tieSpacingMm} c/c`;
+  const shearStirrupsText = isCircular
+    ? `Circular Hoop T${chosenColTieDia} @ ${tieSpacingMm} c/c`
+    : `${chosenColTieLegs}L-T${chosenColTieDia} lateral ties @ ${tieSpacingMm} c/c`;
 
   // IS 456 Cl. 26.5.3.1 allows up to 6.0% longitudinal steel (with couplers/staggered splices >4% per Amd. 5 IS 16172)
   const codeLimitUtil = ptRequired > maxColSteelPct ? Math.max(1.01, ptRequired / maxColSteelPct) : 0;
@@ -2389,6 +2726,9 @@ export function checkFrameCapacity(
   const couplerNote = [
     ptRequired > 4.0 && ptRequired <= maxColSteelPct
       ? '>4.0% steel: stagger laps or use mechanical couplers (IS 16172 / IS 456 Amd. 5).'
+      : null,
+    isDuctileMember && !isCircular && finalColTie.unsupportedLegMm > 300
+      ? `IS 13920 Cl. 7.6.1: unsupported hoop leg h=${finalColTie.unsupportedLegMm}mm > 300mm — add intermediate bars & cross-ties.`
       : null,
     isConcreteWSD && fck > 40
       ? `WSD Table 21 note: M${Math.round(fck)} exceeds tabulated IS 456 WSD limit (M40); permissible stresses extrapolated.`
@@ -2453,6 +2793,10 @@ export function checkFrameCapacity(
     mainBarsCount: numBars,
     stirrupDia: chosenColTieDia,
     stirrupLegs: chosenColTieLegs,
+    stirrupConfig: finalColTie.config,
+    stirrupLayoutDesc: finalColTie.layoutDesc,
+    stirrupReason: finalColTie.reason,
+    stirrupUnsupportedLegMm: finalColTie.unsupportedLegMm,
     stirrupSpacingMm: tieSpacingMm,
     clearCoverMm: clearCover,
     columnShearRatio,

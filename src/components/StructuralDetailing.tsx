@@ -2,7 +2,13 @@ import React, { useEffect, useState } from 'react';
 import DxfWriter from 'dxf-writer';
 import { BBSRecord, getIS456LdM } from '../lib/projectReportEngine';
 import { FoundationReport } from '../lib/foundationEngine';
-import { getSectionProperties3D, SLAB_EDGE_CONDITION_LABELS, type SlabDesignResult } from '../lib/designEngine';
+import {
+  computeColumnPerimeterGrid,
+  getSectionProperties3D,
+  resolveStirrupConfigurationIS,
+  SLAB_EDGE_CONDITION_LABELS,
+  type SlabDesignResult,
+} from '../lib/designEngine';
 import { AnalysisResults, Frame, Joint, Material, Section } from '../types';
 
 interface DetailingProps {
@@ -143,6 +149,22 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const lapLenMm = Math.round(lapMult * mainDia);
     const lapSourceText = lapFormula || `IS 456 Cl. 26.2.1 / 26.2.5.1 (M${getConcreteGrade()} / Fe${steelGrade}: ${lapMult.toFixed(1)}d)`;
 
+    const designRes = results?.frameForces[col.id]?.design;
+    const isCircular = (sec as Section).shape === 'Circular';
+    const resolvedTie = resolveStirrupConfigurationIS({
+      memberType: 'Column',
+      bMm: B,
+      hMm: D,
+      clearCoverMm: clearCoverColumn,
+      mainBarDiaMm: mainDia,
+      tieDiaMm: tieDia,
+      barsCount: mainCount,
+      userMinLegs: designRes?.stirrupLegs ?? midOrRegTie?.stirrupLegs ?? 2,
+      isCircular,
+      isDuctile: hasConfiningZone || ductileIS13920,
+    });
+    const grid = isCircular ? { nB: 0, nH: 0 } : computeColumnPerimeterGrid(mainCount, B, D);
+
     return {
       id: col.id,
       L,
@@ -162,6 +184,15 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       lapFormula,
       lapSourceText,
       isDuctileLap: lapFormula.toLowerCase().includes('13920'),
+      isCircular,
+      stirrupLegs: designRes?.stirrupLegs ?? midOrRegTie?.stirrupLegs ?? resolvedTie.legs,
+      stirrupConfig: designRes?.stirrupConfig ?? midOrRegTie?.stirrupConfig ?? resolvedTie.config,
+      stirrupLayoutDesc: designRes?.stirrupLayoutDesc ?? midOrRegTie?.stirrupLayoutDesc ?? resolvedTie.layoutDesc,
+      stirrupReason: designRes?.stirrupReason ?? midOrRegTie?.stirrupReason ?? resolvedTie.reason,
+      stirrupUnsupportedLegMm: designRes?.stirrupUnsupportedLegMm ?? midOrRegTie?.stirrupUnsupportedLegMm ?? resolvedTie.unsupportedLegMm,
+      perimeterBarsB: grid.nB,
+      perimeterBarsH: grid.nH,
+      tieCutLengthM: midOrRegTie?.cutLength ?? null,
     };
   };
 
@@ -231,6 +262,20 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       : (getIS456LdM(Math.max(topDia, botDia), getConcreteGrade(), steelGrade, false) * 1000) / Math.max(1, Math.max(topDia, botDia));
     const ldAnchorMm = Math.round(Math.max(0, (ldMult - 2) * Math.max(topDia, botDia)));
 
+    const designRes = results?.frameForces[beam.id]?.design;
+    const resolvedStirrup = resolveStirrupConfigurationIS({
+      memberType: 'Beam',
+      bMm: B,
+      hMm: D,
+      clearCoverMm: clearCoverBeam,
+      mainBarDiaMm: Math.max(topDia, botDia),
+      tieDiaMm: stirrupDia,
+      barsCount: Math.max(topCount, botCount),
+      userMinLegs: designRes?.stirrupLegs ?? stirrup?.stirrupLegs ?? 2,
+      isDuctile: hasConfiningZone || ductileIS13920,
+      hasSignificantTorsion: Boolean(designRes?.torsionMomentKNm),
+    });
+
     return {
       id: beam.id,
       L,
@@ -256,6 +301,12 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       ldAnchorMm,
       topLdFormula,
       botLdFormula,
+      stirrupLegs: designRes?.stirrupLegs ?? stirrup?.stirrupLegs ?? resolvedStirrup.legs,
+      stirrupConfig: designRes?.stirrupConfig ?? stirrup?.stirrupConfig ?? resolvedStirrup.config,
+      stirrupLayoutDesc: designRes?.stirrupLayoutDesc ?? stirrup?.stirrupLayoutDesc ?? resolvedStirrup.layoutDesc,
+      stirrupReason: designRes?.stirrupReason ?? stirrup?.stirrupReason ?? resolvedStirrup.reason,
+      stirrupUnsupportedLegMm: designRes?.stirrupUnsupportedLegMm ?? stirrup?.stirrupUnsupportedLegMm ?? resolvedStirrup.unsupportedLegMm,
+      stirrupCutLengthM: stirrup?.cutLength ?? null,
     };
   };
 
@@ -455,25 +506,53 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       }
 
       dxf.setActiveLayer('TEXT');
+      const colLegLabel = data.stirrupConfig === 'circular' ? 'CIRCULAR HOOP' : `${data.stirrupLegs}L`;
       drawLabel(D + 0.5, yOffset - H / 2, `${data.mainCount} - Ø${data.mainDia} MAIN BARS (LAP = ${data.lapLenMm}mm, ${data.lapMult.toFixed(1)}d, IS 456 Cl. 26.2.1)`, 0.15);
-      drawLabel(D + 0.5, yOffset - H / 2 - 0.2, `Ø${data.tieDia} TIES @ ${data.tieSpacing} c/c (Mid, 135 deg hooks)`, 0.15);
+      drawLabel(D + 0.5, yOffset - H / 2 - 0.2, `${colLegLabel}-T${data.tieDia} TIES @ ${data.tieSpacing} c/c (${data.stirrupLayoutDesc})`, 0.15);
       if (data.hasConfiningZone && data.confTieSpacing) {
-        drawLabel(D + 0.5, yOffset - H / 2 - 0.4, `Ø${data.tieDia} TIES @ ${data.confTieSpacing} c/c (Ends L0=${data.l0Mm}mm, IS 13920)`, 0.15);
+        drawLabel(D + 0.5, yOffset - H / 2 - 0.4, `${colLegLabel}-T${data.tieDia} TIES @ ${data.confTieSpacing} c/c (Ends L0=${data.l0Mm}mm, IS 13920)`, 0.15);
       }
       drawDim(0, yOffset - H, 0, yOffset, `L = ${data.L} mm`, -0.5);
       drawDim(0, yOffset, D, yOffset, `D = ${data.D} mm`, 0.5);
 
       const xX = D + 4;
       dxf.setActiveLayer('CONCRETE');
-      dxf.drawRect(xX, yOffset - B, xX + D, yOffset);
+      if (data.isCircular) {
+        dxf.drawCircle(xX + D / 2, yOffset - D / 2, D / 2);
+      } else {
+        dxf.drawRect(xX, yOffset - B, xX + D, yOffset);
+      }
 
       dxf.setActiveLayer('REBAR_SHEAR');
-      dxf.drawLine(xX + tieOff, yOffset - tieOff, xX + D - tieOff, yOffset - tieOff);
-      dxf.drawLine(xX + D - tieOff, yOffset - tieOff, xX + D - tieOff, yOffset - B + tieOff);
-      dxf.drawLine(xX + D - tieOff, yOffset - B + tieOff, xX + tieOff, yOffset - B + tieOff);
-      dxf.drawLine(xX + tieOff, yOffset - B + tieOff, xX + tieOff, yOffset - tieOff);
-      dxf.drawLine(xX + tieOff, yOffset - tieOff, xX + tieOff + 0.05, yOffset - tieOff - 0.05);
-      dxf.drawLine(xX + tieOff, yOffset - tieOff, xX + tieOff + 0.05, yOffset - tieOff - 0.02);
+      if (data.isCircular) {
+        dxf.drawCircle(xX + D / 2, yOffset - D / 2, Math.max(0.05, D / 2 - tieOff));
+      } else {
+        const innerW = D - 2 * tieOff;
+        const innerH = B - 2 * tieOff;
+        dxf.drawLine(xX + tieOff, yOffset - tieOff, xX + D - tieOff, yOffset - tieOff);
+        dxf.drawLine(xX + D - tieOff, yOffset - tieOff, xX + D - tieOff, yOffset - B + tieOff);
+        dxf.drawLine(xX + D - tieOff, yOffset - B + tieOff, xX + tieOff, yOffset - B + tieOff);
+        dxf.drawLine(xX + tieOff, yOffset - B + tieOff, xX + tieOff, yOffset - tieOff);
+        dxf.drawLine(xX + tieOff, yOffset - tieOff, xX + tieOff + 0.05, yOffset - tieOff - 0.05);
+        dxf.drawLine(xX + tieOff, yOffset - tieOff, xX + tieOff + 0.05, yOffset - tieOff - 0.02);
+        if (data.stirrupLegs === 4) {
+          dxf.drawLine(xX + D / 2, yOffset - tieOff, xX + D - tieOff, yOffset - B / 2);
+          dxf.drawLine(xX + D - tieOff, yOffset - B / 2, xX + D / 2, yOffset - B + tieOff);
+          dxf.drawLine(xX + D / 2, yOffset - B + tieOff, xX + tieOff, yOffset - B / 2);
+          dxf.drawLine(xX + tieOff, yOffset - B / 2, xX + D / 2, yOffset - tieOff);
+        } else if (data.stirrupLegs === 6) {
+          const bands: [number, number][] = [[0.20, 0.60], [0.40, 0.80]];
+          bands.forEach(([f1, f2]) => {
+            dxf.drawRect(xX + tieOff + f1 * innerW, yOffset - B + tieOff, xX + tieOff + f2 * innerW, yOffset - tieOff);
+          });
+        } else if (data.stirrupLegs >= 8) {
+          const bands: [number, number][] = [[0.14, 0.42], [0.36, 0.64], [0.58, 0.86]];
+          bands.forEach(([f1, f2]) => {
+            dxf.drawRect(xX + tieOff + f1 * innerW, yOffset - B + tieOff, xX + tieOff + f2 * innerW, yOffset - tieOff);
+          });
+        }
+        void innerH;
+      }
 
       dxf.setActiveLayer('REBAR_MAIN');
       dxf.drawCircle(xX + mainOff, yOffset - mainOff, mainDia / 2);
@@ -555,8 +634,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
         L / 2,
         yOffset - D / 2,
         data.hasConfiningZone && data.confStirrupSpacing
-          ? `Ø${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (Mid) & ${data.confStirrupSpacing} c/c (2d=${data.confZoneMm}mm, 135 deg hooks)`
-          : `Ø${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (135 deg hooks)`,
+          ? `${data.stirrupLegs}L-T${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (Mid) & ${data.confStirrupSpacing} c/c (2d=${data.confZoneMm}mm, 135 deg hooks)`
+          : `${data.stirrupLegs}L-T${data.stirrupDia} STIRRUPS @ ${data.stirrupSpacing} c/c (135 deg hooks)`,
         0.12,
         'center'
       );
@@ -569,16 +648,29 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       drawDim(0, yOffset + 0.4, 0.3 * L, yOffset + 0.4, '0.3L', 0.2);
       drawDim(L - 0.3 * L, yOffset + 0.4, L, yOffset + 0.4, '0.3L', 0.2);
 
+      const drawBeamDxfStirrup = (secX: number) => {
+        const iw = B - 2 * tieOff;
+        dxf.drawLine(secX + tieOff, yOffset - tieOff, secX + B - tieOff, yOffset - tieOff);
+        dxf.drawLine(secX + B - tieOff, yOffset - tieOff, secX + B - tieOff, yOffset - D + tieOff);
+        dxf.drawLine(secX + B - tieOff, yOffset - D + tieOff, secX + tieOff, yOffset - D + tieOff);
+        dxf.drawLine(secX + tieOff, yOffset - D + tieOff, secX + tieOff, yOffset - tieOff);
+        dxf.drawLine(secX + tieOff, yOffset - tieOff, secX + tieOff + 0.05, yOffset - tieOff - 0.05);
+        dxf.drawLine(secX + tieOff, yOffset - tieOff, secX + tieOff + 0.05, yOffset - tieOff - 0.02);
+        const bands: [number, number][] =
+          data.stirrupLegs === 4 ? [[0.33, 0.67]]
+          : data.stirrupLegs === 6 ? [[0.16, 0.52], [0.48, 0.84]]
+          : data.stirrupLegs >= 8 ? [[0.14, 0.40], [0.37, 0.63], [0.60, 0.86]]
+          : [];
+        bands.forEach(([f1, f2]) => {
+          dxf.drawRect(secX + tieOff + f1 * iw, yOffset - D + tieOff, secX + tieOff + f2 * iw, yOffset - tieOff);
+        });
+      };
+
       const xX1 = L + 2;
       dxf.setActiveLayer('CONCRETE');
       dxf.drawRect(xX1, yOffset - D, xX1 + B, yOffset);
       dxf.setActiveLayer('REBAR_SHEAR');
-      dxf.drawLine(xX1 + tieOff, yOffset - tieOff, xX1 + B - tieOff, yOffset - tieOff);
-      dxf.drawLine(xX1 + B - tieOff, yOffset - tieOff, xX1 + B - tieOff, yOffset - D + tieOff);
-      dxf.drawLine(xX1 + B - tieOff, yOffset - D + tieOff, xX1 + tieOff, yOffset - D + tieOff);
-      dxf.drawLine(xX1 + tieOff, yOffset - D + tieOff, xX1 + tieOff, yOffset - tieOff);
-      dxf.drawLine(xX1 + tieOff, yOffset - tieOff, xX1 + tieOff + 0.05, yOffset - tieOff - 0.05);
-      dxf.drawLine(xX1 + tieOff, yOffset - tieOff, xX1 + tieOff + 0.05, yOffset - tieOff - 0.02);
+      drawBeamDxfStirrup(xX1);
 
       dxf.setActiveLayer('REBAR_MAIN');
       for (let i = 0; i < data.topCount; i++) {
@@ -589,17 +681,13 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       dxf.drawCircle(xX1 + B - botOff, yOffset - D + botOff, botDia / 2);
 
       dxf.setActiveLayer('TEXT');
-      drawLabel(xX1 + B / 2, yOffset - D - 0.4, 'SEC @ SUPPORT', 0.12, 'center');
+      drawLabel(xX1 + B / 2, yOffset - D - 0.4, `SEC @ SUPPORT (${data.stirrupLegs}L-T${data.stirrupDia})`, 0.12, 'center');
 
       const xX2 = L + 2 + B + 1.5;
       dxf.setActiveLayer('CONCRETE');
       dxf.drawRect(xX2, yOffset - D, xX2 + B, yOffset);
       dxf.setActiveLayer('REBAR_SHEAR');
-      dxf.drawLine(xX2 + tieOff, yOffset - tieOff, xX2 + B - tieOff, yOffset - tieOff);
-      dxf.drawLine(xX2 + B - tieOff, yOffset - tieOff, xX2 + B - tieOff, yOffset - D + tieOff);
-      dxf.drawLine(xX2 + B - tieOff, yOffset - D + tieOff, xX2 + tieOff, yOffset - D + tieOff);
-      dxf.drawLine(xX2 + tieOff, yOffset - D + tieOff, xX2 + tieOff, yOffset - tieOff);
-      dxf.drawLine(xX2 + tieOff, yOffset - tieOff, xX2 + tieOff + 0.05, yOffset - tieOff - 0.05);
+      drawBeamDxfStirrup(xX2);
 
       dxf.setActiveLayer('REBAR_MAIN');
       dxf.drawCircle(xX2 + topOff, yOffset - topOff, topDia / 2);
@@ -859,6 +947,92 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     });
   };
 
+  const renderInnerTiesSvg = (x: number, y: number, w: number, h: number, legs: number, kind: 'Column' | 'Beam') => {
+    if (legs <= 2) return null;
+    if (kind === 'Column' && legs === 4) {
+      const pts = `${x + w / 2},${y + 1.5} ${x + w - 1.5},${y + h / 2} ${x + w / 2},${y + h - 1.5} ${x + 1.5},${y + h / 2}`;
+      return <polygon points={pts} fill="none" stroke="#0f766e" strokeWidth="1.6" strokeDasharray="3,1.5" />;
+    }
+    const bands: [number, number][] =
+      kind === 'Column'
+        ? legs === 6
+          ? [[0.20, 0.60], [0.40, 0.80]]
+          : [[0.14, 0.42], [0.36, 0.64], [0.58, 0.86]]
+        : legs === 4
+          ? [[0.33, 0.67]]
+          : legs === 6
+            ? [[0.16, 0.52], [0.48, 0.84]]
+            : [[0.14, 0.40], [0.37, 0.63], [0.60, 0.86]];
+    return (
+      <>
+        {bands.map(([f1, f2], idx) => (
+          <rect
+            key={idx}
+            x={x + f1 * w}
+            y={y + 1.2}
+            width={Math.max(4, (f2 - f1) * w)}
+            height={Math.max(6, h - 2.4)}
+            rx="2"
+            fill="none"
+            stroke={idx % 2 === 0 ? '#0f766e' : '#7c3aed'}
+            strokeWidth="1.5"
+            strokeDasharray="3,1.5"
+          />
+        ))}
+      </>
+    );
+  };
+
+  const stirrupScheduleRows = [
+    ...columns.map((col) => {
+      const cd = getColumnData(col.id);
+      return cd
+        ? {
+            id: cd.id,
+            type: 'Column' as const,
+            sizeText: cd.isCircular ? `Ø${cd.D}` : `${cd.B}×${cd.D}`,
+            mainText: `${cd.mainCount}-T${cd.mainDia}`,
+            config: cd.stirrupConfig,
+            legs: cd.stirrupLegs,
+            dia: cd.tieDia,
+            spacingMid: cd.tieSpacing,
+            spacingConf: cd.hasConfiningZone ? cd.confTieSpacing : null,
+            zoneText: cd.hasConfiningZone ? `l₀=${cd.l0Mm}mm` : 'Uniform',
+            unsupportedLegMm: cd.stirrupUnsupportedLegMm,
+            layoutDesc: cd.stirrupLayoutDesc,
+            reason: cd.stirrupReason,
+            cutLengthM: cd.tieCutLengthM,
+          }
+        : null;
+    }),
+    ...beams.map((bm) => {
+      const bd = getBeamData(bm.id);
+      return bd
+        ? {
+            id: bd.id,
+            type: 'Beam' as const,
+            sizeText: `${bd.B}×${bd.D}`,
+            mainText: `${bd.topCount}-T${bd.topDia}T / ${bd.botCount}-T${bd.botDia}B`,
+            config: bd.stirrupConfig,
+            legs: bd.stirrupLegs,
+            dia: bd.stirrupDia,
+            spacingMid: bd.stirrupSpacing,
+            spacingConf: bd.hasConfiningZone ? bd.confStirrupSpacing : null,
+            zoneText: bd.hasConfiningZone ? `2d=${bd.confZoneMm}mm` : 'Uniform',
+            unsupportedLegMm: bd.stirrupUnsupportedLegMm,
+            layoutDesc: bd.stirrupLayoutDesc,
+            reason: bd.stirrupReason,
+            cutLengthM: bd.stirrupCutLengthM,
+          }
+        : null;
+    }),
+  ].filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+  const legCounts = stirrupScheduleRows.reduce<Record<string, number>>((acc, r) => {
+    acc[r.config] = (acc[r.config] || 0) + 1;
+    return acc;
+  }, {});
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between bg-white p-3 border border-[#D1D1D1] rounded-sm shadow-sm">
@@ -968,27 +1142,30 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const bxMax = tieX + tieW - barPad;
             const byMin = tieY + barPad;
             const byMax = tieY + tieH - barPad;
-            const colBars: { cx: number; cy: number }[] = [
-              { cx: bxMin, cy: byMin },
-              { cx: bxMax, cy: byMin },
-              { cx: bxMin, cy: byMax },
-              { cx: bxMax, cy: byMax },
-            ];
-            if (c.mainCount > 4) {
-              const extra = c.mainCount - 4;
-              const sideExtra = extra >= 4 ? Math.floor(extra / 4) * 2 : 0;
-              const tbExtra = extra - sideExtra;
-              const nTop = Math.ceil(tbExtra / 2);
-              const nBot = Math.floor(tbExtra / 2);
-              for (let i = 1; i <= nTop; i++) colBars.push({ cx: bxMin + (i * (bxMax - bxMin)) / (nTop + 1), cy: byMin });
-              for (let i = 1; i <= nBot; i++) colBars.push({ cx: bxMin + (i * (bxMax - bxMin)) / (nBot + 1), cy: byMax });
-              const perSide = Math.ceil(sideExtra / 2);
-              for (let i = 1; i <= perSide; i++) {
-                const cy = byMin + (i * (byMax - byMin)) / (perSide + 1);
+            const colBars: { cx: number; cy: number }[] = [];
+            if (c.isCircular) {
+              const rx = Math.max(12, tieW / 2 - barPad);
+              const ry = Math.max(12, tieH / 2 - barPad);
+              const nCirc = Math.max(6, c.mainCount);
+              for (let i = 0; i < nCirc; i++) {
+                const ang = (2 * Math.PI * i) / nCirc;
+                colBars.push({ cx: tieX + tieW / 2 + rx * Math.cos(ang), cy: tieY + tieH / 2 + ry * Math.sin(ang) });
+              }
+            } else {
+              const nB = Math.max(2, c.perimeterBarsB || 2);
+              const nH = Math.max(2, c.perimeterBarsH || 2);
+              for (let i = 0; i < nB; i++) {
+                const cx = bxMin + (i * (bxMax - bxMin)) / (nB - 1);
+                colBars.push({ cx, cy: byMin });
+                colBars.push({ cx, cy: byMax });
+              }
+              for (let j = 1; j < nH - 1; j++) {
+                const cy = byMin + (j * (byMax - byMin)) / (nH - 1);
                 colBars.push({ cx: bxMin, cy });
-                if (colBars.length < c.mainCount) colBars.push({ cx: bxMax, cy });
+                colBars.push({ cx: bxMax, cy });
               }
             }
+            const colLegBadge = c.stirrupConfig === 'circular' ? 'Circular Hoop' : `${c.stirrupLegs}-Legged (${c.stirrupConfig})`;
 
             return (
               <div className="w-full flex flex-col items-center justify-start gap-3 py-1">
@@ -998,6 +1175,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   </h4>
                   <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${c.hasConfiningZone ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-300'}`}>
                     {c.hasConfiningZone ? `IS 13920 Confining Zones (l₀ = ${c.l0Mm} mm)` : 'IS 456 Standard Ties'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-teal-50 text-teal-800 border border-teal-300">
+                    {colLegBadge}
                   </span>
                 </div>
 
@@ -1072,14 +1252,14 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       {c.hasConfiningZone ? `Confining Zone (l₀=${c.l0Mm}mm)` : `Ref l₀ = ${c.l0RefMm}mm`}
                     </text>
                     <text x="170" y={colTopY + 30} fontSize="8" fill={c.hasConfiningZone ? '#b45309' : '#475569'}>
-                      {c.hasConfiningZone ? `Ø${c.tieDia} @ ${confSpMm} c/c (135° hooks)` : `Uniform Ø${c.tieDia} @ ${c.tieSpacing} c/c`}
+                      {c.hasConfiningZone ? `${c.stirrupConfig === 'circular' ? 'Hoop' : c.stirrupConfig}-T${c.tieDia} @ ${confSpMm} c/c (135°)` : `${c.stirrupConfig === 'circular' ? 'Hoop' : c.stirrupConfig}-T${c.tieDia} @ ${c.tieSpacing} c/c`}
                     </text>
 
                     <text x="170" y={(colTopY + colBotY) / 2 - 22} fontSize="8.5" fill="#1e3a8a" fontWeight="bold">
                       {c.mainCount}-T{c.mainDia} Main Bars
                     </text>
                     <text x="170" y={(colTopY + colBotY) / 2 - 10} fontSize="8" fill="#334155">
-                      Mid: Ø{c.tieDia} @ {c.tieSpacing} c/c
+                      Mid: {c.stirrupConfig === 'circular' ? 'Hoop' : c.stirrupConfig}-T{c.tieDia} @ {c.tieSpacing} c/c
                     </text>
                     <text x="170" y={(colTopY + colBotY) / 2 + 2} fontSize="7.5" fill="#475569">
                       Cover: {c.cover} mm
@@ -1101,12 +1281,22 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
                   <div className="flex flex-col items-center gap-2">
                     <svg width="240" height="230" viewBox="0 0 230 220" className="bg-white border border-slate-300 shadow-sm">
-                      <rect x={sx0} y={sy0} width={secW} height={secH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
-                      <rect x={tieX} y={tieY} width={tieW} height={tieH} rx="3" fill="none" stroke="#b45309" strokeWidth="1.8" />
+                      {c.isCircular ? (
+                        <>
+                          <circle cx={sx0 + secW / 2} cy={sy0 + secH / 2} r={Math.min(secW, secH) / 2} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+                          <circle cx={tieX + tieW / 2} cy={tieY + tieH / 2} r={Math.min(tieW, tieH) / 2} fill="none" stroke="#b45309" strokeWidth="1.8" />
+                        </>
+                      ) : (
+                        <>
+                          <rect x={sx0} y={sy0} width={secW} height={secH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+                          <rect x={tieX} y={tieY} width={tieW} height={tieH} rx="3" fill="none" stroke="#b45309" strokeWidth="1.8" />
+                          {renderInnerTiesSvg(tieX, tieY, tieW, tieH, c.stirrupLegs, 'Column')}
+                        </>
+                      )}
                       {/* 135° seismic hooks at top-left corner */}
                       <line x1={tieX + 1} y1={tieY + 3} x2={tieX + 14} y2={tieY + 16} stroke="#b45309" strokeWidth="1.8" />
                       <line x1={tieX + 3} y1={tieY + 1} x2={tieX + 16} y2={tieY + 14} stroke="#b45309" strokeWidth="1.8" />
-                      <text x={tieX + 20} y={tieY + 19} fontSize="7" fill="#92400e" fontWeight="bold">135° seismic hooks</text>
+                      <text x={tieX + 20} y={tieY + 19} fontSize="6.8" fill="#92400e" fontWeight="bold">135° hooks · {c.stirrupConfig === 'circular' ? 'Hoop' : c.stirrupConfig}</text>
 
                       {/* Main longitudinal bars */}
                       {colBars.map((bar, idx) => (
@@ -1154,7 +1344,15 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                         <span className="font-semibold">Confining l₀:</span>{' '}
                         {c.hasConfiningZone ? `${c.l0Mm} mm @ ${confSpMm} c/c (top & bot)` : `N/A (ref l₀=${c.l0RefMm} mm)`}
                       </div>
-                      <div><span className="font-semibold">Mid-Height:</span> T{c.tieDia} @ {c.tieSpacing} c/c · 135° seismic hooks (10d)</div>
+                      <div><span className="font-semibold">Tie Config:</span> <span className="font-bold text-teal-800">{c.stirrupLayoutDesc}</span></div>
+                      <div><span className="font-semibold">Selection Basis:</span> {c.stirrupReason}</div>
+                      <div>
+                        <span className="font-semibold">Unsupported Leg h:</span> {c.stirrupUnsupportedLegMm} mm{' '}
+                        <span className={ductileIS13920 && !c.isCircular && c.stirrupUnsupportedLegMm > 300 ? 'text-rose-700 font-bold' : 'text-emerald-700 font-semibold'}>
+                          (IS 13920 ≤ 300 mm{c.tieCutLengthM ? ` · Cut ${c.tieCutLengthM.toFixed(2)} m/set` : ''})
+                        </span>
+                      </div>
+                      <div><span className="font-semibold">Mid-Height:</span> {c.stirrupConfig === 'circular' ? 'Hoop' : c.stirrupConfig}-T{c.tieDia} @ {c.tieSpacing} c/c · 135° seismic hooks (10d)</div>
                     </div>
                   </div>
                 </div>
@@ -1219,6 +1417,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   <h4 className="font-bold text-[11px] text-[#004A99]">
                     BEAM {b.id} — LONGITUDINAL &amp; CROSS SECTION (IS 456 / IS 13920 / SP 34)
                   </h4>
+                  <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-300">
+                    {b.stirrupLegs}-Legged ({b.stirrupConfig})
+                  </span>
                   {b.hasConfiningZone && (
                     <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-300">
                       2d Confining Zones ({b.confZoneMm} mm)
@@ -1283,8 +1484,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     </text>
                     <text x="320" y="31" fontSize="7.8" fill="#b45309" fontWeight="bold" textAnchor="middle">
                       {b.hasConfiningZone
-                        ? `Stirrups: T${b.stirrupDia} @ ${confSpMm} c/c (2d=${b.confZoneMm}mm ends) · @ ${b.stirrupSpacing} c/c (mid) · 135° hooks`
-                        : `Stirrups: T${b.stirrupDia} @ ${b.stirrupSpacing} c/c (135° hooks)`}
+                        ? `Stirrups: ${b.stirrupLegs}L-T${b.stirrupDia} @ ${confSpMm} c/c (2d=${b.confZoneMm}mm ends) · @ ${b.stirrupSpacing} c/c (mid) · 135° hooks`
+                        : `Stirrups: ${b.stirrupLegs}L-T${b.stirrupDia} @ ${b.stirrupSpacing} c/c (135° hooks)`}
                     </text>
 
                     {/* Anchorage labels */}
@@ -1329,10 +1530,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   <svg width="215" height="225" viewBox="0 0 210 220" className="bg-white border border-slate-300 shadow-sm shrink-0">
                     <rect x={sx0} y={sy0} width={secW} height={secH} fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
                     <rect x={stX} y={stY} width={stW} height={stH} rx="3" fill="none" stroke="#b45309" strokeWidth="1.8" />
+                    {renderInnerTiesSvg(stX, stY, stW, stH, b.stirrupLegs, 'Beam')}
                     {/* 135° stirrup hooks */}
                     <line x1={stX + 1} y1={stY + 3} x2={stX + 13} y2={stY + 15} stroke="#b45309" strokeWidth="1.8" />
                     <line x1={stX + 3} y1={stY + 1} x2={stX + 15} y2={stY + 13} stroke="#b45309" strokeWidth="1.8" />
-                    <text x={stX + 18} y={stY + 18} fontSize="6.8" fill="#92400e" fontWeight="bold">135° hooks</text>
+                    <text x={stX + 18} y={stY + 18} fontSize="6.8" fill="#92400e" fontWeight="bold">135° · {b.stirrupLegs}L</text>
 
                     {renderSectionBarsX(b.topCount, stX + 5, stX + stW - 5, stY + 5, 3.8)}
                     {renderSectionBarsX(b.botCount, stX + 5, stX + stW - 5, stY + stH - 5, 4.4)}
@@ -1382,10 +1584,17 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       <span className="font-semibold">SP 34 Curtailment:</span> Top extra 0.30L ({Math.round(0.30 * b.L)} mm) · Bot cutoff 0.15L ({Math.round(0.15 * b.L)} mm) from support
                     </div>
                     <div>
+                      <span className="font-semibold">Stirrup Config:</span> <span className="font-bold text-indigo-800">{b.stirrupLayoutDesc}</span>
+                    </div>
+                    <div>
+                      <span className="font-semibold">Selection Basis:</span> {b.stirrupReason}
+                    </div>
+                    <div>
                       <span className="font-semibold">Stirrups (135° hooks, 10d ≥ 75 mm):</span>{' '}
                       {b.hasConfiningZone
-                        ? `T${b.stirrupDia} @ ${confSpMm} c/c (2d=${b.confZoneMm} mm ends), @ ${b.stirrupSpacing} c/c (mid)`
-                        : `T${b.stirrupDia} @ ${b.stirrupSpacing} c/c (uniform)`}
+                        ? `${b.stirrupLegs}L-T${b.stirrupDia} @ ${confSpMm} c/c (2d=${b.confZoneMm} mm ends), @ ${b.stirrupSpacing} c/c (mid)`
+                        : `${b.stirrupLegs}L-T${b.stirrupDia} @ ${b.stirrupSpacing} c/c (uniform)`}
+                      {` · leg pitch ~${b.stirrupUnsupportedLegMm} mm${b.stirrupCutLengthM ? ` · Cut ${b.stirrupCutLengthM.toFixed(2)} m/set` : ''}`}
                     </div>
                     {b.hasSideFace && (
                       <div className="text-teal-800 bg-teal-50 border border-teal-200 rounded px-2 py-1">
@@ -1997,6 +2206,98 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
           })()}
         </div>
       </div>
+
+      {/* Stirrup & Lateral Tie Leg Schedule (IS 456 / IS 13920 / SP 34) */}
+      {stirrupScheduleRows.length > 0 && (
+        <div className="bg-white border border-[#D1D1D1] rounded-sm shadow-sm overflow-hidden">
+          <div className="px-3 py-2 bg-[#F4F8FC] border-b border-[#D1D1D1] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-[#004A99] uppercase text-[10.5px]">
+                Stirrup &amp; Lateral Tie Leg Schedule (2L / 4L / 6L / 8L · IS 456 / IS 13920 / SP 34)
+              </div>
+              <div className="text-[9px] text-slate-600">
+                Auto-selected from bar-grid restraint (IS 456 Cl. 26.5.3.2), hoop-leg limit h ≤ 300 mm (IS 13920 Cl. 7.6.1), beam width &amp; shear/torsion spacing.
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[9px] font-mono font-bold">
+              {(['2L', '4L', '6L', '8L', 'circular'] as const).map((k) => {
+                const cnt = legCounts[k] || 0;
+                if (cnt === 0) return null;
+                const cls =
+                  k === '8L' ? 'bg-rose-50 text-rose-800 border-rose-300'
+                  : k === '6L' ? 'bg-amber-50 text-amber-800 border-amber-300'
+                  : k === '4L' ? 'bg-teal-50 text-teal-800 border-teal-300'
+                  : k === 'circular' ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                  : 'bg-slate-100 text-slate-700 border-slate-300';
+                return (
+                  <span key={k} className={`px-2 py-0.5 rounded-xs border ${cls}`}>
+                    {k === 'circular' ? 'Circular' : k}: {cnt}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+          <div className="overflow-x-auto max-h-64 overflow-y-auto">
+            <table className="w-full text-left text-[10px] font-mono">
+              <thead className="bg-[#F0F0F0] text-slate-700 border-b border-[#D1D1D1] sticky top-0">
+                <tr>
+                  <th className="p-2">Member</th>
+                  <th className="p-2">Type</th>
+                  <th className="p-2">Size (mm)</th>
+                  <th className="p-2">Main Bars</th>
+                  <th className="p-2 text-center">Legs</th>
+                  <th className="p-2">Stirrup / Tie Spec</th>
+                  <th className="p-2">Confining Zone</th>
+                  <th className="p-2 text-right">Leg h (mm)</th>
+                  <th className="p-2 text-right">Cut L (m)</th>
+                  <th className="p-2">Layout &amp; IS-Code Selection Basis</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stirrupScheduleRows.map((row) => {
+                  const badgeCls =
+                    row.config === '8L' ? 'bg-rose-100 text-rose-900 border-rose-300'
+                    : row.config === '6L' ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : row.config === '4L' ? 'bg-teal-100 text-teal-900 border-teal-300'
+                    : row.config === 'circular' ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                    : 'bg-slate-100 text-slate-800 border-slate-300';
+                  return (
+                    <tr
+                      key={`${row.type}-${row.id}`}
+                      onClick={() => {
+                        setSelectedMemberType(row.type);
+                        setSelectedMemberId(row.id);
+                      }}
+                      className="border-b border-slate-200 hover:bg-blue-50/40 cursor-pointer"
+                    >
+                      <td className="p-2 font-bold text-[#004A99]">{row.id}</td>
+                      <td className="p-2 font-sans">{row.type}</td>
+                      <td className="p-2">{row.sizeText}</td>
+                      <td className="p-2">{row.mainText}</td>
+                      <td className="p-2 text-center">
+                        <span className={`px-1.5 py-0.5 rounded-xs font-bold border ${badgeCls}`}>
+                          {row.config === 'circular' ? 'Hoop' : row.config}
+                        </span>
+                      </td>
+                      <td className="p-2 font-bold text-slate-800">
+                        {row.config === 'circular' ? 'Hoop' : row.config}-T{row.dia} @ {row.spacingConf ? `${row.spacingConf}/${row.spacingMid}` : row.spacingMid} c/c
+                      </td>
+                      <td className="p-2 font-sans text-slate-600">{row.zoneText}</td>
+                      <td className={`p-2 text-right font-bold ${ductileIS13920 && row.config !== 'circular' && row.unsupportedLegMm > 300 ? 'text-rose-700' : 'text-slate-700'}`}>
+                        {row.unsupportedLegMm}
+                      </td>
+                      <td className="p-2 text-right">{row.cutLengthM ? row.cutLengthM.toFixed(2) : '-'}</td>
+                      <td className="p-2 font-sans text-[9px] text-slate-600 leading-snug">
+                        <span className="font-semibold text-slate-800">{row.layoutDesc}.</span> {row.reason}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

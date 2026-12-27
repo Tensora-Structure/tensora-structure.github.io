@@ -939,6 +939,10 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const vol = roofArea * thick;
       const asm = a.assemblyId ? assemblyById.get(a.assemblyId) : undefined;
       const asmProps = asm ? computeAssemblyProps(asm, bimMaterials) : null;
+      const isInsulatedMetalRoof = a.assemblyId === 'ASM_ROOF_INSUL' || (!asm && style === 'gable');
+      const roofWeightKg = asmProps
+        ? Number((((asmProps.arealWeightKNm2 * 1000) / 9.81) * roofArea).toFixed(1))
+        : Number((vol * (isInsulatedMetalRoof ? 250 : 2400)).toFixed(1));
       const bbox: Aabb3 = {
         min: { x: minX, y: a.storeyElevation, z: minZ },
         max: { x: maxX, y: a.storeyElevation + pitchH + thick, z: maxZ },
@@ -953,7 +957,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         storeyId: storey.id,
         storeyElevation: a.storeyElevation,
         materialName: asm ? asm.name : (a.materialName || 'Insulated Roof Assembly'),
-        materialType: style === 'gable' ? 'Steel' : 'Concrete',
+        materialType: isInsulatedMetalRoof ? 'Steel' : 'Concrete',
         colorHex: CATEGORY_COLORS.IfcRoof,
         source: 'arch',
         linkedArchId: a.id,
@@ -992,7 +996,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
             },
           },
         ],
-        quantities: { areaM2: roofArea, volumeM3: vol, weightKg: vol * 1800 },
+        quantities: { areaM2: roofArea, volumeM3: vol, weightKg: roofWeightKg },
       };
       storey.elementIds.push(el.id);
       elements.push(el);
