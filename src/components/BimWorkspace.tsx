@@ -99,6 +99,7 @@ import {
 } from '../bim/materialsAndTypes';
 import {
   applyTypologyToExistingModel,
+  buildSampleBimScript,
   detectBuildingProfile,
   generateParametricBuilding,
   runBimScriptCommands,
@@ -2247,7 +2248,7 @@ export default function BimWorkspace({
             <div className="flex items-center justify-between border-b border-[#EAEAEA] pb-1.5">
               <span className="font-bold text-[#004A99] uppercase text-[11px]">JSON Automation Console</span>
               <div className="flex gap-1.5">
-                <button type="button" onClick={() => setScriptText(SAMPLE_BIM_SCRIPT)} className="px-2 py-0.5 bg-white border border-[#D1D1D1] rounded-sm text-[9.5px] font-bold cursor-pointer">Sample</button>
+                <button type="button" onClick={() => setScriptText(buildSampleBimScript(detectedProfile))} className="px-2 py-0.5 bg-white border border-[#D1D1D1] rounded-sm text-[9.5px] font-bold cursor-pointer">Sample</button>
                 <button type="button" onClick={handleRunScript} className="px-2.5 py-0.5 bg-emerald-700 text-white rounded-sm text-[9.5px] font-bold flex items-center gap-1 cursor-pointer"><Play className="w-3 h-3" /> Run</button>
               </div>
             </div>

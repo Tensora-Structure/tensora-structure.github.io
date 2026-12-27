@@ -1,5 +1,6 @@
 import type { Frame, GridSettings, Joint, Material, Section, Slab } from '../types';
 import { STEEL_CATALOG, catalogEntryToSection } from '../lib/steelSections';
+import { computeStairFootprint, computeStairRotatedBbox } from './modelBuilder';
 import type { BimArchElement, BimLodLevel } from './types';
 
 export type ParametricPresetId =
@@ -898,6 +899,140 @@ export interface ApplyTypologyResult {
   archElements: BimArchElement[];
 }
 
+interface PlacedStairSpec {
+  origin: { x: number; z: number };
+  width: number;
+  run: number;
+  shape: 'straight' | 'l-shape' | 'u-shape';
+  angleDeg: number;
+  bboxMinX: number;
+  bboxMaxX: number;
+  bboxMinZ: number;
+  bboxMaxZ: number;
+}
+
+/**
+ * Fits a staircase strictly INSIDE [minX..maxX] x [minZ..maxZ] with wall/column clearance.
+ * Automatically picks X vs Z run direction and falls back from u-shape/l-shape to straight
+ * on compact bays so a staircase can NEVER protrude through exterior walls or slabs.
+ */
+function placeStairInBounds(
+  desiredShape: 'straight' | 'l-shape' | 'u-shape',
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  clear = 0.35
+): PlacedStairSpec | null {
+  const c = Math.min(clear, Math.max(0.1, (maxX - minX) * 0.08), Math.max(0.1, (maxZ - minZ) * 0.08));
+  const ix0 = minX + c;
+  const ix1 = maxX - c;
+  const iz0 = minZ + c;
+  const iz1 = maxZ - c;
+  const availX = ix1 - ix0;
+  const availZ = iz1 - iz0;
+  if (Math.max(availX, availZ) < 1.55 || Math.min(availX, availZ) < 0.8) return null;
+
+  const alongZ = availZ > availX * 1.12;
+  const spanAlong = alongZ ? availZ : availX;
+  const spanAcross = alongZ ? availX : availZ;
+
+  let shape: 'straight' | 'l-shape' | 'u-shape' = desiredShape;
+  if (shape === 'u-shape' && (spanAcross < 1.75 || spanAlong < 1.9)) {
+    shape = 'straight';
+  } else if (shape === 'l-shape' && Math.min(spanAlong, spanAcross) < 2.1) {
+    shape = 'straight';
+  }
+
+  let width: number;
+  let run: number;
+  if (shape === 'u-shape') {
+    const maxW = (spanAcross - 0.05) / 2.15;
+    width = Math.max(0.75, Math.min(1.2, maxW));
+    run = Math.max(1.5, Math.min(4.0, spanAlong));
+    if (computeStairFootprint('u-shape', width, run).totalZ > spanAcross + 1e-4) {
+      shape = 'straight';
+      width = Math.max(0.75, Math.min(1.2, spanAcross));
+    }
+  } else if (shape === 'l-shape') {
+    width = Math.max(0.75, Math.min(1.2, spanAcross * 0.4));
+    run = Math.max(1.5, Math.min(3.8, spanAlong, spanAcross));
+  } else {
+    width = Math.max(0.75, Math.min(1.2, spanAcross));
+    run = Math.max(1.5, Math.min(4.2, spanAlong));
+  }
+
+  const fp = computeStairFootprint(shape, width, run);
+  // Orient along +X (angleDeg=0) or along +Z (angleDeg=-90) strictly inside the interior box
+  const angleDeg = alongZ ? -90 : 0;
+  const origin = alongZ
+    ? { x: Number(ix1.toFixed(3)), z: Number(iz0.toFixed(3)) }
+    : { x: Number(Math.max(ix0, ix1 - fp.totalX).toFixed(3)), z: Number(iz0.toFixed(3)) };
+
+  const { bbox } = computeStairRotatedBbox(origin, 0, 3.0, shape, width, run, angleDeg);
+  return {
+    origin,
+    width: Number(width.toFixed(3)),
+    run: Number(run.toFixed(3)),
+    shape,
+    angleDeg,
+    bboxMinX: bbox.min.x,
+    bboxMaxX: bbox.max.x,
+    bboxMinZ: bbox.min.z,
+    bboxMaxZ: bbox.max.z,
+  };
+}
+
+function pickBestStairBay(
+  st: DetectedStoreyBounds,
+  slabs: Slab[],
+  jointMap: Map<string, Joint>
+): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  const nextElev = st.elevation + st.height;
+  // Prefer an actual modeled slab bay on the floor above/at this storey so stairs never land inside an L-shape cutout
+  const candidates: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; score: number }> = [];
+  for (const sl of slabs) {
+    const pts = sl.nodeIds.map((id) => jointMap.get(id)).filter((j): j is Joint => Boolean(j));
+    if (pts.length < 3) continue;
+    const avgY = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+    if (Math.abs(avgY - nextElev) > 0.45 && Math.abs(avgY - st.elevation) > 0.45) continue;
+    const xs = pts.map((p) => p.x);
+    const zs = pts.map((p) => p.z ?? 0);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minZ = Math.min(...zs);
+    const maxZ = Math.max(...zs);
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    if (Math.max(w, d) >= 2.2 && Math.min(w, d) >= 1.5) {
+      // Prefer rear-east (high X, low Z) bay like typical core placement
+      candidates.push({ minX, maxX, minZ, maxZ, score: maxX - minZ + (w * d >= 9 ? 2 : 0) });
+    }
+  }
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0];
+    return { minX: best.minX, maxX: best.maxX, minZ: best.minZ, maxZ: best.maxZ };
+  }
+
+  // Otherwise pick the largest/rear-east grid cell inside detected xLines x zLines
+  if (st.xLines.length >= 2 && st.zLines.length >= 2) {
+    for (let ix = st.xLines.length - 2; ix >= 0; ix--) {
+      for (let iz = 0; iz < st.zLines.length - 1; iz++) {
+        const minX = st.xLines[ix];
+        const maxX = st.xLines[ix + 1];
+        const minZ = st.zLines[iz];
+        const maxZ = st.zLines[iz + 1];
+        if (Math.max(maxX - minX, maxZ - minZ) >= 2.2 && Math.min(maxX - minX, maxZ - minZ) >= 1.5) {
+          return { minX, maxX, minZ, maxZ };
+        }
+      }
+    }
+  }
+
+  return { minX: st.minX, maxX: st.maxX, minZ: st.minZ, maxZ: st.maxZ };
+}
+
 /**
  * Safely generates Architectural envelope, doors/windows, interior partitions & spaces,
  * core stairs, vertical & horizontal MEP systems, roof, and optional under-column piles
@@ -916,6 +1051,7 @@ export function applyTypologyToExistingModel(
   const meta = VERTICAL_BUILDING_PRESET_MAP[preset] ?? VERTICAL_BUILDING_PRESET_MAP.office_g3;
   const d = meta.defaults;
   const profile = detectBuildingProfile(joints, frames, slabs, materials, sections);
+  const jointMap = new Map(joints.map((j) => [j.id, j]));
   const targetLod: BimLodLevel = opts.targetLod ?? 400;
   const includeEnvelope = opts.includeEnvelope ?? true;
   const includeOpenings = opts.includeOpenings ?? true;
@@ -934,6 +1070,7 @@ export function applyTypologyToExistingModel(
   const isGlazed = (side: FacadeSide) => d.curtainWallSides.includes(side);
   const stamp = `OPT_${meta.code}`;
   const archElements: BimArchElement[] = [];
+  const placedStairs: PlacedStairSpec[] = [];
 
   for (const st of profile.storeys) {
     const iy = st.index;
@@ -1055,11 +1192,37 @@ export function applyTypologyToExistingModel(
         occupancy: d.occupancy,
       });
 
-      // Add interior partition walls along detected intermediate grid lines for enclosed typologies (skip wide-open sheds/halls)
+      // Compute staircase FIRST inside a valid slab/column bay so partition walls never slice through it
+      let floorStair: PlacedStairSpec | null = null;
+      if (targetLod >= 300 && profile.stories > 1) {
+        const bay = pickBestStairBay(st, slabs, jointMap);
+        floorStair = placeStairInBounds(iy % 2 === 0 ? 'straight' : 'u-shape', bay.minX, bay.maxX, bay.minZ, bay.maxZ, 0.35);
+        if (!floorStair) {
+          floorStair = placeStairInBounds('straight', sMinX, sMaxX, sMinZ, sMaxZ, 0.35);
+        }
+        if (floorStair) {
+          placedStairs.push(floorStair);
+          archElements.push({
+            id: `${stamp}_STAIR_${iy}`,
+            kind: 'stair',
+            name: `Core Stair L${iy}→L${iy + 1}`,
+            storeyElevation: elev,
+            stairOrigin: floorStair.origin,
+            stairWidth: floorStair.width,
+            stairRise: st.height,
+            stairRun: floorStair.run,
+            stairShape: floorStair.shape,
+            stairAngleDeg: floorStair.angleDeg,
+          });
+        }
+      }
+
+      // Add interior partition walls along detected intermediate grid lines for enclosed typologies (skip wide-open sheds/halls & stair footprints)
       if (!isSteelPreset && preset !== 'airport_terminal_shell' && preset !== 'mall_retail_g4' && st.xLines.length >= 3 && targetLod >= 300) {
         const innerX = st.xLines.slice(1, -1);
         innerX.slice(0, 3).forEach((px, pIdx) => {
           if (px <= sMinX + 0.5 || px >= sMaxX - 0.5) return;
+          if (floorStair && px > floorStair.bboxMinX - 0.15 && px < floorStair.bboxMaxX + 0.15) return;
           archElements.push({
             id: `${stamp}_PART_${iy}_${pIdx}`,
             kind: 'wall',
@@ -1075,28 +1238,11 @@ export function applyTypologyToExistingModel(
           });
         });
       }
-
-      if (targetLod >= 300 && profile.stories > 1) {
-        const stairRun = Math.min(Math.max(2.2, sD * 0.55), 4.2);
-        const stairW = Math.min(1.2, Math.max(0.9, sW * 0.2));
-        archElements.push({
-          id: `${stamp}_STAIR_${iy}`,
-          kind: 'stair',
-          name: `Core Stair L${iy}→L${iy + 1}`,
-          storeyElevation: elev,
-          stairOrigin: { x: Math.max(sMinX + 0.4, sMaxX - stairW * 2.2), z: sMinZ + 0.4 },
-          stairWidth: stairW,
-          stairRise: st.height,
-          stairRun,
-          stairShape: iy % 2 === 0 ? 'straight' : 'u-shape',
-          stairAngleDeg: 0,
-        });
-      }
     }
 
     if (includeMep && targetLod >= 350) {
       const midZ = (sMinZ + sMaxZ) * 0.5;
-      const runY = Number((elev + Math.max(2.15, st.height - 0.6)).toFixed(3));
+      const runY = Number((elev + Math.min(st.height - 0.5, Math.max(1.85, st.height - 0.6))).toFixed(3));
       const xMinRun = sMinX + 0.5;
       const xMaxRun = Math.max(xMinRun + 0.8, sMaxX - 0.5);
       const diffCount = Math.max(1, st.xLines.length > 1 ? st.xLines.length - 1 : Math.round(sW / 5));
@@ -1151,12 +1297,16 @@ export function applyTypologyToExistingModel(
     }
   }
 
-  // Vertical core MEP risers spanning the entire detected G+n height
+  // Vertical core MEP risers spanning the entire detected G+n height (kept clear of walls & stair core)
   if (includeMep && targetLod >= 350 && profile.storeys.length > 0) {
     const topSt = profile.storeys[profile.storeys.length - 1];
-    const shaftX = Number(Math.max(topSt.minX + 0.6, topSt.maxX - 0.9).toFixed(3));
-    const shaftZ = Number(((topSt.minZ + topSt.maxZ) * 0.5).toFixed(3));
-    const topY = Number(Math.max(profile.baseElevation + 2.4, profile.roofElevation - 0.4).toFixed(3));
+    const shaftZ = Number(Math.min(topSt.maxZ - 0.55, Math.max(topSt.minZ + 0.55, topSt.maxZ - 0.9)).toFixed(3));
+    const defaultShaftX = Math.max(topSt.minX + 0.6, topSt.maxX - 0.9);
+    const stairHitsDefault = placedStairs.some(
+      (ps) => defaultShaftX > ps.bboxMinX - 0.4 && defaultShaftX < ps.bboxMaxX + 0.4 && shaftZ > ps.bboxMinZ - 0.4 && shaftZ < ps.bboxMaxZ + 0.4
+    );
+    const shaftX = Number((stairHitsDefault ? Math.min(topSt.maxX - 0.6, topSt.minX + 0.9) : defaultShaftX).toFixed(3));
+    const topY = Number(Math.max(profile.baseElevation + 2.0, profile.roofElevation - 0.45).toFixed(3));
     archElements.push(
       {
         id: `${stamp}_RISER_HVAC`,
@@ -1596,26 +1746,31 @@ export function generateParametricBuilding(
       occupancy: d.occupancy,
     });
 
-    // Stair core flight between levels (LOD 300+)
+    // Stair core flight strictly fitted inside the rear-east bay (LOD 300+)
     if (targetLod >= 300 && stories > 1 && iy < stories) {
-      archElements.push({
-        id: `P_${stamp}_STAIR_${iy}`,
-        kind: 'stair',
-        name: `Core Stair L${iy}→L${iy + 1}`,
-        storeyElevation: elev,
-        stairOrigin: { x: Math.max(0.6, totalX - bayW * 0.8), z: 0.6 },
-        stairWidth: 1.2,
-        stairRise: storyH,
-        stairRun: Math.max(2.8, bayD * 0.65),
-        stairShape: iy % 2 === 0 ? 'straight' : 'u-shape',
-        stairAngleDeg: 0,
-      });
+      const bayStair =
+        placeStairInBounds(iy % 2 === 0 ? 'straight' : 'u-shape', Math.max(0, totalX - bayW), totalX, 0, bayD, 0.35) ||
+        placeStairInBounds('straight', 0, totalX, 0, totalZ, 0.35);
+      if (bayStair) {
+        archElements.push({
+          id: `P_${stamp}_STAIR_${iy}`,
+          kind: 'stair',
+          name: `Core Stair L${iy}→L${iy + 1}`,
+          storeyElevation: elev,
+          stairOrigin: bayStair.origin,
+          stairWidth: bayStair.width,
+          stairRise: storyH,
+          stairRun: bayStair.run,
+          stairShape: bayStair.shape,
+          stairAngleDeg: bayStair.angleDeg,
+        });
+      }
     }
 
     // Horizontal per-floor MEP mains & diffusers (LOD 350+)
     if (targetLod >= 350) {
       const midZ = totalZ * 0.5;
-      const runY = Number((elev + Math.max(2.35, storyH - 0.6)).toFixed(3));
+      const runY = Number((elev + Math.min(storyH - 0.5, Math.max(1.85, storyH - 0.6))).toFixed(3));
       const xMin = 0.6;
       const xMax = Math.max(1.6, totalX - 0.6);
       const isHeavyMep = preset === 'data_center_g4' || preset === 'hospital_g6' || preset === 'mall_retail_g4' || preset === 'airport_terminal_shell';
@@ -1850,12 +2005,12 @@ export function runBimScriptCommands(rawJson: string): ScriptExecutionLog {
         kind: 'stair',
         name: String(c.name || `Script Stair ${idx + 1}`),
         storeyElevation: elev,
-        stairOrigin: { x: Number(org.x ?? 1), z: Number(org.z ?? 1) },
-        stairWidth: Math.max(0.8, Number(c.width ?? 1.2)),
-        stairRise: Math.max(1.0, Number(c.rise ?? 3.2)),
-        stairRun: Math.max(2.0, Number(c.run ?? 4.0)),
+        stairOrigin: { x: Number(org.x ?? 1) || 0, z: Number(org.z ?? 1) || 0 },
+        stairWidth: Math.max(0.75, Number(c.width ?? 1.2) || 1.2),
+        stairRise: Math.max(1.0, Number(c.rise ?? 3.2) || 3.2),
+        stairRun: Math.max(1.5, Number(c.run ?? 3.6) || 3.6),
         stairShape: c.shape === 'l-shape' || c.shape === 'u-shape' ? c.shape : 'straight',
-        stairAngleDeg: Number(c.angleDeg ?? 0),
+        stairAngleDeg: Number(c.angleDeg ?? 0) || 0,
       });
       messages.push(`[#${idx + 1}] Added stair '${id}'.`);
     } else if (op === 'add_pile') {
@@ -1907,6 +2062,88 @@ export function runBimScriptCommands(rawJson: string): ScriptExecutionLog {
   });
 
   return { ok: true, messages, addedArchElements, clearedArch };
+}
+
+export function buildSampleBimScript(profile?: DetectedBuildingProfile | null): string {
+  if (!profile || !profile.hasModel) return SAMPLE_BIM_SCRIPT;
+  const st0 = profile.storeys[0];
+  const minX = st0 ? st0.minX : profile.minX;
+  const maxX = st0 ? st0.maxX : profile.maxX;
+  const minZ = st0 ? st0.minZ : profile.minZ;
+  const maxZ = st0 ? st0.maxZ : profile.maxZ;
+  const elev = profile.baseElevation;
+  const h = st0 ? st0.height : profile.avgStoryHeight;
+  const wallH = Number(Math.max(2.0, h - 0.2).toFixed(2));
+  const midX = Number(((minX + maxX) * 0.5).toFixed(2));
+  const midZ = Number(((minZ + maxZ) * 0.5).toFixed(2));
+  const runY = Number((elev + Math.min(h - 0.5, Math.max(1.85, h - 0.6))).toFixed(2));
+  const st =
+    placeStairInBounds('u-shape', midX, maxX, minZ, maxZ, 0.35) ||
+    placeStairInBounds('straight', minX, maxX, minZ, maxZ, 0.35);
+  const topSt = profile.storeys[profile.storeys.length - 1] || st0;
+  const cmds: Record<string, unknown>[] = [
+    {
+      cmd: 'add_wall',
+      name: 'Partition Wall P1',
+      elevation: elev,
+      start: { x: midX, z: Number((minZ + 0.2).toFixed(2)) },
+      end: { x: midX, z: Number((maxZ - 0.2).toFixed(2)) },
+      height: wallH,
+      thickness: 0.15,
+    },
+    {
+      cmd: 'add_space',
+      name: 'Conference Room',
+      elevation: elev,
+      min: { x: Number((minX + 0.2).toFixed(2)), z: Number((minZ + 0.2).toFixed(2)) },
+      max: { x: Number(Math.max(minX + 0.6, midX - 0.1).toFixed(2)), z: Number((maxZ - 0.2).toFixed(2)) },
+      height: wallH,
+      occupancy: 'Assembly',
+    },
+  ];
+  if (st) {
+    cmds.push({
+      cmd: 'add_stair',
+      name: 'Core Stair',
+      elevation: elev,
+      origin: st.origin,
+      width: st.width,
+      rise: Number(h.toFixed(2)),
+      run: st.run,
+      shape: st.shape,
+      angleDeg: st.angleDeg,
+    });
+  }
+  cmds.push(
+    {
+      cmd: 'add_roof',
+      name: 'Overhang Gable Roof',
+      elevation: profile.roofElevation,
+      min: { x: topSt.minX, z: topSt.minZ },
+      max: { x: topSt.maxX, z: topSt.maxZ },
+      style: 'gable',
+      pitchHeight: 1.8,
+      overhang: 0.5,
+    },
+    {
+      cmd: 'add_duct',
+      name: 'Main Supply Duct',
+      elevation: elev,
+      start: { x: Number((minX + 0.4).toFixed(2)), y: runY, z: midZ },
+      end: { x: Number(Math.max(minX + 1.0, maxX - 0.4).toFixed(2)), y: runY, z: midZ },
+      width: 0.5,
+      height: 0.28,
+    },
+    {
+      cmd: 'add_pipe',
+      name: 'Fire Sprinkler Main',
+      elevation: elev,
+      start: { x: Number((minX + 0.4).toFixed(2)), y: Number((runY - 0.22).toFixed(2)), z: Number(Math.min(maxZ - 0.4, midZ + 0.6).toFixed(2)) },
+      end: { x: Number(Math.max(minX + 1.0, maxX - 0.4).toFixed(2)), y: Number((runY - 0.22).toFixed(2)), z: Number(Math.min(maxZ - 0.4, midZ + 0.6).toFixed(2)) },
+      diameter: 0.12,
+    }
+  );
+  return JSON.stringify(cmds, null, 2);
 }
 
 export const SAMPLE_BIM_SCRIPT = JSON.stringify(

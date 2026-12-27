@@ -88,6 +88,81 @@ export function getStoreyColor(index: number): string {
   return STOREY_PALETTE[Math.abs(index) % STOREY_PALETTE.length];
 }
 
+export interface StairFootprintSpec {
+  width: number;
+  run: number;
+  flightRun: number;
+  landingLen: number;
+  landingDepthZ: number;
+  gapZ: number;
+  totalX: number;
+  totalZ: number;
+}
+
+/**
+ * Single source of truth for local stair footprint geometry shared across
+ * parametric placement, BIM bounding boxes / clash checks, and 3D rendering.
+ */
+export function computeStairFootprint(
+  shape: 'straight' | 'l-shape' | 'u-shape',
+  rawWidth: number,
+  rawRun: number
+): StairFootprintSpec {
+  const width = Math.max(0.75, rawWidth);
+  const run = Math.max(1.5, rawRun);
+  if (shape === 'u-shape') {
+    const landingLen = Math.min(Math.max(0.75, width * 0.85), Math.max(0.75, run * 0.36));
+    const flightRun = Math.max(0.75, run - landingLen);
+    const gapZ = Math.min(0.18, width * 0.15);
+    const totalZ = width * 2 + gapZ;
+    return { width, run, flightRun, landingLen, landingDepthZ: totalZ, gapZ, totalX: flightRun + landingLen, totalZ };
+  }
+  if (shape === 'l-shape') {
+    const landingLen = Math.min(width, Math.max(0.75, run * 0.42));
+    const flightRun = Math.max(0.75, run - landingLen);
+    return { width, run, flightRun, landingLen, landingDepthZ: landingLen, gapZ: 0, totalX: flightRun + landingLen, totalZ: landingLen + flightRun };
+  }
+  return { width, run, flightRun: run, landingLen: 0, landingDepthZ: width, gapZ: 0, totalX: run, totalZ: width };
+}
+
+export function computeStairRotatedBbox(
+  origin: { x: number; z: number },
+  baseY: number,
+  rise: number,
+  shape: 'straight' | 'l-shape' | 'u-shape',
+  rawWidth: number,
+  rawRun: number,
+  angleDeg = 0
+): { bbox: Aabb3; spec: StairFootprintSpec } {
+  const spec = computeStairFootprint(shape, rawWidth, rawRun);
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  // Matches Three.js rotation.y = rad: (x', z') = (x*cos + z*sin, -x*sin + z*cos)
+  const corners: Array<[number, number]> = [
+    [0, 0],
+    [spec.totalX, 0],
+    [spec.totalX, spec.totalZ],
+    [0, spec.totalZ],
+  ];
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [lx, lz] of corners) {
+    const wx = origin.x + lx * c + lz * s;
+    const wz = origin.z - lx * s + lz * c;
+    if (wx < minX) minX = wx;
+    if (wx > maxX) maxX = wx;
+    if (wz < minZ) minZ = wz;
+    if (wz > maxZ) maxZ = wz;
+  }
+  return {
+    spec,
+    bbox: {
+      min: { x: minX, y: baseY, z: minZ },
+      max: { x: maxX, y: baseY + rise, z: maxZ },
+    },
+  };
+}
+
 export function polygonAreaXZ(pts: Array<{ x: number; z: number }>): number {
   if (pts.length < 3) return 0;
   let s = 0;
@@ -1001,18 +1076,23 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       storey.elementIds.push(el.id);
       elements.push(el);
     } else if (a.kind === 'stair' && a.stairOrigin) {
-      const w = Math.max(0.8, a.stairWidth ?? 1.2);
-      const rise = Math.max(1.0, a.stairRise ?? storey.height ?? 3.2);
-      const run = Math.max(2.0, a.stairRun ?? 3.6);
       const shape = a.stairShape ?? 'straight';
+      const rise = Math.max(1.0, a.stairRise ?? storey.height ?? 3.2);
+      const angleDeg = a.stairAngleDeg ?? 0;
+      const { spec, bbox } = computeStairRotatedBbox(
+        a.stairOrigin,
+        a.storeyElevation,
+        rise,
+        shape,
+        a.stairWidth ?? 1.2,
+        a.stairRun ?? 3.6,
+        angleDeg
+      );
+      const w = spec.width;
+      const run = spec.run;
       const numRisers = Math.max(6, Math.round(rise / 0.17));
       const riserMm = Math.round((rise / numRisers) * 1000);
       const treadMm = Math.round((run / Math.max(1, numRisers - 1)) * 1000);
-      const footprintZ = shape === 'u-shape' ? w * 2 + 0.2 : w;
-      const bbox: Aabb3 = {
-        min: { x: a.stairOrigin.x, y: a.storeyElevation, z: a.stairOrigin.z },
-        max: { x: a.stairOrigin.x + run, y: a.storeyElevation + rise, z: a.stairOrigin.z + footprintZ },
-      };
       const vol = w * Math.hypot(rise, run) * 0.18;
       const el: BimElement = {
         id: `BIM_${a.id}`,
@@ -1034,7 +1114,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         stairRise: rise,
         stairRun: run,
         stairShape: shape,
-        stairAngleDeg: a.stairAngleDeg ?? 0,
+        stairAngleDeg: angleDeg,
         bbox,
         centroid: bboxCentroid(bbox),
         loadBearing: true,

@@ -14,7 +14,7 @@ import type {
   BimViewPreset,
   Vec3,
 } from '../bim/types';
-import { CATEGORY_COLORS, getStoreyColor } from '../bim/modelBuilder';
+import { CATEGORY_COLORS, computeStairFootprint, getStoreyColor } from '../bim/modelBuilder';
 
 export interface BimFocusRequest {
   id: number;
@@ -880,9 +880,10 @@ export default function BimViewport3D({
 
         // Steel column base plate + 4 anchor bolts detail (LOD 400 or Conn toggle)
         if (targetLod >= 300 && connActive && el.category === 'IfcColumn' && el.materialType === 'Steel' && Math.min(el.start.y, el.end.y) <= 0.05) {
-          const bpW = (el.profile?.width ?? 0.25) + 0.16;
-          const bpD = (el.profile?.depth ?? 0.3) + 0.18;
-          const bpGeo = new THREE.BoxGeometry(bpW, 0.025, bpD);
+          // Local column basis puts depth along ey (-X) and width along ez (+Z)
+          const bpX = (el.profile?.depth ?? 0.3) + 0.18;
+          const bpZ = (el.profile?.width ?? 0.25) + 0.16;
+          const bpGeo = new THREE.BoxGeometry(bpX, 0.025, bpZ);
           const bpMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.7, roughness: 0.35, clippingPlanes: planes });
           const bp = new THREE.Mesh(bpGeo, bpMat);
           const bx = el.start.y <= el.end.y ? el.start.x : el.end.x;
@@ -891,10 +892,10 @@ export default function BimViewport3D({
           const boltGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.055, 8);
           const boltMat = new THREE.MeshStandardMaterial({ color: '#e11d48', metalness: 0.5, roughness: 0.4, clippingPlanes: planes });
           [
-            [-bpW * 0.36, -bpD * 0.36],
-            [bpW * 0.36, -bpD * 0.36],
-            [-bpW * 0.36, bpD * 0.36],
-            [bpW * 0.36, bpD * 0.36],
+            [-bpX * 0.36, -bpZ * 0.36],
+            [bpX * 0.36, -bpZ * 0.36],
+            [-bpX * 0.36, bpZ * 0.36],
+            [bpX * 0.36, bpZ * 0.36],
           ].forEach(([ox, oz]) => {
             const bolt = new THREE.Mesh(boltGeo, boltMat);
             bolt.position.set(ox, 0.03, oz);
@@ -922,42 +923,77 @@ export default function BimViewport3D({
           });
         }
 
-        // 3D Rebar cage preview inside RC Columns & Beams
-        if (showRebar && el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam')) {
-          const rW = Math.max(0.08, (el.profile?.width ?? 0.3) - 0.08);
-          const rH = Math.max(0.08, (el.profile?.depth ?? 0.4) - 0.08);
-          const barGeo = new THREE.CylinderGeometry(0.01, 0.01, Math.max(0.1, len - 0.06), 6);
+        // 3D Rebar cage preview strictly confined inside RC Columns & Beams (supports Circular & thin members)
+        if (showRebar && el.materialType === 'Concrete' && (el.category === 'IfcColumn' || el.category === 'IfcBeam') && len > 0.08) {
+          const profW = Math.max(0.06, el.profile?.width ?? 0.3);
+          const profH = Math.max(0.06, el.profile?.depth ?? 0.4);
+          const isCirc = el.profile?.shape === 'Circular';
+          const cov = Math.min(0.04, profW * 0.18, profH * 0.18);
+          const barR = Math.min(0.01, cov * 0.35);
+          const barLen = Math.max(0.02, len - 2 * cov);
+          const barGeo = new THREE.CylinderGeometry(barR, barR, barLen, 6);
           barGeo.rotateX(Math.PI / 2);
           const barMat = new THREE.MeshBasicMaterial({ color: '#b91c1c', clippingPlanes: planes });
           const cage = new THREE.Group();
           const bMat = new THREE.Matrix4().makeBasis(ey, ez, ex);
           cage.quaternion.setFromRotationMatrix(bMat);
           cage.position.set(el.start.x, el.start.y + explodeY, el.start.z);
-          [
-            [-rH * 0.5, -rW * 0.5],
-            [rH * 0.5, -rW * 0.5],
-            [rH * 0.5, rW * 0.5],
-            [-rH * 0.5, rW * 0.5],
-          ].forEach(([cx, cy]) => {
-            const bar = new THREE.Mesh(barGeo, barMat);
-            bar.position.set(cx, cy, len * 0.5);
-            cage.add(bar);
-          });
           const hoopMat = new THREE.LineBasicMaterial({ color: '#0f766e', clippingPlanes: planes });
-          const spacing = el.category === 'IfcColumn' ? 0.22 : 0.2;
-          const nHoops = Math.min(28, Math.max(2, Math.floor(len / spacing)));
-          const ptsHoop = [
-            new THREE.Vector3(-rH * 0.5, -rW * 0.5, 0),
-            new THREE.Vector3(rH * 0.5, -rW * 0.5, 0),
-            new THREE.Vector3(rH * 0.5, rW * 0.5, 0),
-            new THREE.Vector3(-rH * 0.5, rW * 0.5, 0),
-            new THREE.Vector3(-rH * 0.5, -rW * 0.5, 0),
-          ];
-          const hoopGeo = new THREE.BufferGeometry().setFromPoints(ptsHoop);
-          for (let hIdx = 0; hIdx <= nHoops; hIdx++) {
-            const loop = new THREE.Line(hoopGeo, hoopMat);
-            loop.position.z = 0.04 + (hIdx / Math.max(1, nHoops)) * Math.max(0.05, len - 0.08);
-            cage.add(loop);
+
+          if (isCirc) {
+            const rCage = Math.max(0.015, profH * 0.5 - cov);
+            const nBars = 6;
+            for (let bi = 0; bi < nBars; bi++) {
+              const ang = (bi * Math.PI * 2) / nBars;
+              const bar = new THREE.Mesh(barGeo, barMat);
+              bar.position.set(Math.cos(ang) * rCage, Math.sin(ang) * rCage, len * 0.5);
+              cage.add(bar);
+            }
+            if (len >= 0.12) {
+              const spacing = el.category === 'IfcColumn' ? 0.22 : 0.2;
+              const nHoops = Math.min(28, Math.max(2, Math.floor(len / spacing)));
+              const ptsCirc: THREE.Vector3[] = [];
+              for (let s = 0; s <= 18; s++) {
+                const a = (s / 18) * Math.PI * 2;
+                ptsCirc.push(new THREE.Vector3(Math.cos(a) * rCage, Math.sin(a) * rCage, 0));
+              }
+              const hoopGeo = new THREE.BufferGeometry().setFromPoints(ptsCirc);
+              for (let hIdx = 0; hIdx <= nHoops; hIdx++) {
+                const loop = new THREE.Line(hoopGeo, hoopMat);
+                loop.position.z = cov + (hIdx / Math.max(1, nHoops)) * Math.max(0.02, len - 2 * cov);
+                cage.add(loop);
+              }
+            }
+          } else {
+            const rW = Math.max(0.02, profW - 2 * cov);
+            const rH = Math.max(0.02, profH - 2 * cov);
+            [
+              [-rH * 0.5, -rW * 0.5],
+              [rH * 0.5, -rW * 0.5],
+              [rH * 0.5, rW * 0.5],
+              [-rH * 0.5, rW * 0.5],
+            ].forEach(([cx, cy]) => {
+              const bar = new THREE.Mesh(barGeo, barMat);
+              bar.position.set(cx, cy, len * 0.5);
+              cage.add(bar);
+            });
+            if (len >= 0.12) {
+              const spacing = el.category === 'IfcColumn' ? 0.22 : 0.2;
+              const nHoops = Math.min(28, Math.max(2, Math.floor(len / spacing)));
+              const ptsHoop = [
+                new THREE.Vector3(-rH * 0.5, -rW * 0.5, 0),
+                new THREE.Vector3(rH * 0.5, -rW * 0.5, 0),
+                new THREE.Vector3(rH * 0.5, rW * 0.5, 0),
+                new THREE.Vector3(-rH * 0.5, rW * 0.5, 0),
+                new THREE.Vector3(-rH * 0.5, -rW * 0.5, 0),
+              ];
+              const hoopGeo = new THREE.BufferGeometry().setFromPoints(ptsHoop);
+              for (let hIdx = 0; hIdx <= nHoops; hIdx++) {
+                const loop = new THREE.Line(hoopGeo, hoopMat);
+                loop.position.z = cov + (hIdx / Math.max(1, nHoops)) * Math.max(0.02, len - 2 * cov);
+                cage.add(loop);
+              }
+            }
           }
           group.add(cage);
         }
@@ -976,18 +1012,69 @@ export default function BimViewport3D({
         mesh.position.set(0, el.bbox.min.y + explodeY, 0);
         addEdgeOverlay(geom, mesh);
 
-        // LOD 400 slab rebar mesh preview when Rebar toggle is active
+        // LOD 400 slab rebar mesh preview clipped strictly inside polygonXZ (no bars floating outside L-shaped/skewed slabs)
         if (showRebar && el.materialType === 'Concrete') {
           const rMat = new THREE.LineBasicMaterial({ color: '#b91c1c', clippingPlanes: planes });
           const midY = el.bbox.min.y + thickness * 0.5 + explodeY;
+          const poly = el.polygonXZ;
+          const pointInPolyXZ = (px: number, pz: number) => {
+            let inside = false;
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const xi = poly[i].x, zi = poly[i].z;
+              const xj = poly[j].x, zj = poly[j].z;
+              const intersect = (zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+              if (intersect) inside = !inside;
+            }
+            return inside;
+          };
+          const clipLineX = (rx: number): Array<[number, number]> => {
+            const zs: number[] = [];
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const ax = poly[i].x, az = poly[i].z, bx = poly[j].x, bz = poly[j].z;
+              if ((ax <= rx && bx > rx) || (bx <= rx && ax > rx)) {
+                const t = (rx - ax) / (bx - ax);
+                zs.push(az + t * (bz - az));
+              }
+            }
+            zs.sort((a, b) => a - b);
+            const segs: Array<[number, number]> = [];
+            for (let k = 0; k + 1 < zs.length; k += 2) {
+              const a = zs[k] + 0.05;
+              const b = zs[k + 1] - 0.05;
+              if (b > a && pointInPolyXZ(rx, (a + b) * 0.5)) segs.push([a, b]);
+            }
+            return segs;
+          };
+          const clipLineZ = (rz: number): Array<[number, number]> => {
+            const xs: number[] = [];
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const ax = poly[i].x, az = poly[i].z, bx = poly[j].x, bz = poly[j].z;
+              if ((az <= rz && bz > rz) || (bz <= rz && az > rz)) {
+                const t = (rz - az) / (bz - az);
+                xs.push(ax + t * (bx - ax));
+              }
+            }
+            xs.sort((a, b) => a - b);
+            const segs: Array<[number, number]> = [];
+            for (let k = 0; k + 1 < xs.length; k += 2) {
+              const a = xs[k] + 0.05;
+              const b = xs[k + 1] - 0.05;
+              if (b > a && pointInPolyXZ((a + b) * 0.5, rz)) segs.push([a, b]);
+            }
+            return segs;
+          };
           const x0 = el.bbox.min.x + 0.06;
           const x1 = el.bbox.max.x - 0.06;
           const z0 = el.bbox.min.z + 0.06;
           const z1 = el.bbox.max.z - 0.06;
           const linePts: THREE.Vector3[] = [];
           const step = 0.45;
-          for (let rx = x0; rx <= x1; rx += step) linePts.push(new THREE.Vector3(rx, midY, z0), new THREE.Vector3(rx, midY, z1));
-          for (let rz = z0; rz <= z1; rz += step) linePts.push(new THREE.Vector3(x0, midY, rz), new THREE.Vector3(x1, midY, rz));
+          for (let rx = x0; rx <= x1; rx += step) {
+            for (const [za, zb] of clipLineX(rx)) linePts.push(new THREE.Vector3(rx, midY, za), new THREE.Vector3(rx, midY, zb));
+          }
+          for (let rz = z0; rz <= z1; rz += step) {
+            for (const [xa, xb] of clipLineZ(rz)) linePts.push(new THREE.Vector3(xa, midY, rz), new THREE.Vector3(xb, midY, rz));
+          }
           if (linePts.length >= 2) {
             group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(linePts), rMat));
           }
@@ -1144,10 +1231,11 @@ export default function BimViewport3D({
           addEdgeOverlay(geom, mesh, '#0f172a', 0.45);
         }
       } else if (el.geomType === 'stair' && el.stairOrigin) {
-        const w = Math.max(0.8, el.stairWidth ?? 1.2);
-        const rise = Math.max(1.0, el.stairRise ?? 3.2);
-        const run = Math.max(2.0, el.stairRun ?? 3.6);
         const shape = el.stairShape ?? 'straight';
+        const fp = computeStairFootprint(shape, el.stairWidth ?? 1.2, el.stairRun ?? 3.6);
+        const w = fp.width;
+        const rise = Math.max(1.0, el.stairRise ?? 3.2);
+        const run = fp.run;
         const steps = Math.max(8, Math.round(rise / 0.18));
         const baseY = el.storeyElevation + explodeY;
         const containerGeom = new THREE.BoxGeometry(0.01, 0.01, 0.01);
@@ -1167,7 +1255,9 @@ export default function BimViewport3D({
         } else if (shape === 'u-shape') {
           const halfSteps = Math.ceil(steps / 2);
           const riserH = rise / steps;
-          const fRun = Math.max(1.2, run * 0.72);
+          const midRise = halfSteps * riserH;
+          const fRun = fp.flightRun;
+          const landLen = fp.landingLen;
           const treadD = fRun / halfSteps;
           for (let i = 0; i < halfSteps; i++) {
             const g = new THREE.BoxGeometry(treadD * 1.02, riserH * (i + 1), w);
@@ -1176,22 +1266,26 @@ export default function BimViewport3D({
             addEdgeOverlay(g, sm, '#334155', 0.4);
             mesh.add(sm);
           }
-          const landG = new THREE.BoxGeometry(Math.max(1.0, run - fRun), 0.18, w * 2 + 0.2);
+          const landG = new THREE.BoxGeometry(landLen, 0.18, fp.landingDepthZ);
           const land = new THREE.Mesh(landG, mat);
-          land.position.set(fRun + (run - fRun) * 0.5, rise * 0.5 - 0.09, w + 0.1);
+          land.position.set(fRun + landLen * 0.5, midRise - 0.09, fp.landingDepthZ * 0.5);
           addEdgeOverlay(landG, land, '#334155', 0.45);
           mesh.add(land);
-          for (let i = 0; i < steps - halfSteps; i++) {
-            const g = new THREE.BoxGeometry(treadD * 1.02, riserH, w);
+          const rem = steps - halfSteps;
+          const treadD2 = fRun / Math.max(1, rem);
+          for (let i = 0; i < rem; i++) {
+            const g = new THREE.BoxGeometry(treadD2 * 1.02, riserH, w);
             const sm = new THREE.Mesh(g, mat);
-            sm.position.set(fRun - i * treadD - treadD * 0.5, rise * 0.5 + (i + 0.5) * riserH, w * 1.5 + 0.2);
+            sm.position.set(fRun - i * treadD2 - treadD2 * 0.5, midRise + (i + 0.5) * riserH, w + fp.gapZ + w * 0.5);
             addEdgeOverlay(g, sm, '#334155', 0.4);
             mesh.add(sm);
           }
         } else if (shape === 'l-shape') {
           const halfSteps = Math.ceil(steps / 2);
           const riserH = rise / steps;
-          const fRun = Math.max(1.2, run * 0.6);
+          const midRise = halfSteps * riserH;
+          const fRun = fp.flightRun;
+          const landSize = fp.landingLen;
           const treadD = fRun / halfSteps;
           for (let i = 0; i < halfSteps; i++) {
             const g = new THREE.BoxGeometry(treadD * 1.02, riserH * (i + 1), w);
@@ -1200,16 +1294,17 @@ export default function BimViewport3D({
             addEdgeOverlay(g, sm, '#334155', 0.4);
             mesh.add(sm);
           }
-          const landG = new THREE.BoxGeometry(w, 0.18, w);
+          const landG = new THREE.BoxGeometry(landSize, 0.18, landSize);
           const land = new THREE.Mesh(landG, mat);
-          land.position.set(fRun + w * 0.5, rise * 0.5 - 0.09, w * 0.5);
+          land.position.set(fRun + landSize * 0.5, midRise - 0.09, landSize * 0.5);
           addEdgeOverlay(landG, land, '#334155', 0.45);
           mesh.add(land);
           const rem = steps - halfSteps;
+          const treadD2 = fRun / Math.max(1, rem);
           for (let i = 0; i < rem; i++) {
-            const g = new THREE.BoxGeometry(w, riserH, treadD * 1.02);
+            const g = new THREE.BoxGeometry(landSize, riserH, treadD2 * 1.02);
             const sm = new THREE.Mesh(g, mat);
-            sm.position.set(fRun + w * 0.5, rise * 0.5 + (i + 0.5) * riserH, w + i * treadD + treadD * 0.5);
+            sm.position.set(fRun + landSize * 0.5, midRise + (i + 0.5) * riserH, landSize + i * treadD2 + treadD2 * 0.5);
             addEdgeOverlay(g, sm, '#334155', 0.4);
             mesh.add(sm);
           }
@@ -1265,16 +1360,24 @@ export default function BimViewport3D({
             mesh.add(fl);
           }
           if (!isVertRun) {
-            const hangerCount = Math.min(6, Math.max(2, Math.floor(len / 2.6)));
-            const rodGeo = new THREE.CylinderGeometry(0.01, 0.01, 0.48, 6);
-            for (let hi = 1; hi <= hangerCount; hi++) {
-              const frac = hi / (hangerCount + 1);
-              const hx = el.start.x + (el.end.x - el.start.x) * frac;
-              const hy = el.start.y + (el.end.y - el.start.y) * frac + explodeY;
-              const hz = el.start.z + (el.end.z - el.start.z) * frac;
-              const rod = new THREE.Mesh(rodGeo, hwMat);
-              rod.position.set(hx, hy + 0.28, hz);
-              group.add(rod);
+            const halfH = isPipe ? (el.mepDiameter ?? 0.12) * 0.5 : (el.mepHeight ?? 0.25) * 0.5;
+            const nextStorey = model.storeys.find((s) => s.elevation > el.start!.y + 0.15);
+            const soffitY = nextStorey ? nextStorey.elevation - 0.18 + explodeY : null;
+            const baseRodBaseY = el.start.y + halfH + explodeY;
+            const maxClear = soffitY !== null ? soffitY - baseRodBaseY : 0;
+            if (maxClear >= 0.08) {
+              const rodLen = Math.min(0.45, maxClear);
+              const hangerCount = Math.min(6, Math.max(2, Math.floor(len / 2.6)));
+              const rodGeo = new THREE.CylinderGeometry(0.01, 0.01, rodLen, 6);
+              for (let hi = 1; hi <= hangerCount; hi++) {
+                const frac = hi / (hangerCount + 1);
+                const hx = el.start.x + (el.end.x - el.start.x) * frac;
+                const hy = el.start.y + (el.end.y - el.start.y) * frac + halfH + explodeY;
+                const hz = el.start.z + (el.end.z - el.start.z) * frac;
+                const rod = new THREE.Mesh(rodGeo, hwMat);
+                rod.position.set(hx, hy + rodLen * 0.5, hz);
+                group.add(rod);
+              }
             }
           }
         }
