@@ -62,7 +62,7 @@ export function generateLateralCoreAndOutriggers(params: {
   // Choose IS 16700 realistic shear wall thickness scaled by height
   const wallThicknessMm =
     params.wallThicknessMm ??
-    (totalHeightM > 250 ? 900 : totalHeightM > 150 ? 700 : totalHeightM > 80 ? 500 : totalHeightM > 40 ? 350 : 250);
+    (totalHeightM > 250 ? 1100 : totalHeightM > 200 ? 900 : totalHeightM > 150 ? 750 : totalHeightM > 80 ? 500 : totalHeightM > 40 ? 350 : 250);
   const tWallM = wallThicknessMm / 1000;
 
   const is3D = new Set(joints.map((j) => Number((j.z || 0).toFixed(2)))).size > 1;
@@ -87,73 +87,57 @@ export function generateLateralCoreAndOutriggers(params: {
     midZ: number;
   }
 
-  const findJointAt = (levelIdx: number, x: number, z: number): Joint | undefined =>
-    jointsAtLevel[levelIdx].find((j) => Math.abs(j.x - x) < 0.05 && Math.abs((j.z || 0) - z) < 0.05);
-
-  // Detect continuous bay spans (x1,z1)-(x2,z2) from existing beams
-  const beamBayKeys = new Set<string>();
+  // Map each horizontal frame bay directly from Beam/Column connectivity so both orthogonal
+  // AND skewed/non-orthogonal/radial/arbitrary irregular buildings receive balanced cores & outriggers.
   const allBaysByStory: WallBayCandidate[][] = Array.from({ length: numStories }, () => []);
+  const levelIdxOf = (y: number): number => {
+    for (let i = 0; i < levels.length; i++) {
+      if (Math.abs(levels[i] - y) < 0.05) return i;
+    }
+    return -1;
+  };
+  const colDownMap = new Map<string, Joint>(); // upperJointId -> lowerJoint at level s-1
+  for (const f of baseFrames) {
+    if (f.type !== 'Column') continue;
+    const nI = jointById.get(f.nodeI);
+    const nJ = jointById.get(f.nodeJ);
+    if (!nI || !nJ) continue;
+    const li = levelIdxOf(nI.y);
+    const lj = levelIdxOf(nJ.y);
+    if (li >= 0 && lj === li + 1) colDownMap.set(nJ.id, nI);
+    else if (lj >= 0 && li === lj + 1) colDownMap.set(nI.id, nJ);
+  }
 
-  for (let s = 0; s < numStories; s++) {
+  for (const f of baseFrames) {
+    if (f.type !== 'Beam') continue;
+    const tI = jointById.get(f.nodeI);
+    const tJ = jointById.get(f.nodeJ);
+    if (!tI || !tJ) continue;
+    const li = levelIdxOf(tI.y);
+    const lj = levelIdxOf(tJ.y);
+    if (li < 1 || li !== lj) continue;
+    const s = li - 1;
+    const bI = colDownMap.get(tI.id);
+    const bJ = colDownMap.get(tJ.id);
+    if (!bI || !bJ) continue;
+    const dx = tJ.x - tI.x;
+    const dz = (tJ.z || 0) - (tI.z || 0);
+    const bayLenM = Math.hypot(dx, dz);
+    if (bayLenM < 0.5) continue;
+    const dir: 'X' | 'Z' = !is3D || Math.abs(dx) >= Math.abs(dz) ? 'X' : 'Z';
     const hStory = Math.max(0.5, levels[s + 1] - levels[s]);
-    const upperJoints = jointsAtLevel[s + 1];
-    // Sort unique X and Z lines present at storey s+1
-    const xs = Array.from(new Set(upperJoints.map((j) => Number(j.x.toFixed(2))))).sort((a, b) => a - b);
-    const zs = Array.from(new Set(upperJoints.map((j) => Number((j.z || 0).toFixed(2))))).sort((a, b) => a - b);
-
-    // X-direction bays (constant z, adjacent x)
-    for (const z of zs) {
-      for (let xi = 0; xi < xs.length - 1; xi++) {
-        const bI = findJointAt(s, xs[xi], z);
-        const bJ = findJointAt(s, xs[xi + 1], z);
-        const tI = findJointAt(s + 1, xs[xi], z);
-        const tJ = findJointAt(s + 1, xs[xi + 1], z);
-        if (!bI || !bJ || !tI || !tJ) continue;
-        const bayLenM = Math.hypot(bJ.x - bI.x, (bJ.z || 0) - (bI.z || 0));
-        if (bayLenM < 0.5) continue;
-        allBaysByStory[s].push({
-          storyIdx: s,
-          dir: 'X',
-          bI,
-          bJ,
-          tI,
-          tJ,
-          bayLenM,
-          storyHM: hStory,
-          midX: 0.5 * (bI.x + bJ.x),
-          midZ: z,
-        });
-        beamBayKeys.add(`X_${xs[xi].toFixed(2)}_${xs[xi + 1].toFixed(2)}_${z.toFixed(2)}`);
-      }
-    }
-
-    // Z-direction bays (constant x, adjacent z)
-    if (is3D) {
-      for (const x of xs) {
-        for (let zi = 0; zi < zs.length - 1; zi++) {
-          const bI = findJointAt(s, x, zs[zi]);
-          const bJ = findJointAt(s, x, zs[zi + 1]);
-          const tI = findJointAt(s + 1, x, zs[zi]);
-          const tJ = findJointAt(s + 1, x, zs[zi + 1]);
-          if (!bI || !bJ || !tI || !tJ) continue;
-          const bayLenM = Math.hypot(bJ.x - bI.x, (bJ.z || 0) - (bI.z || 0));
-          if (bayLenM < 0.5) continue;
-          allBaysByStory[s].push({
-            storyIdx: s,
-            dir: 'Z',
-            bI,
-            bJ,
-            tI,
-            tJ,
-            bayLenM,
-            storyHM: hStory,
-            midX: x,
-            midZ: 0.5 * (zs[zi] + zs[zi + 1]),
-          });
-          beamBayKeys.add(`Z_${x.toFixed(2)}_${zs[zi].toFixed(2)}_${zs[zi + 1].toFixed(2)}`);
-        }
-      }
-    }
+    allBaysByStory[s].push({
+      storyIdx: s,
+      dir,
+      bI,
+      bJ,
+      tI,
+      tJ,
+      bayLenM,
+      storyHM: hStory,
+      midX: 0.5 * (tI.x + tJ.x),
+      midZ: 0.5 * ((tI.z || 0) + (tJ.z || 0)),
+    });
   }
 
   // Pick shear-wall bays on every storey (continuous core + outer balancing walls for torsion control!)
@@ -185,9 +169,10 @@ export function generateLateralCoreAndOutriggers(params: {
     if (xBays.length > 0) {
       const zMin = Math.min(...xBays.map((b) => b.midZ));
       const zMax = Math.max(...xBays.map((b) => b.midZ));
+      const zBand = Math.max(0.05, (zMax - zMin) * 0.25);
       const pickClosestX = (targetZ: number) =>
         xBays
-          .filter((b) => Math.abs(b.midZ - targetZ) < 0.05)
+          .filter((b) => Math.abs(b.midZ - targetZ) <= zBand)
           .sort((a, b) => Math.abs(a.midX - topCx) - Math.abs(b.midX - topCx))[0];
       if (addPerimeterBalancingWalls && Math.abs(zMax - zMin) > 0.5) {
         addBay(pickClosestX(zMin));
@@ -201,9 +186,10 @@ export function generateLateralCoreAndOutriggers(params: {
     if (zBays.length > 0) {
       const xMin = Math.min(...zBays.map((b) => b.midX));
       const xMax = Math.max(...zBays.map((b) => b.midX));
+      const xBand = Math.max(0.05, (xMax - xMin) * 0.25);
       const pickClosestZ = (targetX: number) =>
         zBays
-          .filter((b) => Math.abs(b.midX - targetX) < 0.05)
+          .filter((b) => Math.abs(b.midX - targetX) <= xBand)
           .sort((a, b) => Math.abs(a.midZ - topCz) - Math.abs(b.midZ - topCz))[0];
       if (addPerimeterBalancingWalls && Math.abs(xMax - xMin) > 0.5) {
         addBay(pickClosestZ(xMin));

@@ -94,11 +94,15 @@ export const INDIAN_RCC_BEAM_SIZES_MM: ReadonlyArray<readonly [number, number]> 
   [600, 1200],
   [600, 1500],
   [750, 1500],
-  // Transfer / outrigger beams (IS 16700:2017 tall concrete buildings)
+  // Transfer / outrigger / coupling beams (IS 16700:2017 tall concrete buildings)
   [750, 1800],
   [900, 1800],
   [900, 2000],
   [1000, 2000],
+  [1000, 2200],
+  [1200, 2400],
+  [1200, 2500],
+  [1400, 2800],
 ];
 
 /**
@@ -152,6 +156,8 @@ export const INDIAN_RCC_COLUMN_RECT_SIZES_MM: ReadonlyArray<readonly [number, nu
   [2200, 2200],
   [2200, 2500],
   [2500, 2500],
+  [2500, 3000],
+  [3000, 3000],
 ];
 
 /**
