@@ -1719,9 +1719,9 @@ export function PilePlanStudioView({
       </div>
 
       {/* ================= MAIN WORKSPACE ================= */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
         {/* -------- CENTER INTERACTIVE 2D PLAN / 3D STRATA VIEWPORT -------- */}
-        <div className="flex-1 flex flex-col min-w-0 relative bg-[#F8FAFC]">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 relative bg-[#F8FAFC]">
           <div ref={canvasWrapRef} className="flex-1 relative overflow-hidden">
             {viewMode === '3d' ? (
               <FoundationViewport3D
@@ -2434,7 +2434,7 @@ export function PilePlanStudioView({
         </div>
 
         {/* -------- RIGHT TASK & INSPECTOR DRAWER -------- */}
-        <div className="w-[380px] xl:w-[420px] flex-shrink-0 bg-white border-l border-[#D1D1D1] flex flex-col min-h-0">
+        <div className="w-full h-[46%] md:h-auto md:w-[310px] lg:w-[350px] xl:w-[400px] flex-shrink-0 bg-white border-t md:border-t-0 md:border-l border-[#D1D1D1] flex flex-col min-h-0">
           {/* Drawer Tabs */}
           <div className="grid grid-cols-5 border-b border-[#D1D1D1] bg-[#FAFAFA] flex-shrink-0">
             {(

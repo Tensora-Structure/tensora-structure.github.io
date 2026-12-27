@@ -952,7 +952,7 @@ export function PiledRaftView({
   };
 
   return (
-    <div className="flex h-full min-h-[680px] flex-col gap-2 bg-[#F3F3F3] p-2 text-slate-800">
+    <div className="flex min-h-full flex-col gap-2 bg-[#F3F3F3] p-2 text-slate-800">
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#D1D1D1] bg-white px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -1032,9 +1032,9 @@ export function PiledRaftView({
       </div>
 
       {/* Main 3-Column CAD Layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-[290px_minmax(0,1fr)_320px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 xl:grid-cols-[280px_minmax(0,1fr)_310px]">
         {/* LEFT CONTROLS */}
-        <div className="flex flex-col gap-2 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 lg:max-h-[calc(100vh-150px)]">
+        <div className="flex flex-col gap-2 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 xl:max-h-[calc(100dvh-160px)]">
           {/* Mat Geometry */}
           <div>
             <SectionHeading icon={Grid} title="Mat Geometry & Mesh" />
@@ -1894,7 +1894,7 @@ export function PiledRaftView({
         </div>
 
         {/* RIGHT RESULTS */}
-        <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 lg:max-h-[calc(100vh-150px)]">
+        <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 xl:max-h-[calc(100dvh-160px)]">
           {/* Load Share Bar + Equilibrium Closure */}
           <div>
             <SectionHeading
@@ -2475,7 +2475,7 @@ export function SlopedRetainingView({
   }, [slopedResult, sfColB, sfColH]);
 
   return (
-    <div className="flex h-full min-h-[680px] flex-col gap-2 bg-[#F3F3F3] p-2 text-slate-800">
+    <div className="flex min-h-full flex-col gap-2 bg-[#F3F3F3] p-2 text-slate-800">
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#D1D1D1] bg-white px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -2564,9 +2564,9 @@ export function SlopedRetainingView({
 
       {/* Mode Body */}
       {mode === 'sloped' ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-[280px_minmax(0,1fr)_320px]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 xl:grid-cols-[275px_minmax(0,1fr)_310px]">
           {/* Left: Sloped Inputs */}
-          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 lg:max-h-[calc(100vh-150px)]">
+          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 xl:max-h-[calc(100dvh-160px)]">
             <div>
               <SectionHeading icon={Grid} title="Frustum Geometry" />
               <div className="grid grid-cols-2 gap-1.5">
@@ -2852,7 +2852,7 @@ export function SlopedRetainingView({
           </div>
 
           {/* Right: Sloped Results */}
-          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 lg:max-h-[calc(100vh-150px)]">
+          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 xl:max-h-[calc(100dvh-160px)]">
             {/* Concrete Savings Card */}
             <div className="rounded border border-emerald-200 bg-emerald-50/70 p-2">
               <div className="flex items-center justify-between">
@@ -2939,9 +2939,9 @@ export function SlopedRetainingView({
         </div>
       ) : (
         /* Mode B: Cantilever Retaining Wall */
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-[290px_minmax(0,1fr)_330px]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 xl:grid-cols-[280px_minmax(0,1fr)_315px]">
           {/* Left: Retaining Wall Inputs */}
-          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 lg:max-h-[calc(100vh-150px)]">
+          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 xl:max-h-[calc(100dvh-160px)]">
             <div>
               <SectionHeading icon={Mountain} title="Wall & Base Geometry" />
               <div className="grid grid-cols-2 gap-1.5">
@@ -3342,7 +3342,7 @@ export function SlopedRetainingView({
           </div>
 
           {/* Right: Retaining Wall Stability Gauges, Members, Checks & BBS */}
-          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 lg:max-h-[calc(100vh-150px)]">
+          <div className="flex flex-col gap-2.5 overflow-y-auto rounded border border-[#D1D1D1] bg-white p-2.5 xl:max-h-[calc(100dvh-160px)]">
             <div>
               <SectionHeading icon={ShieldCheck} title="Stability FOS Gauges" />
               <div className="grid grid-cols-2 gap-1.5">

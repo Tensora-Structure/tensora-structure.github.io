@@ -2551,20 +2551,20 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   };
 
   return (
-    <div id="app-root-container" className="flex flex-col h-screen w-screen bg-[#F3F3F3] text-slate-800 overflow-hidden font-sans select-none text-[11px]">
+    <div id="app-root-container" className="flex flex-col h-dvh w-full bg-[#F3F3F3] text-slate-800 overflow-hidden font-sans select-none text-[11px]">
       {/* 1. WINDOWS CAD APPLICATION TITLE BAR & DECORATIVE MENU */}
-      <div id="desktop-title-bar" className="bg-[#004A99] text-white px-3 py-1.5 flex items-center justify-center select-none flex-shrink-0 text-sm font-bold tracking-wider relative">
-        <span>Tensora Structure</span>
+      <div id="desktop-title-bar" className="bg-[#004A99] text-white px-3 py-1.5 flex items-center justify-between gap-2 select-none flex-shrink-0 text-sm font-bold tracking-wider relative min-w-0">
+        <span className="truncate md:mx-auto">Tensora Structure</span>
         {user && (
-          <div className="absolute right-3 flex items-center gap-2 text-[11px] font-normal tracking-normal">
+          <div className="md:absolute md:right-3 flex items-center gap-2 text-[11px] font-normal tracking-normal shrink-0">
             {user.picture && (
               <img src={user.picture} alt="" className="w-5 h-5 rounded-full bg-white/20" referrerPolicy="no-referrer" />
             )}
-            <span className="max-w-[180px] truncate">{user.email}</span>
+            <span className="hidden sm:inline max-w-[160px] truncate">{user.email}</span>
             {onSignOut && (
               <button
                 onClick={onSignOut}
-                className="bg-white/15 hover:bg-white/25 rounded px-2 py-0.5 cursor-pointer transition"
+                className="bg-white/15 hover:bg-white/25 rounded px-2 py-0.5 cursor-pointer transition whitespace-nowrap"
               >
                 Sign out
               </button>
@@ -2573,9 +2573,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         )}
       </div>
 
-      <header id="main-header" className="bg-white border-b border-[#D1D1D1] flex flex-col select-none flex-shrink-0 z-20">
+      <header id="main-header" className="bg-white border-b border-[#D1D1D1] flex flex-col select-none flex-shrink-0 z-20 min-w-0">
         {/* Top Desktop-style menu options */}
-        <div id="desktop-menu-bar" className="flex items-center px-3 py-1 border-b border-[#E5E5E5] text-[11px] font-medium text-slate-700 space-x-4 relative" onMouseLeave={() => setActiveMenu(null)}>
+        <div id="desktop-menu-bar" className="flex flex-wrap items-center px-3 py-1 border-b border-[#E5E5E5] text-[11px] font-medium text-slate-700 gap-x-2.5 gap-y-1 relative min-w-0" onMouseLeave={() => setActiveMenu(null)}>
           {/* FILE MENU */}
           <div className="relative inline-block text-left">
             <button
@@ -3306,10 +3306,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         </div>
  
         {/* Dynamic CAD Toolbar Actions Bar */}
-        <div id="desktop-actions-bar" className="flex items-center justify-between px-3 py-1.5 bg-[#F9F9F9] gap-4 border-b border-[#D1D1D1]">
-          <div className="flex items-center gap-2">
+        <div id="desktop-actions-bar" className="flex flex-wrap items-center justify-between px-3 py-1.5 bg-[#F9F9F9] gap-x-3 gap-y-1.5 border-b border-[#D1D1D1] min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span className="text-[10px] uppercase font-bold text-slate-400">Display:</span>
-            <div className="flex items-center gap-1 bg-white p-0.5 border border-[#D1D1D1] rounded">
+            <div className="flex flex-wrap items-center gap-0.5 bg-white p-0.5 border border-[#D1D1D1] rounded">
               {[
                 { id: 'Model' as ViewMode, label: 'Model' },
                 { id: 'Extruded' as ViewMode, label: '3D Extrude' },
@@ -3354,14 +3354,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           </div>
  
           {/* MIDDLE COLUMN: ACTIVE INTERNATIONAL DESIGN CODES & STRUCTURE GENERATOR WIZARD */}
-          <div className="flex items-center gap-2 bg-white px-2 py-1 border border-[#D1D1D1] rounded shadow-sm">
-            <div className="flex items-center gap-1">
-              <span className="text-[9px] font-bold text-slate-400 uppercase">Steel Code:</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-white px-2 py-1 border border-[#D1D1D1] rounded shadow-sm min-w-0">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-[9px] font-bold text-slate-400 uppercase whitespace-nowrap">Steel:</span>
               <select
                 id="select-steel-code"
                 value={steelCode}
                 onChange={(e) => setSteelCode(e.target.value as SteelCode)}
-                className="bg-[#F3F3F3] border border-[#D1D1D1] rounded px-1 py-0.5 text-[9px] font-bold text-[#004A99] focus:outline-none cursor-pointer"
+                className="bg-[#F3F3F3] border border-[#D1D1D1] rounded px-1 py-0.5 text-[9px] font-bold text-[#004A99] focus:outline-none cursor-pointer max-w-[190px] xl:max-w-[230px]"
               >
                 <option value="IS 800 (India) - Recommended">★ IS 800 (India) - Recommended</option>
                 <option value="IS 800 (India) - Tata Steel Section Standard">★ IS 800 (India) - Tata Steel Section Standard</option>
@@ -3373,13 +3373,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
  
             <span className="text-slate-300">|</span>
  
-            <div className="flex items-center gap-1">
-              <span className="text-[9px] font-bold text-slate-400 uppercase">Concrete Code:</span>
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-[9px] font-bold text-slate-400 uppercase whitespace-nowrap">Concrete:</span>
               <select
                 id="select-concrete-code"
                 value={concreteCode}
                 onChange={(e) => setConcreteCode(e.target.value as ConcreteCode)}
-                className="bg-[#F3F3F3] border border-[#D1D1D1] rounded px-1 py-0.5 text-[9px] font-bold text-[#004A99] focus:outline-none cursor-pointer"
+                className="bg-[#F3F3F3] border border-[#D1D1D1] rounded px-1 py-0.5 text-[9px] font-bold text-[#004A99] focus:outline-none cursor-pointer max-w-[180px] xl:max-w-[215px]"
               >
                 <option value="IS 456 (India) - Recommended">★ IS 456 (India) - Recommended</option>
                 <option value="IS 456 (India) - Limit State Design">★ IS 456 (India) - Limit State Design</option>
@@ -3468,7 +3468,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       </header>
 
       {/* 2. SPLIT WORKSPACE WINDOW */}
-      <div id="split-workspace-container" className="flex-1 flex min-h-0 relative bg-[#F3F3F3]">
+      <div id="split-workspace-container" className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative bg-[#F3F3F3]">
         {viewMode === 'Foundation' ? (
           <React.Suspense
             fallback={
@@ -3603,7 +3603,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
         {/* COLLAPSIBLE ETABS MODEL EXPLORER TREE */}
         {showModelExplorer && (
-          <aside className="w-52 bg-white border-r border-[#D1D1D1] flex flex-col flex-shrink-0 text-[10px] select-none overflow-hidden">
+          <aside className="w-40 lg:w-44 xl:w-52 bg-white border-r border-[#D1D1D1] flex flex-col flex-shrink-0 text-[10px] select-none overflow-hidden">
             <div className="px-2.5 py-1.5 bg-[#F0F0F0] border-b border-[#D1D1D1] font-bold text-[#004A99] uppercase tracking-wider flex items-center justify-between">
               <span>Model Explorer</span>
               <span className="font-mono text-[9px] text-slate-500">{joints.length}J / {frames.length}F</span>
@@ -3725,7 +3725,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         )}
 
         {/* CENTER VISUAL CAD STAGE & BOTTOM DATA SPLIT */}
-        <div id="cad-results-split" className="flex-1 flex flex-col min-h-0 relative">
+        <div id="cad-results-split" className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden relative">
           <Canvas
             joints={joints}
             frames={frames}
@@ -5401,7 +5401,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE MATERIAL PROPERTIES MODAL --- */}
         {showMaterialsModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md flex flex-col text-slate-800">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 font-sans">
                   🧱 Material Properties (IS 800 / IS 456)
@@ -5534,7 +5534,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE SECTIONS MODAL --- */}
         {showSectionsModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-lg flex flex-col text-slate-800">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-lg max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 font-sans">
                   📐 Section Profiles Manager
@@ -5608,7 +5608,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE STORY ELEVATIONS, GRID & DIAPHRAGM MODAL --- */}
         {showStoriesModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider">🏢 Story Elevations, Grid &amp; Diaphragms</span>
                 <button onClick={() => setShowStoriesModal(false)} className="text-white hover:text-slate-200 font-bold text-sm cursor-pointer">✕</button>
@@ -5660,7 +5660,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE LOAD CASE PATTERNS MODAL --- */}
         {showLoadsModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md flex flex-col text-slate-800">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 font-sans">
                   ⚖️ Load Patterns & Cases
@@ -5731,7 +5731,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE LOAD COMBINATIONS MODAL --- */}
         {showCombosModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-lg flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-lg max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
                   🔗 Load Combinations (IS 800 & IS 456 Limit States)
@@ -5792,7 +5792,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE INDIAN WIND PARAMETERS (IS 875:3) MODAL --- */}
         {showWindModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
                   💨 IS 875 Part 3: 2015 Wind Loading Parameters
@@ -5915,7 +5915,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DEFINE INDIAN SEISMIC PARAMETERS (IS 1893) MODAL --- */}
         {showSeismicModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
                   🫨 IS 1893 Part 1: 2016 Seismic Loading Parameters
@@ -6008,7 +6008,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- REPLICATE ARRAY TOOL MODAL --- */}
         {showReplicateModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
                   🔄 ETABS Replicate / Array Tool
@@ -6080,7 +6080,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- SOLVER ENGINE CONFIG MODAL --- */}
         {showSolverModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
                   ⚙️ Direct Stiffness (DSM) & P-Delta Settings
@@ -6138,7 +6138,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         {/* --- DESIGN SAFETY FACTORS MODAL --- */}
         {showDesignPrefsModal && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm flex flex-col text-slate-800 font-sans">
+            <div className="bg-white rounded-sm border border-[#999999] shadow-2xl w-full max-w-sm max-h-[90dvh] overflow-y-auto flex flex-col text-slate-800 font-sans">
               <div className="flex items-center justify-between border-b border-[#D1D1D1] p-3 bg-[#004A99] text-white">
                 <span className="font-bold text-xs uppercase tracking-wider flex items-center gap-1.5">
                   ⚖️ Design Preferences & Partial Safety Factors
@@ -6211,13 +6211,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       </div>
 
       {/* 5. CAD DESKTOP BOTTOM STATUS BAR */}
-      <footer id="desktop-status-bar" className="h-6 bg-[#FFFFFF] border-t border-[#D1D1D1] flex items-center justify-between px-3 text-[10px] text-slate-500 font-medium select-none flex-shrink-0">
-        <div className="flex items-center gap-4">
+      <footer id="desktop-status-bar" className="min-h-6 py-0.5 bg-[#FFFFFF] border-t border-[#D1D1D1] flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 text-[10px] text-slate-500 font-medium select-none flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
           <span className="flex items-center gap-1 text-[#004A99] font-bold">
             <span className="w-1.5 h-1.5 rounded-full bg-green-500"></span>
             Ready
           </span>
-          <span>Grid Settings: {gridSettings.xSpacing}m x {gridSettings.ySpacing}m ({gridSettings.xLines}x{gridSettings.yLines} Nodes)</span>
+          <span className="hidden md:inline">Grid Settings: {gridSettings.xSpacing}m x {gridSettings.ySpacing}m ({gridSettings.xLines}x{gridSettings.yLines} Nodes)</span>
           <span>Active Load Case: <strong className="text-slate-700">{loadCases.find(lc => lc.id === activeLoadCaseId)?.name}</strong></span>
           {results.isAnalyzed && (
             <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.2 border border-emerald-300 rounded-sm">
@@ -6225,8 +6225,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 text-slate-500">
-          <span>Osnap: END, MID, GRID</span>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-500">
+          <span className="hidden lg:inline">Osnap: END, MID, GRID</span>
           <span className="bg-[#EAEAEA] text-slate-700 px-1.5 py-0.2 border border-[#C5C5C5]">
             {viewpoint === '3D' ? '3D Space Frame' : `2D-${analysisPlane} Plane`}
           </span>

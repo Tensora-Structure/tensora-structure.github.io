@@ -417,7 +417,7 @@ export default function PropertyPanel({
   };
 
   return (
-    <div id="property-panel" className="w-80 bg-white border-l border-[#D1D1D1] flex flex-col flex-shrink-0 h-full overflow-hidden text-slate-800 text-[11px]">
+    <div id="property-panel" className="w-64 lg:w-72 xl:w-80 bg-white border-l border-[#D1D1D1] flex flex-col flex-shrink-0 h-full overflow-hidden text-slate-800 text-[11px]">
       {/* Tab Selectors */}
       <div id="property-tabs" className="grid grid-cols-4 bg-[#F0F0F0] border-b border-[#D1D1D1] text-[9px] text-slate-600 font-bold">
         <button

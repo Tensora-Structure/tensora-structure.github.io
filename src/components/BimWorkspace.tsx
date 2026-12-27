@@ -1179,9 +1179,9 @@ export default function BimWorkspace({
             </div>
           )}
 
-          <div className="flex-1 flex min-h-0 relative">
+          <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative">
             {showLeftPanel && (
-              <aside className="w-64 bg-white border-r border-[#D1D1D1] flex flex-col flex-shrink-0 min-h-0">
+              <aside className="w-52 lg:w-60 xl:w-64 bg-white border-r border-[#D1D1D1] flex flex-col flex-shrink-0 min-h-0">
                 <div className="grid grid-cols-3 border-b border-[#D1D1D1] bg-[#F0F0F0] text-[10px] font-bold">
                   {([['tree', 'Tree'], ['author', 'Author'], ['issues', `BCF (${issues.length})`]] as const).map(([id, label]) => (
                     <button key={id} type="button" onClick={() => setLeftTab(id)} className={`py-1.5 border-b-2 cursor-pointer ${leftTab === id ? 'border-[#004A99] text-[#004A99] bg-white' : 'border-transparent text-slate-600'}`}>{label}</button>
@@ -1441,7 +1441,7 @@ export default function BimWorkspace({
             </div>
 
             {showRightPanel && (
-              <aside className="w-72 bg-white border-l border-[#D1D1D1] flex flex-col flex-shrink-0 min-h-0">
+              <aside className="w-56 lg:w-64 xl:w-72 bg-white border-l border-[#D1D1D1] flex flex-col flex-shrink-0 min-h-0">
                 <div className="grid grid-cols-4 border-b border-[#D1D1D1] bg-[#F0F0F0] text-[9.5px] font-bold">
                   {([['props', 'Props'], ['clashes', `Clash${visibleClashes.length ? `(${visibleClashes.length})` : ''}`], ['ids', 'IDS'], ['exchange', 'Xchg']] as const).map(([id, label]) => (
                     <button key={id} type="button" onClick={() => setRightTab(id)} className={`py-1.5 border-b-2 cursor-pointer ${rightTab === id ? 'border-[#004A99] text-[#004A99] bg-white' : 'border-transparent text-slate-600'}`}>{label}</button>

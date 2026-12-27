@@ -7,10 +7,18 @@
 }
 
 /* Custom styles for professional polish CAD application */
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: #F3F3F3;
   color: #333333;
+  overflow-x: hidden;
 }
 
 /* Custom scrollbar matching professional CAD software */

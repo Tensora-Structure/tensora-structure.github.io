@@ -525,7 +525,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       </div>
 
       {/* Active Studio Sub-View */}
-      <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
+      <div className={`flex-1 flex flex-col min-h-0 min-w-0 ${tab === 'Pile' ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'}`}>
         {tab === 'Isolated' && (
           <IsolatedPadView
             selectedJointLabel={activeSupport?.label || 'Custom Column'}

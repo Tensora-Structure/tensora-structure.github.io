@@ -384,14 +384,17 @@ export default function Canvas({
     setSlabDrawNodes([]);
   }, [drawingMode]);
 
-  // Handle resizing of the canvas (window resize + container ResizeObserver for sidebar toggles)
+  // Handle resizing of the canvas (window resize + container ResizeObserver for sidebar toggles + HiDPI)
   useEffect(() => {
     const handleResize = () => {
       const canvas = canvasRef.current;
       const container = containerRef.current;
       if (canvas && container) {
-        canvas.width = container.clientWidth;
-        canvas.height = container.clientHeight;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, container.clientWidth);
+        const h = Math.max(1, container.clientHeight);
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
         drawRef.current();
       }
     };
@@ -489,16 +492,18 @@ export default function Canvas({
     });
 
     const padding = 120;
+    const viewW = canvas.clientWidth || canvas.width;
+    const viewH = canvas.clientHeight || canvas.height;
     const modelW = Math.max(1, maxSX - minSX);
     const modelH = Math.max(1, maxSY - minSY);
-    const scaleX = (canvas.width - padding * 2) / modelW;
-    const scaleY = (canvas.height - padding * 2) / modelH;
+    const scaleX = Math.max(1, viewW - padding * 2) / modelW;
+    const scaleY = Math.max(1, viewH - padding * 2) / modelH;
     const newScale = Math.max(12, Math.min(120, Math.min(scaleX, scaleY)));
 
     const midSX = (minSX + maxSX) / 2;
     const midSY = (minSY + maxSY) / 2;
-    setPanX(canvas.width / 2 - midSX * newScale);
-    setPanY(canvas.height / 2 - midSY * newScale);
+    setPanX(viewW / 2 - midSX * newScale);
+    setPanY(viewH / 2 - midSY * newScale);
     setScale(newScale);
   };
 
@@ -513,9 +518,14 @@ export default function Canvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const viewW = canvas.clientWidth || canvas.width / dpr;
+    const viewH = canvas.clientHeight || canvas.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     // Clear background
     ctx.fillStyle = '#0f172a'; // Deep slate dark blue dark background
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, viewW, viewH);
 
     const maxGridX = gridXCoords.length > 0 ? gridXCoords[gridXCoords.length - 1] : (gridSettings.xLines - 1) * gridSettings.xSpacing;
     const minGridX = gridXCoords.length > 0 ? gridXCoords[0] : 0;
@@ -566,7 +576,7 @@ export default function Canvas({
 
         ctx.fillStyle = '#475569';
         ctx.font = '10px monospace';
-        ctx.fillText(`X:${engX}m`, p1.x + 5, canvas.height - 20);
+        ctx.fillText(`X:${engX}m`, p1.x + 5, viewH - 20);
       }
       for (const engY of gridYCoords) {
         const p1 = toScreen3D(minGridX, engY, activeZLevel);
@@ -592,7 +602,7 @@ export default function Canvas({
 
         ctx.fillStyle = '#475569';
         ctx.font = '10px monospace';
-        ctx.fillText(`Z:${engZ}m`, p1.x + 5, canvas.height - 20);
+        ctx.fillText(`Z:${engZ}m`, p1.x + 5, viewH - 20);
       }
       for (const engY of gridYCoords) {
         const p1 = toScreen3D(activeXLevel, engY, minGridZ);

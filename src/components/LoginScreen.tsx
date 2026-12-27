@@ -27,7 +27,7 @@ export default function LoginScreen({ renderButton }: LoginScreenProps) {
   }, []);
 
   return (
-    <div className="flex flex-col items-center justify-center h-screen w-screen bg-[#F3F3F3] text-slate-800 overflow-hidden font-sans select-none">
+    <div className="flex flex-col items-center justify-center min-h-dvh w-full bg-[#F3F3F3] text-slate-800 overflow-y-auto p-4 font-sans select-none">
       <div className="w-full max-w-md bg-white rounded-xl shadow-lg border border-[#D1D1D1] p-8 text-center">
         <div className="mx-auto w-14 h-14 rounded-lg bg-[#004A99] flex items-center justify-center mb-4">
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
