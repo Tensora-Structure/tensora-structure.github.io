@@ -149,6 +149,11 @@ export interface PileCapProposal {
   spacingFactor: number;
   locked?: boolean;
   manualBoreholeIds?: string[];
+  manualCapDepthMm?: number;
+  manualCapLengthX_m?: number;
+  manualCapWidthZ_m?: number;
+  manualPileCoords?: Array<{ x_m: number; z_m: number }>;
+  capConcreteGradeOverride?: number;
 }
 
 export interface DrivingRecord {
@@ -1822,7 +1827,7 @@ function hexConcentricPattern(rings: number): [number, number][] {
 }
 
 function rawNormalizedPattern(pileCount: number): [number, number][] {
-  const n = clamp(Math.round(pileCount), 1, 20);
+  const n = clamp(Math.round(pileCount), 1, 25);
   switch (n) {
     case 1:
       return [[0, 0]];
@@ -1872,8 +1877,18 @@ function rawNormalizedPattern(pileCount: number): [number, number][] {
     case 19:
       return hexConcentricPattern(2);
     case 20:
-    default:
       return rectGrid(5, 4);
+    case 21:
+      return staggeredRows([4, 5, 3, 5, 4]);
+    case 22:
+      return staggeredRows([5, 6, 6, 5]);
+    case 23:
+      return staggeredRows([5, 4, 5, 4, 5]);
+    case 24:
+      return rectGrid(6, 4);
+    case 25:
+    default:
+      return rectGrid(5, 5);
   }
 }
 
@@ -1999,25 +2014,39 @@ export function evaluatePileCapGroup(
   settings: PileSettings,
   optInput?: PileOption
 ): EvaluatedPileCapGroup {
+  // User manual cap depth takes 1st priority: evaluate strictly without auto-bumping!
+  if (proposal.manualCapDepthMm !== undefined && proposal.manualCapDepthMm > 0) {
+    return evaluatePileCapGroupAtDepth(
+      proposal,
+      members,
+      boreholes,
+      settings,
+      optInput,
+      Math.max(300, Math.round(proposal.manualCapDepthMm))
+    );
+  }
   const startCapDepthMm = Math.max(
     Math.max(300, roundUpTo((optInput?.sizeMm ?? proposal.sizeMm) * 1.1 + 150, 50)),
     450
   );
   let lastEval: EvaluatedPileCapGroup | null = null;
   // Auto-deepen pile cap when structural shear/punching/flexure governs (IS 456 Cl. 31.6 / 34.2.4)
-  for (let depthMm = startCapDepthMm; depthMm <= 3500; depthMm += 100) {
+  for (let depthMm = startCapDepthMm; depthMm <= 4000; depthMm += 100) {
     const ev = evaluatePileCapGroupAtDepth(proposal, members, boreholes, settings, optInput, depthMm);
     lastEval = ev;
-    const pileGeoFail = ev.maxCompUtilization > 1.0 + 1e-6 || ev.maxTensUtilization > 1.0 + 1e-6 || ev.maxLatUtilization > 1.0 + 1e-6;
-    if (pileGeoFail) {
-      return ev; // Deepening cap adds self-weight and cannot fix pile geotechnical capacity
+    const hardGeoFail =
+      ev.maxCompUtilization > 1.0 + 1e-6 ||
+      ev.maxLatUtilization > 1.0 + 1e-6 ||
+      ev.maxTensUtilization > 1.35;
+    if (hardGeoFail) {
+      return ev; // Deepening cap adds self-weight and cannot fix pile compression/lateral geotechnical capacity
     }
     const capStructuralFail = ev.checks.some(
       (c) =>
         c.status === 'FAIL' &&
         (c.label.includes('Punching') || c.label.includes('One-Way Shear') || c.label.includes('Flexure'))
     ) || ev.warnings.some((w) => w.includes('Mu > Mu,lim'));
-    if (!capStructuralFail) {
+    if (!capStructuralFail && ev.maxTensUtilization <= 1.0 + 1e-6) {
       return ev;
     }
   }
@@ -2034,7 +2063,7 @@ function evaluatePileCapGroupAtDepth(
 ): EvaluatedPileCapGroup {
   const warnings: string[] = [];
   const checks: PileCapCheckItem[] = [];
-  const fckCap = Math.max(20, settings.capConcreteGrade || 30);
+  const fckCap = Math.max(20, proposal.capConcreteGradeOverride ?? settings.capConcreteGrade ?? 30);
   const fy = Math.max(250, settings.steelGrade || 500);
 
   const option: PileOption = optInput ?? {
@@ -2131,14 +2160,23 @@ function evaluatePileCapGroupAtDepth(
   const spacingM = appliedSpacingFactor * D;
   const requiredMinSpacingM = requiredSpacingFactor * D;
 
-  const pileCoords = generatePileCapPattern(
-    proposal.pileCount,
-    centroidX,
-    centroidZ,
-    spacingM,
-    principalAngleRad,
-    proposal.quarterTurns
-  );
+  const pileCoords: PilePatternCoord[] =
+    proposal.manualPileCoords && proposal.manualPileCoords.length > 0
+      ? proposal.manualPileCoords.map((pt, index) => ({
+          index,
+          localX: pt.x_m - centroidX,
+          localZ: pt.z_m - centroidZ,
+          x_m: pt.x_m,
+          z_m: pt.z_m,
+        }))
+      : generatePileCapPattern(
+          proposal.pileCount,
+          centroidX,
+          centroidZ,
+          spacingM,
+          principalAngleRad,
+          proposal.quarterTurns
+        );
   const N = pileCoords.length;
 
   // Actual minimum center-to-center spacing
@@ -2168,10 +2206,20 @@ function evaluatePileCapGroupAtDepth(
     if (pc.localZ > maxPZ) maxPZ = pc.localZ;
   }
 
-  const capLengthX_m = roundUpTo(maxPX - minPX + 2 * edgeFromCenterM, 0.05);
-  const capWidthZ_m = roundUpTo(maxPZ - minPZ + 2 * edgeFromCenterM, 0.05);
+  const autoCapLengthX_m = roundUpTo(maxPX - minPX + 2 * edgeFromCenterM, 0.05);
+  const autoCapWidthZ_m = roundUpTo(maxPZ - minPZ + 2 * edgeFromCenterM, 0.05);
+  const capLengthX_m =
+    proposal.manualCapLengthX_m !== undefined && proposal.manualCapLengthX_m > 0
+      ? proposal.manualCapLengthX_m
+      : autoCapLengthX_m;
+  const capWidthZ_m =
+    proposal.manualCapWidthZ_m !== undefined && proposal.manualCapWidthZ_m > 0
+      ? proposal.manualCapWidthZ_m
+      : autoCapWidthZ_m;
   const capSelfWeightKN = capLengthX_m * capWidthZ_m * (capDepthMm / 1000) * GAMMA_CONCRETE;
-  const clearEdgeDistanceMm = ((Math.min(capLengthX_m - (maxPX - minPX), capWidthZ_m - (maxPZ - minPZ)) * 0.5) - 0.5 * D) * 1000;
+  const clearEdgeX_m = Math.min(capLengthX_m * 0.5 - maxPX, capLengthX_m * 0.5 + minPX) - 0.5 * D;
+  const clearEdgeZ_m = Math.min(capWidthZ_m * 0.5 - maxPZ, capWidthZ_m * 0.5 + minPZ) - 0.5 * D;
+  const clearEdgeDistanceMm = Math.min(clearEdgeX_m, clearEdgeZ_m) * 1000;
 
   // Combined forces about group centroid (including cap embedment shear moments + self-weight)
   const totalCompMembers = members.reduce((s, m) => s + Math.max(0, m.compressionKN), 0);
@@ -2789,7 +2837,7 @@ export function optimizePilePlan(
 
   const baseCatalog = catalog && catalog.length > 0 ? catalog : createDefaultPileCatalog(settings);
   const tipDepths = collectCandidateTipDepths(boreholes, settings.cutOffLevelM);
-  const maxPileCounts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 20];
+  const maxPileCounts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 20, 24, 25];
 
   const feasiblePool = new Map<string, EvaluatedPileCapGroup[]>();
   const selectedEvaluated = new Map<string, EvaluatedPileCapGroup>();
@@ -2862,41 +2910,81 @@ export function optimizePilePlan(
 
     candidates.sort((a, b) => a.costINR - b.costINR);
     if (candidates.length === 0) {
-      // Escalate pile cap concrete grade (M30..M60) for heavy mega-columns where shear/punching/bearing governs
+      // Escalate concrete grade (M30..M60), spacing factor (for group efficiency), and large-diameter bored piles
       const baseGrade = Math.max(20, settings.capConcreteGrade || 30);
       const gradeEscalations = [30, 35, 40, 45, 50, 60].filter((g) => g > baseGrade);
-      for (const escGrade of gradeEscalations) {
+      const spacingTiers = Array.from(new Set([settings.spacingFactor, 3.5, 4.0].filter((sf) => sf >= settings.spacingFactor)));
+      const maxBhDepth = boreholes.reduce(
+        (mx, bh) => Math.max(mx, ...bh.layers.map((l) => l.bottomDepthM), 15),
+        15
+      );
+      const escTips = Array.from(new Set([...tipDepths, Math.max(tipDepths[tipDepths.length - 1] ?? 18, Number(maxBhDepth.toFixed(1)))])).sort((a, b) => a - b);
+
+      for (const escGrade of [baseGrade, ...gradeEscalations]) {
         const escSettings: PileSettings = { ...settings, capConcreteGrade: escGrade };
-        const escCatalog = createDefaultPileCatalog(escSettings);
-        for (const baseOpt of escCatalog) {
-          for (const tipDepthM of tipDepths) {
-            const opt: PileOption = { ...baseOpt, id: `${baseOpt.id}_${tipDepthM}`, tipDepthM };
-            for (const pileCount of maxPileCounts) {
-              if (members.length > 1 && pileCount < 2) continue;
-              const proposal: PileCapProposal = {
-                id: `PC${gi + 1}`,
-                groupKey: grp.groupKey,
-                loadPointIds: grp.loadPointIds,
-                pileCount,
-                quarterTurns: 0,
-                sizeMm: opt.sizeMm,
-                shape: opt.shape,
-                pileType: opt.pileType,
-                tipDepthM,
-                spacingFactor: settings.spacingFactor,
-              };
-              const ev = evaluatePileCapGroup(proposal, members, boreholes, escSettings, opt);
-              if (ev.status !== 'FAIL') {
-                candidates.push(ev);
+        const extraLarge: PileOption[] = [1350, 1500].map((d) => ({
+          id: `BCIS_${d}`,
+          pileType: 'BoredCastInSitu',
+          shape: 'Round',
+          sizeMm: d,
+          fckMPa: Math.max(35, escGrade),
+          fyMPa: Math.max(415, settings.steelGrade ?? 500),
+          coverMm: 50,
+          tipDepthM: escTips[escTips.length - 1] ?? 18,
+          costPerM3Concrete: getDefaultConcreteRateINR(Math.max(35, escGrade)),
+          drillingCostPerM: getDefaultDrillingRateINR('BoredCastInSitu', d),
+          steelRatePerKg: 72,
+        }));
+        const escCatalog = [...createDefaultPileCatalog(escSettings), ...extraLarge];
+
+        for (const sf of spacingTiers) {
+          for (const baseOpt of escCatalog) {
+            for (const tipDepthM of escTips) {
+              const opt: PileOption = { ...baseOpt, id: `${baseOpt.id}_${tipDepthM}`, tipDepthM };
+              for (const pileCount of maxPileCounts) {
+                if (members.length > 1 && pileCount < 2) continue;
+                const proposal: PileCapProposal = {
+                  id: `PC${gi + 1}`,
+                  groupKey: grp.groupKey,
+                  loadPointIds: grp.loadPointIds,
+                  pileCount,
+                  quarterTurns: 0,
+                  sizeMm: opt.sizeMm,
+                  shape: opt.shape,
+                  pileType: opt.pileType,
+                  tipDepthM,
+                  spacingFactor: sf,
+                  capConcreteGradeOverride: escGrade > baseGrade ? escGrade : undefined,
+                };
+                const ev = evaluatePileCapGroup(proposal, members, boreholes, escSettings, opt);
+                if (ev.status !== 'FAIL') {
+                  candidates.push(ev);
+                } else {
+                  const worstRatio = Math.max(
+                    ev.maxCompUtilization,
+                    ev.maxTensUtilization,
+                    ev.maxLatUtilization,
+                    ...ev.checks.map((c) => c.ratio)
+                  );
+                  if (worstRatio < bestFallbackPenalty) {
+                    bestFallbackPenalty = worstRatio;
+                    bestFallback = ev;
+                  }
+                }
               }
             }
           }
+          if (candidates.length > 0) {
+            candidates.sort((a, b) => a.costINR - b.costINR);
+            if (escGrade > baseGrade) {
+              notes.push(`Group ${grp.groupKey}: Upgraded pile cap concrete to M${escGrade} (spacing ${sf.toFixed(1)}d) to clear IS 456 / IS 2911 checks.`);
+            } else if (sf > settings.spacingFactor) {
+              notes.push(`Group ${grp.groupKey}: Widened pile spacing to ${sf.toFixed(1)}d to improve group efficiency.`);
+            }
+            break;
+          }
         }
-        if (candidates.length > 0) {
-          candidates.sort((a, b) => a.costINR - b.costINR);
-          notes.push(`Group ${grp.groupKey}: Upgraded pile cap concrete to M${escGrade} to clear IS 456 shear/punching.`);
-          break;
-        }
+        if (candidates.length > 0) break;
       }
     }
     feasiblePool.set(grp.groupKey, candidates);

@@ -74,11 +74,42 @@ export interface PilePlanTakeoffPayload {
   pileConcreteVol_m3: number;
   capConcreteVol_m3: number;
   excavationVol_m3: number;
+  formworkArea_m2?: number;
+  pccVol_m3?: number;
   rebarWeightKg: number;
   totalCostINR: number;
   summary: string;
   boqRows: FoundationBoqRow[];
   bbsRows: FoundationBbsRow[];
+  foundationTypeLabel?: string;
+  designStatus?: 'PASS' | 'FAIL';
+  isManualEdit?: boolean;
+  silent?: boolean;
+  keyDimensions?: { label: string; value: string }[];
+  checksSummary?: { label: string; demand: string; limit: string; status: 'PASS' | 'FAIL' | 'WARN' }[];
+  pileSchedule?: {
+    groupId: string;
+    pileCount: number;
+    pileDiaMm: number;
+    pileLengthM: number;
+    capSizeM: string;
+    capDepthMm: number;
+    maxCompKN: number;
+    maxTensKN: number;
+    status: 'PASS' | 'FAIL';
+  }[];
+  designMetrics?: {
+    concreteGrade?: number;
+    steelGrade?: number;
+    sbcKPa?: number;
+    depthMm?: number;
+    maxPressureKPa?: number;
+    maxSettlementMm?: number;
+    punchingStressMPa?: number;
+    punchingLimitMPa?: number;
+    rebarDiaMm?: number;
+    mainSteelText?: string;
+  };
   modelSync?: {
     sbc?: number;
     depthMm?: number;
@@ -474,6 +505,10 @@ export function PilePlanStudioView({
     createDefaultIndianBoreholes(initialCenter.cx, initialCenter.cz)
   );
   const [proposals, setProposals] = useState<PileCapProposal[]>([]);
+  const [isManualEdit, setIsManualEdit] = useState(false);
+  const [autoSync, setAutoSync] = useState(true);
+  const [hasSyncedOnce, setHasSyncedOnce] = useState(false);
+  const [optBanner, setOptBanner] = useState<{ text: string; tone: 'pass' | 'warn' | 'fail' } | null>(null);
   const [optResult, setOptResult] = useState<PilePlanOptimizationResult | null>(null);
   const [pileMarks, setPileMarks] = useState<Record<string, string>>({});
   const [drivingRecords, setDrivingRecords] = useState<DrivingRecord[]>([]);
@@ -534,6 +569,15 @@ export function PilePlanStudioView({
     };
   }, []);
 
+  const updateSettingsManual = useCallback(
+    (updater: (prev: PileSettings) => PileSettings) => {
+      setSettings(updater);
+      setIsManualEdit(true);
+      setHasSyncedOnce(true);
+    },
+    []
+  );
+
   // Auto-run 2-phase optimizer on mount and when structural model load points change
   const lastAutoOptSigRef = useRef<string | null>(null);
   useEffect(() => {
@@ -547,7 +591,9 @@ export function PilePlanStudioView({
       return;
     }
 
-    const res = optimizePilePlan(loadPoints, boreholes, settings, []);
+    // User modification is 1st priority: keep any manual proposals locked during re-sync
+    const seedProposals = isManualEdit ? proposals.map((p) => ({ ...p, locked: true })) : [];
+    const res = optimizePilePlan(loadPoints, boreholes, settings, seedProposals);
     setOptResult(res);
     setProposals(res.proposals);
     setSelectedGroupKey((prev) =>
@@ -677,12 +723,17 @@ export function PilePlanStudioView({
   );
 
   const buildTakeoffFromGroups = useCallback(
-    (groups: EvaluatedPileCapGroup[], totalCostOverride?: number): PilePlanTakeoffPayload => {
+    (
+      groups: EvaluatedPileCapGroup[],
+      totalCostOverride?: number,
+      manualFlag: boolean = isManualEdit,
+      silent: boolean = false
+    ): PilePlanTakeoffPayload => {
       let pileConcreteVol = 0;
-      let pileRebarKg = 0;
       let capConcreteVol = 0;
-      let capRebarKg = 0;
       let excavationVol = 0;
+      let formworkArea = 0;
+      let pccVol = 0;
       let pileConcreteINR = 0;
       let pileDrillingINR = 0;
       let pileRebarINR = 0;
@@ -692,14 +743,19 @@ export function PilePlanStudioView({
       let totalDrillM = 0;
       let totalPiles = 0;
       let maxCapDepthMm = 600;
+      let minCapDepthMm = Infinity;
       let maxCapBarDiaMm = 16;
+      let maxPunchStress = 0;
+      let minPunchLimit = Infinity;
       const bbsRows: FoundationBbsRow[] = [];
+      let pileRebarBbsKg = 0;
+      let capRebarBbsKg = 0;
+      const pileSchedule: NonNullable<PilePlanTakeoffPayload['pileSchedule']> = [];
+      const checksPool: { label: string; demand: string; limit: string; status: 'PASS' | 'FAIL' | 'WARN'; ratio: number }[] = [];
 
       for (const g of groups) {
         pileConcreteVol += g.cost.pileConcreteVolM3;
-        pileRebarKg += g.cost.pileRebarKg;
         capConcreteVol += g.cost.capConcreteVolM3;
-        capRebarKg += g.cost.capRebarKg;
         excavationVol += g.cost.excavationM3;
         pileConcreteINR += g.cost.pileConcreteINR;
         pileDrillingINR += g.cost.pileDrillingINR;
@@ -707,18 +763,36 @@ export function PilePlanStudioView({
         capConcreteINR += g.cost.capConcreteINR;
         capRebarINR += g.cost.capRebarINR;
         excavationINR += g.cost.excavationINR;
-        totalPiles += g.piles.length;
-        totalDrillM += g.piles.length * Math.max(0.5, g.proposal.tipDepthM - settings.cutOffLevelM);
+        const pCount = g.piles.length || g.proposal.pileCount;
+        totalPiles += pCount;
+        const pLen = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM);
+        totalDrillM += pCount * Math.max(0.5, pLen);
 
         const cd = g.capDesign;
+        const capDepthM = cd.capDepthMm / 1000;
+        formworkArea += 2 * (cd.capLengthX_m + cd.capWidthZ_m) * capDepthM;
+        pccVol += (cd.capLengthX_m + 0.3) * (cd.capWidthZ_m + 0.3) * 0.1;
         maxCapDepthMm = Math.max(maxCapDepthMm, cd.capDepthMm);
+        minCapDepthMm = Math.min(minCapDepthMm, cd.capDepthMm);
         maxCapBarDiaMm = Math.max(maxCapBarDiaMm, cd.barDiaX_mm, cd.barDiaZ_mm);
+
+        const capPunch = Math.max(cd.colPunchingStress_MPa, cd.pilePunchingStress_MPa);
+        const capPunchLim = Math.min(cd.colPunchingLimit_MPa, cd.pilePunchingLimit_MPa);
+        if (capPunch >= maxPunchStress) {
+          maxPunchStress = capPunch;
+          minPunchLimit = Math.min(minPunchLimit, capPunchLim);
+        }
+
         const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
         const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
+        const hookLegM = Math.max(0.2, capDepthM - 0.15);
         const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
         const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
-        const cutX = Math.max(0.5, cd.capLengthX_m + 0.5);
-        const cutZ = Math.max(0.5, cd.capWidthZ_m + 0.5);
+        const cutX = Math.max(0.5, cd.capLengthX_m - 0.1 + 2 * hookLegM);
+        const cutZ = Math.max(0.5, cd.capWidthZ_m - 0.1 + 2 * hookLegM);
+        const wtX = cntX * cutX * unitWtX;
+        const wtZ = cntZ * cutZ * unitWtZ;
+        capRebarBbsKg += wtX + wtZ;
         bbsRows.push({
           mark: `${g.proposal.id}-BX`,
           member: `Cap ${g.proposal.id} Bottom X`,
@@ -729,7 +803,7 @@ export function PilePlanStudioView({
           totalCount: cntX,
           totalLengthM: cntX * cutX,
           unitWtKgM: unitWtX,
-          totalWeightKg: cntX * cutX * unitWtX,
+          totalWeightKg: wtX,
         });
         bbsRows.push({
           mark: `${g.proposal.id}-BZ`,
@@ -741,37 +815,82 @@ export function PilePlanStudioView({
           totalCount: cntZ,
           totalLengthM: cntZ * cutZ,
           unitWtKgM: unitWtZ,
-          totalWeightKg: cntZ * cutZ * unitWtZ,
+          totalWeightKg: wtZ,
         });
-        const pLen = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM);
-        const pAreaMm2 = g.proposal.shape === 'Square'
-          ? g.proposal.sizeMm * g.proposal.sizeMm
-          : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
+
+        // Cap top distribution mesh (IS 456 Cl. 26.5.2.1 min reinforcement / tie mat)
+        const topDia = 12;
+        const topSpcMm = 200;
+        const topUw = ((Math.PI * topDia * topDia) / 4 / 1e6) * 7850;
+        const topCntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / topSpcMm) + 1);
+        const topCntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / topSpcMm) + 1);
+        const topCutX = Math.max(0.5, cd.capLengthX_m - 0.1 + 0.3);
+        const topCutZ = Math.max(0.5, cd.capWidthZ_m - 0.1 + 0.3);
+        const wtTopX = topCntX * topCutX * topUw;
+        const wtTopZ = topCntZ * topCutZ * topUw;
+        capRebarBbsKg += wtTopX + wtTopZ;
+        bbsRows.push({
+          mark: `${g.proposal.id}-TX`,
+          member: `Cap ${g.proposal.id} Top Dist X`,
+          shapeCode: 'IS-2502: 20',
+          diaMm: topDia,
+          spacingOrCount: `@${topSpcMm} c/c`,
+          cutLengthM: topCutX,
+          totalCount: topCntX,
+          totalLengthM: topCntX * topCutX,
+          unitWtKgM: topUw,
+          totalWeightKg: wtTopX,
+        });
+        bbsRows.push({
+          mark: `${g.proposal.id}-TZ`,
+          member: `Cap ${g.proposal.id} Top Dist Z`,
+          shapeCode: 'IS-2502: 20',
+          diaMm: topDia,
+          spacingOrCount: `@${topSpcMm} c/c`,
+          cutLengthM: topCutZ,
+          totalCount: topCntZ,
+          totalLengthM: topCntZ * topCutZ,
+          unitWtKgM: topUw,
+          totalWeightKg: wtTopZ,
+        });
+
+        // Pile main longitudinal reinforcement cage
+        const pAreaMm2 =
+          g.proposal.shape === 'Square'
+            ? g.proposal.sizeMm * g.proposal.sizeMm
+            : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
         const minPct = g.proposal.pileType === 'PrecastSquare' ? 0.008 : 0.004;
         const mainDia = g.proposal.sizeMm >= 750 ? 20 : 16;
         const mainBarArea = (Math.PI * mainDia * mainDia) / 4;
         const barsPerPile = Math.max(6, Math.ceil((minPct * pAreaMm2) / mainBarArea));
-        const mainCutLen = pLen + 0.75;
+        const mainCutLen = pLen + 0.75; // embedment + anchorage into cap
         const mainUw = ((Math.PI * mainDia * mainDia) / 4 / 1e6) * 7850;
-        const totalMainCount = barsPerPile * g.proposal.pileCount;
+        const totalMainCount = barsPerPile * pCount;
+        const wtMain = totalMainCount * mainCutLen * mainUw;
+        pileRebarBbsKg += wtMain;
         bbsRows.push({
           mark: `${g.proposal.id}-PM`,
           member: `Cap ${g.proposal.id} Pile Main Cage`,
           shapeCode: 'IS-2502: 24',
           diaMm: mainDia,
-          spacingOrCount: `${barsPerPile}x${g.proposal.pileCount} Nos`,
+          spacingOrCount: `${barsPerPile}x${pCount} Nos`,
           cutLengthM: mainCutLen,
           totalCount: totalMainCount,
           totalLengthM: totalMainCount * mainCutLen,
           unitWtKgM: mainUw,
-          totalWeightKg: totalMainCount * mainCutLen * mainUw,
+          totalWeightKg: wtMain,
         });
-        const tieDia = 8;
+
+        // Pile spiral / lateral links
+        const tieDia = g.proposal.sizeMm >= 750 ? 10 : 8;
         const tieUw = ((Math.PI * tieDia * tieDia) / 4 / 1e6) * 7850;
         const tiesPerPile = Math.ceil(pLen / 0.15) + 1;
-        const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.10);
-        const tieCutLen = g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
-        const totalTieCount = tiesPerPile * g.proposal.pileCount;
+        const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.1);
+        const tieCutLen =
+          g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
+        const totalTieCount = tiesPerPile * pCount;
+        const wtTies = totalTieCount * tieCutLen * tieUw;
+        pileRebarBbsKg += wtTies;
         bbsRows.push({
           mark: `${g.proposal.id}-PT`,
           member: `Cap ${g.proposal.id} Pile Spiral/Ties`,
@@ -782,9 +901,61 @@ export function PilePlanStudioView({
           totalCount: totalTieCount,
           totalLengthM: totalTieCount * tieCutLen,
           unitWtKgM: tieUw,
-          totalWeightKg: totalTieCount * tieCutLen * tieUw,
+          totalWeightKg: wtTies,
         });
+
+        // Column-to-cap starter dowels (prevents duplicate dowels in projectReportEngine)
+        const dowelDia = 16;
+        const dowelUw = ((Math.PI * dowelDia * dowelDia) / 4 / 1e6) * 7850;
+        const colsInCap = Math.max(1, g.members.length);
+        const dowelsPerCol = 8;
+        const totalDowels = colsInCap * dowelsPerCol;
+        const dowelCutLen = Math.max(1.2, capDepthM - 0.1 + 0.85);
+        const wtDowels = totalDowels * dowelCutLen * dowelUw;
+        capRebarBbsKg += wtDowels;
+        bbsRows.push({
+          mark: `${g.proposal.id}-SD`,
+          member: `Cap ${g.proposal.id} Starter Dowels`,
+          shapeCode: 'IS-2502: 24',
+          diaMm: dowelDia,
+          spacingOrCount: `${dowelsPerCol}x${colsInCap} Nos`,
+          cutLengthM: dowelCutLen,
+          totalCount: totalDowels,
+          totalLengthM: totalDowels * dowelCutLen,
+          unitWtKgM: dowelUw,
+          totalWeightKg: wtDowels,
+        });
+
+        const maxComp = g.piles.reduce((m, p) => Math.max(m, p.compressionDemandKN), 0);
+        const maxTens = g.piles.reduce((m, p) => Math.max(m, p.tensionDemandKN), 0);
+        pileSchedule.push({
+          groupId: g.proposal.id,
+          pileCount: pCount,
+          pileDiaMm: g.proposal.sizeMm,
+          pileLengthM: Number(pLen.toFixed(1)),
+          capSizeM: `${cd.capLengthX_m.toFixed(2)}×${cd.capWidthZ_m.toFixed(2)}`,
+          capDepthMm: Math.round(cd.capDepthMm),
+          maxCompKN: Number(maxComp.toFixed(1)),
+          maxTensKN: Number(maxTens.toFixed(1)),
+          status: g.status === 'FAIL' ? 'FAIL' : 'PASS',
+        });
+
+        for (const ck of g.checks) {
+          checksPool.push({
+            label: `${g.proposal.id}: ${ck.label}`,
+            demand: `${ck.demand.toFixed(ck.unit === 'MPa' || ck.unit === 'm' ? 2 : 1)} ${ck.unit}`,
+            limit: `${ck.capacity.toFixed(ck.unit === 'MPa' || ck.unit === 'm' ? 2 : 1)} ${ck.unit}`,
+            status: ck.status,
+            ratio: Number.isFinite(ck.ratio) ? ck.ratio : 0,
+          });
+        }
       }
+
+      const bbsRebarSum = bbsRows.reduce((s, r) => s + r.totalWeightKg, 0);
+      const pileRate = pileRebarBbsKg > 0 && pileRebarINR > 0 ? pileRebarINR / Math.max(1, groups.reduce((s, g) => s + g.cost.pileRebarKg, 0)) : 78;
+      const capRate = capRebarBbsKg > 0 && capRebarINR > 0 ? capRebarINR / Math.max(1, groups.reduce((s, g) => s + g.cost.capRebarKg, 0)) : 78;
+      const pileRebarCost = Math.round(pileRebarBbsKg * pileRate);
+      const capRebarCost = Math.round(capRebarBbsKg * capRate);
 
       const capCount = groups.length;
       const boqRows: FoundationBoqRow[] = [
@@ -807,10 +978,10 @@ export function PilePlanStudioView({
         {
           item: `Pile Reinforcement (Fe${settings.steelGrade})`,
           spec: 'Main cage + helical/lateral ties',
-          quantity: Number(pileRebarKg.toFixed(1)),
+          quantity: Number(pileRebarBbsKg.toFixed(1)),
           unit: 'kg',
-          rateINR: pileRebarKg > 0 ? Math.round(pileRebarINR / pileRebarKg) : 0,
-          amountINR: Math.round(pileRebarINR),
+          rateINR: Math.round(pileRate),
+          amountINR: pileRebarCost,
         },
         {
           item: 'Pile Cap Excavation',
@@ -830,15 +1001,52 @@ export function PilePlanStudioView({
         },
         {
           item: `Pile Cap Reinforcement (Fe${settings.steelGrade})`,
-          spec: 'Bottom main mats, top dist. & hangers',
-          quantity: Number(capRebarKg.toFixed(1)),
+          spec: 'Bottom main mats, top dist. & starter dowels',
+          quantity: Number(capRebarBbsKg.toFixed(1)),
           unit: 'kg',
-          rateINR: capRebarKg > 0 ? Math.round(capRebarINR / capRebarKg) : 0,
-          amountINR: Math.round(capRebarINR),
+          rateINR: Math.round(capRate),
+          amountINR: capRebarCost,
+        },
+        {
+          item: 'PCC Blinding (M10)',
+          spec: '100 mm levelling course under pile caps',
+          quantity: Number(pccVol.toFixed(2)),
+          unit: 'm³',
+          rateINR: 5200,
+          amountINR: Math.round(pccVol * 5200),
+        },
+        {
+          item: 'Pile Cap Formwork',
+          spec: 'Vertical side shuttering for pile caps',
+          quantity: Number(formworkArea.toFixed(2)),
+          unit: 'm²',
+          rateINR: 480,
+          amountINR: Math.round(formworkArea * 480),
         },
       ];
       const totalCostINR = totalCostOverride ?? boqRows.reduce((s, r) => s + r.amountINR, 0);
-      const bbsRebarSum = bbsRows.reduce((s, r) => s + r.totalWeightKg, 0);
+      const anyFail = groups.some((g) => g.status === 'FAIL');
+      const uniqueSizes = Array.from(new Set(groups.map((g) => g.proposal.sizeMm))).sort((a, b) => a - b);
+      const uniqueLengths = Array.from(
+        new Set(groups.map((g) => Number(Math.max(1, g.proposal.tipDepthM - settings.cutOffLevelM).toFixed(1))))
+      ).sort((a, b) => a - b);
+
+      checksPool.sort((a, b) => {
+        const sRank = (st: 'PASS' | 'FAIL' | 'WARN') => (st === 'FAIL' ? 0 : st === 'WARN' ? 1 : 2);
+        return sRank(a.status) - sRank(b.status) || b.ratio - a.ratio;
+      });
+      const checksSummary = checksPool.slice(0, 18).map(({ label, demand, limit, status }) => ({
+        label,
+        demand,
+        limit,
+        status,
+      }));
+
+      const firstCd = groups[0]?.capDesign;
+      const mainSteelText = firstCd
+        ? `Cap Bot X T${firstCd.barDiaX_mm}@${Math.round(firstCd.barSpacingX_mm)}, Z T${firstCd.barDiaZ_mm}@${Math.round(firstCd.barSpacingZ_mm)} + Pile Cages`
+        : 'Per Pile Schedule';
+
       return {
         module: 'Pile Plan Studio',
         capCount,
@@ -847,11 +1055,44 @@ export function PilePlanStudioView({
         pileConcreteVol_m3: pileConcreteVol,
         capConcreteVol_m3: capConcreteVol,
         excavationVol_m3: excavationVol,
-        rebarWeightKg: Math.max(pileRebarKg + capRebarKg, bbsRebarSum),
+        formworkArea_m2: formworkArea,
+        pccVol_m3: pccVol,
+        rebarWeightKg: bbsRebarSum,
         totalCostINR,
-        summary: `${capCount} pile caps, ${totalPiles} piles — ${formatINR(totalCostINR)}`,
+        summary: `${capCount} pile caps, ${totalPiles} piles${manualFlag ? ' (Manual Override)' : ''} — ${formatINR(totalCostINR)} · ${anyFail ? 'FAIL' : 'PASS'}`,
         boqRows,
         bbsRows,
+        foundationTypeLabel: 'IS 2911 Pile Foundation',
+        designStatus: anyFail ? 'FAIL' : 'PASS',
+        isManualEdit: manualFlag,
+        silent,
+        keyDimensions: [
+          { label: 'Pile Caps / Piles', value: `${capCount} caps / ${totalPiles} piles` },
+          { label: 'Pile Sizes', value: uniqueSizes.length ? uniqueSizes.map((d) => `${d} mm`).join(', ') : '—' },
+          { label: 'Pile Lengths', value: uniqueLengths.length ? uniqueLengths.map((l) => `${l} m`).join(', ') : '—' },
+          {
+            label: 'Cap Depth Range',
+            value:
+              capCount > 0
+                ? minCapDepthMm === maxCapDepthMm
+                  ? `${Math.round(maxCapDepthMm)} mm`
+                  : `${Math.round(minCapDepthMm)}–${Math.round(maxCapDepthMm)} mm`
+                : '—',
+          },
+          { label: 'Cut-Off Level', value: `${settings.cutOffLevelM.toFixed(2)} m` },
+          { label: 'Grades', value: `M${settings.capConcreteGrade} / Fe${settings.steelGrade}` },
+        ],
+        checksSummary,
+        pileSchedule,
+        designMetrics: {
+          concreteGrade: settings.capConcreteGrade,
+          steelGrade: settings.steelGrade,
+          depthMm: Math.round(maxCapDepthMm),
+          punchingStressMPa: Number(maxPunchStress.toFixed(2)),
+          punchingLimitMPa: Number.isFinite(minPunchLimit) ? Number(minPunchLimit.toFixed(2)) : undefined,
+          rebarDiaMm: Math.round(maxCapBarDiaMm),
+          mainSteelText,
+        },
         modelSync: {
           foundationType: 'Pile',
           depthMm: Math.round(maxCapDepthMm),
@@ -860,8 +1101,19 @@ export function PilePlanStudioView({
         },
       };
     },
-    [settings.capConcreteGrade, settings.cutOffLevelM, settings.steelGrade]
+    [isManualEdit, settings.capConcreteGrade, settings.cutOffLevelM, settings.steelGrade]
   );
+
+  // Automatic debounced live sync to main Structural Report after any manual edit or prior sync
+  useEffect(() => {
+    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce) || evaluatedGroups.length === 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      onExportTakeoff(buildTakeoffFromGroups(evaluatedGroups, kpis.totalCostINR, isManualEdit, true));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, evaluatedGroups, kpis.totalCostINR, buildTakeoffFromGroups]);
 
   // Run optimizer handler
   const handleOptimize = useCallback(() => {
@@ -869,9 +1121,16 @@ export function PilePlanStudioView({
       notify('Add at least one load point or model support before optimizing.');
       return;
     }
+    const beforeFail = evaluatedGroups.filter((g) => g.status === 'FAIL').length;
+    const beforeCost = kpis.totalCostINR;
     const res = optimizePilePlan(loadPoints, boreholes, settings, proposals);
     setOptResult(res);
     setProposals(res.proposals);
+    const anyUnlockedManual = proposals.some((p) => p.locked);
+    if (!anyUnlockedManual) {
+      setIsManualEdit(false);
+    }
+    const afterFail = res.evaluatedGroups.filter((g) => g.status === 'FAIL').length;
     if (res.evaluatedGroups.length > 0) {
       setPileMarks((prev) =>
         assignPileMarks(res.evaluatedGroups, {
@@ -880,24 +1139,41 @@ export function PilePlanStudioView({
           existingMarks: prev,
         })
       );
+      setHasSyncedOnce(true);
       if (onExportTakeoff) {
-        onExportTakeoff(buildTakeoffFromGroups(res.evaluatedGroups, res.totalCostINR));
+        onExportTakeoff(buildTakeoffFromGroups(res.evaluatedGroups, res.totalCostINR, anyUnlockedManual, false));
       }
+    }
+    const unsolvedCount = res.unsolvedGroupKeys.length;
+    if (afterFail > 0 || unsolvedCount > 0) {
+      setOptBanner({
+        tone: 'fail',
+        text: `Optimizer finished with ${afterFail} failing cap(s) (${beforeFail} → ${afterFail} FAIL). Increase max pile count/depth/borehole strata or unlock constrained caps.`,
+      });
+    } else {
+      setOptBanner({
+        tone: 'pass',
+        text: `Optimized: ${beforeFail} → 0 FAIL · ${res.summary.groupCount} caps, ${res.summary.totalPiles} piles · ${formatINRCompact(beforeCost)} → ${formatINRCompact(res.totalCostINR)} (Synced to Report).`,
+      });
     }
     const deltaPct =
       res.optimalCostRefINR > 0
         ? ((res.totalCostINR - res.optimalCostRefINR) / res.optimalCostRefINR) * 100
         : 0;
     notify(
-      `Optimized & applied ${res.summary.groupCount} cap(s), ${res.summary.totalPiles} piles to model — ${formatINRCompact(res.totalCostINR)} (${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(1)}% vs ref)`
+      `Optimized ${res.summary.groupCount} cap(s), ${res.summary.totalPiles} piles (${beforeFail}→${afterFail} FAIL) — ${formatINRCompact(res.totalCostINR)} (${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(1)}% vs ref)`
     );
-  }, [buildTakeoffFromGroups, loadPoints, boreholes, settings, proposals, numberingOpts, notify, onExportTakeoff]);
+  }, [buildTakeoffFromGroups, evaluatedGroups, kpis.totalCostINR, loadPoints, boreholes, settings, proposals, numberingOpts, notify, onExportTakeoff]);
 
   // Update a single group's proposal field
   const updateSelectedProposal = useCallback(
-    (patch: Partial<PileCapProposal>) => {
+    (patch: Partial<PileCapProposal>, markManual = true) => {
       if (!selectedGroup) return;
       const key = selectedGroup.proposal.groupKey;
+      if (markManual) {
+        setIsManualEdit(true);
+        setHasSyncedOnce(true);
+      }
       setProposals((prev) => {
         const exists = prev.some((p) => p.groupKey === key);
         if (!exists) {
@@ -907,6 +1183,29 @@ export function PilePlanStudioView({
       });
     },
     [selectedGroup]
+  );
+
+  const updateSelectedCapOverride = useCallback(
+    (patch: { capDepthMm?: number; capLengthX_m?: number; capWidthZ_m?: number } | null) => {
+      if (!selectedGroup) return;
+      if (patch === null) {
+        updateSelectedProposal(
+          {
+            manualCapDepthMm: undefined,
+            manualCapLengthX_m: undefined,
+            manualCapWidthZ_m: undefined,
+          },
+          false
+        );
+        return;
+      }
+      const nextPatch: Partial<PileCapProposal> = {};
+      if (patch.capDepthMm !== undefined) nextPatch.manualCapDepthMm = patch.capDepthMm;
+      if (patch.capLengthX_m !== undefined) nextPatch.manualCapLengthX_m = patch.capLengthX_m;
+      if (patch.capWidthZ_m !== undefined) nextPatch.manualCapWidthZ_m = patch.capWidthZ_m;
+      updateSelectedProposal(nextPatch, true);
+    },
+    [selectedGroup, updateSelectedProposal]
   );
 
   // Add custom load point
@@ -932,6 +1231,8 @@ export function PilePlanStudioView({
     };
     const nextPoints = [...loadPoints, newPt];
     setCustomPoints((prev) => [...prev, newPt]);
+    setIsManualEdit(true);
+    setHasSyncedOnce(true);
     const res = optimizePilePlan(nextPoints, boreholes, settings, proposals);
     setOptResult(res);
     setProposals(res.proposals);
@@ -940,8 +1241,20 @@ export function PilePlanStudioView({
     notify(`Added ${newPt.name} (${newPt.compressionKN} kN) at (${newPt.x_m}, ${newPt.z_m}) m`);
   }, [customPoints.length, loadPoints, fallbackLoadKN, boreholes, settings, proposals, notify]);
 
+  const handleDeleteCustomPoint = useCallback(
+    (ptId: string) => {
+      setCustomPoints((prev) => prev.filter((p) => p.id !== ptId));
+      setIsManualEdit(true);
+      setHasSyncedOnce(true);
+      notify(`Removed custom point ${ptId}`);
+    },
+    [notify]
+  );
+
   const handleResetFromModel = useCallback(() => {
     setCustomPoints([]);
+    setIsManualEdit(false);
+    setOptBanner(null);
     const center = computePointsCenter(modelPoints);
     const seededBh = createDefaultIndianBoreholes(center.cx, center.cz);
     const freshSettings: PileSettings = {
@@ -965,6 +1278,9 @@ export function PilePlanStudioView({
           existingMarks: {},
         })
       );
+      if (hasSyncedOnce && onExportTakeoff) {
+        onExportTakeoff(buildTakeoffFromGroups(res.evaluatedGroups, res.totalCostINR, false, true));
+      }
       notify(`Reset from structural model (${modelPoints.length} support point(s))`);
     } else {
       setProposals([]);
@@ -973,7 +1289,7 @@ export function PilePlanStudioView({
       setSelectedGroupKey(null);
       notify('Reset to empty model — click "+ Add Point" to test piles');
     }
-  }, [modelPoints, defaultConcreteGrade, defaultSteelGrade, numberingOpts, notify]);
+  }, [modelPoints, defaultConcreteGrade, defaultSteelGrade, numberingOpts, notify, hasSyncedOnce, onExportTakeoff, buildTakeoffFromGroups]);
 
   const handleExportCSV = useCallback(() => {
     if (evaluatedGroups.length === 0) {
@@ -1204,9 +1520,10 @@ export function PilePlanStudioView({
 
   const handleExportTakeoff = useCallback(() => {
     if (!onExportTakeoff) return;
-    onExportTakeoff(buildTakeoffFromGroups(evaluatedGroups, kpis.totalCostINR));
-    notify('Sent pile plan quantities, BOQ & per-bar BBS to main model');
-  }, [buildTakeoffFromGroups, evaluatedGroups, kpis.totalCostINR, notify, onExportTakeoff]);
+    setHasSyncedOnce(true);
+    onExportTakeoff(buildTakeoffFromGroups(evaluatedGroups, kpis.totalCostINR, isManualEdit, false));
+    notify(`Synced pile plan (${kpis.capCount} caps, ${kpis.totalPiles} piles${isManualEdit ? ', Manual' : ''}) to Structural Report`);
+  }, [buildTakeoffFromGroups, evaluatedGroups, isManualEdit, kpis.capCount, kpis.totalPiles, kpis.totalCostINR, notify, onExportTakeoff]);
 
   const pileScene3D = useMemo(
     () => ({
@@ -1273,6 +1590,8 @@ export function PilePlanStudioView({
     };
     setBoreholes((prev) => [...prev, newBh]);
     setSelectedBoreholeId(newBh.id);
+    setIsManualEdit(true);
+    setHasSyncedOnce(true);
     setRightTab('Boreholes');
     notify(`Added ${newBh.id} at (${newBh.x_m}, ${newBh.z_m}) m`);
   }, [boreholes.length, loadPoints, notify]);
@@ -1293,6 +1612,8 @@ export function PilePlanStudioView({
             : p
         )
       );
+      setIsManualEdit(true);
+      setHasSyncedOnce(true);
       notify(`Deleted borehole ${bhId}`);
     },
     [selectedBoreholeId, notify]
@@ -1302,6 +1623,8 @@ export function PilePlanStudioView({
     (updater: (bh: Borehole) => Borehole) => {
       if (!selectedBorehole) return;
       setBoreholes((prev) => prev.map((b) => (b.id === selectedBorehole.id ? updater(b) : b)));
+      setIsManualEdit(true);
+      setHasSyncedOnce(true);
     },
     [selectedBorehole]
   );
@@ -1683,14 +2006,38 @@ export function PilePlanStudioView({
           </button>
 
           {onExportTakeoff && (
-            <button
-              onClick={handleExportTakeoff}
-              className="flex items-center gap-1 px-2 py-1 rounded border border-[#D1D1D1] bg-white hover:bg-[#E8F0FE] hover:border-[#7BAAF7] hover:text-[#004A99] font-medium cursor-pointer"
-              title="Send pile concrete, excavation, steel & BOQ to takeoff"
-            >
-              <PackageCheck className="w-3 h-3" />
-              Takeoff
-            </button>
+            <>
+              <button
+                onClick={handleExportTakeoff}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                  isManualEdit
+                    ? 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                }`}
+                title="Sync active pile plan quantities, BOQ, BBS & schedule to main Structural Report"
+              >
+                <PackageCheck className="w-3 h-3" />
+                Sync to Report
+              </button>
+              <label
+                className="flex items-center gap-1 px-1.5 py-1 rounded border border-[#D1D1D1] bg-[#FAFAFA] text-[10px] font-semibold text-slate-700 cursor-pointer"
+                title="Automatically re-sync manual edits to the main Structural Report"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoSync}
+                  onChange={(e) => setAutoSync(e.target.checked)}
+                  className="accent-[#004A99]"
+                />
+                Auto-Sync
+              </label>
+            </>
+          )}
+
+          {isManualEdit && (
+            <span className="flex items-center gap-1 px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-800 text-[10px] font-bold">
+              Manual Override Active
+            </span>
           )}
 
           <div className="h-4 w-px bg-[#D1D1D1] mx-0.5" />
@@ -1707,10 +2054,10 @@ export function PilePlanStudioView({
           <button
             onClick={handleResetFromModel}
             className="flex items-center gap-1 px-2 py-1 rounded border border-[#D1D1D1] bg-white hover:bg-[#F3F3F3] text-slate-600 font-medium cursor-pointer"
-            title="Clear custom points and reload from structural model"
+            title="Clear manual overrides and reload auto-optimized piles from structural model"
           >
             <RefreshCw className="w-3 h-3" />
-            Reset from Model
+            Reset to Auto
           </button>
         </div>
 
@@ -2608,7 +2955,7 @@ export function PilePlanStudioView({
                         </span>
                         <button
                           onClick={() =>
-                            updateSelectedProposal({ locked: !selectedGroup.proposal.locked })
+                            updateSelectedProposal({ locked: !selectedGroup.proposal.locked }, false)
                           }
                           className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
                             selectedGroup.proposal.locked
@@ -2770,6 +3117,147 @@ export function PilePlanStudioView({
                           className="w-full accent-[#004A99] h-1.5"
                         />
                       </div>
+
+                      {/* Manual Cap Dimensions & Material Overrides */}
+                      <div className="border-t border-[#E5E7EB] pt-1.5 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[9.5px] text-slate-500 font-semibold uppercase">
+                            Cap Dims &amp; Grades {(selectedGroup.proposal.manualCapDepthMm !== undefined || selectedGroup.proposal.manualCapLengthX_m !== undefined || selectedGroup.proposal.manualCapWidthZ_m !== undefined) ? '(Manual)' : '(Auto)'}
+                          </span>
+                          {(selectedGroup.proposal.manualCapDepthMm !== undefined || selectedGroup.proposal.manualCapLengthX_m !== undefined || selectedGroup.proposal.manualCapWidthZ_m !== undefined) && (
+                            <button
+                              onClick={() => updateSelectedCapOverride(null)}
+                              className="text-[9.5px] text-[#004A99] hover:underline font-semibold cursor-pointer"
+                            >
+                              Reset Cap
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <label className="flex flex-col">
+                            <span className="text-[8.5px] text-slate-500">Cap L (m)</span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0.6}
+                              max={25}
+                              value={selectedGroup.capDesign.capLengthX_m}
+                              onChange={(e) =>
+                                updateSelectedCapOverride({
+                                  capLengthX_m: Math.max(
+                                    0.6,
+                                    numOrFallback(e.target.value, selectedGroup.capDesign.capLengthX_m)
+                                  ),
+                                })
+                              }
+                              className="w-full bg-white border border-[#D1D1D1] rounded px-1 py-0.5 font-mono text-[10px]"
+                            />
+                          </label>
+                          <label className="flex flex-col">
+                            <span className="text-[8.5px] text-slate-500">Cap B (m)</span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0.6}
+                              max={25}
+                              value={selectedGroup.capDesign.capWidthZ_m}
+                              onChange={(e) =>
+                                updateSelectedCapOverride({
+                                  capWidthZ_m: Math.max(
+                                    0.6,
+                                    numOrFallback(e.target.value, selectedGroup.capDesign.capWidthZ_m)
+                                  ),
+                                })
+                              }
+                              className="w-full bg-white border border-[#D1D1D1] rounded px-1 py-0.5 font-mono text-[10px]"
+                            />
+                          </label>
+                          <label className="flex flex-col">
+                            <span className="text-[8.5px] text-slate-500">Cap D (mm)</span>
+                            <input
+                              type="number"
+                              step={50}
+                              min={350}
+                              max={3000}
+                              value={selectedGroup.capDesign.capDepthMm}
+                              onChange={(e) =>
+                                updateSelectedCapOverride({
+                                  capDepthMm: Math.max(
+                                    350,
+                                    numOrFallback(e.target.value, selectedGroup.capDesign.capDepthMm)
+                                  ),
+                                })
+                              }
+                              className="w-full bg-white border border-[#D1D1D1] rounded px-1 py-0.5 font-mono text-[10px]"
+                            />
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <label className="flex flex-col">
+                            <span className="text-[8.5px] text-slate-500">Cap Concrete fck</span>
+                            <select
+                              value={settings.capConcreteGrade}
+                              onChange={(e) =>
+                                updateSettingsManual((s) => ({
+                                  ...s,
+                                  capConcreteGrade: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full bg-white border border-[#D1D1D1] rounded px-1 py-0.5 font-mono text-[10px]"
+                            >
+                              {[25, 30, 35, 40, 45, 50].map((g) => (
+                                <option key={g} value={g}>M{g}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="flex flex-col">
+                            <span className="text-[8.5px] text-slate-500">Steel Grade fy</span>
+                            <select
+                              value={settings.steelGrade}
+                              onChange={(e) =>
+                                updateSettingsManual((s) => ({
+                                  ...s,
+                                  steelGrade: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full bg-white border border-[#D1D1D1] rounded px-1 py-0.5 font-mono text-[10px]"
+                            >
+                              {[415, 500, 550].map((g) => (
+                                <option key={g} value={g}>Fe{g}</option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        {selectedGroup.members.some((m) => m.id.startsWith('PT-C')) && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {selectedGroup.members
+                              .filter((m) => m.id.startsWith('PT-C'))
+                              .map((m) => (
+                                <button
+                                  key={m.id}
+                                  onClick={() => handleDeleteCustomPoint(m.id)}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[9.5px] font-semibold cursor-pointer"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" /> Delete {m.name}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {optBanner && (
+                        <div
+                          className={`rounded border px-2 py-1 text-[9.5px] font-semibold ${
+                            optBanner.tone === 'pass'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : optBanner.tone === 'warn'
+                                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                : 'bg-rose-50 border-rose-200 text-rose-800'
+                          }`}
+                        >
+                          {optBanner.text}
+                        </div>
+                      )}
 
                       {/* Manual Borehole Multi-Toggle */}
                       <div>
@@ -3640,7 +4128,7 @@ export function PilePlanStudioView({
                       <select
                         value={settings.soundingAlgo}
                         onChange={(e) =>
-                          setSettings((s) => ({
+                          updateSettingsManual((s) => ({
                             ...s,
                             soundingAlgo: e.target.value as SoundingAlgorithm,
                           }))
@@ -3758,7 +4246,7 @@ export function PilePlanStudioView({
                         min={0}
                         value={settings.cutOffLevelM}
                         onChange={(e) =>
-                          setSettings((s) => ({
+                          updateSettingsManual((s) => ({
                             ...s,
                             cutOffLevelM: Math.max(0, numOrFallback(e.target.value, s.cutOffLevelM)),
                           }))
@@ -3799,7 +4287,7 @@ export function PilePlanStudioView({
                         max={4.0}
                         value={settings.fosCompression}
                         onChange={(e) =>
-                          setSettings((s) => ({
+                          updateSettingsManual((s) => ({
                             ...s,
                             fosCompression: Math.max(
                               1.5,
@@ -3821,7 +4309,7 @@ export function PilePlanStudioView({
                         max={5.0}
                         value={settings.fosTension}
                         onChange={(e) =>
-                          setSettings((s) => ({
+                          updateSettingsManual((s) => ({
                             ...s,
                             fosTension: Math.max(1.5, numOrFallback(e.target.value, s.fosTension)),
                           }))
@@ -3836,7 +4324,7 @@ export function PilePlanStudioView({
                       <select
                         value={settings.lateralHeadCondition}
                         onChange={(e) =>
-                          setSettings((s) => ({
+                          updateSettingsManual((s) => ({
                             ...s,
                             lateralHeadCondition: e.target.value as 'Fixed' | 'Free',
                           }))
@@ -3854,7 +4342,7 @@ export function PilePlanStudioView({
                         type="checkbox"
                         checked={settings.includeTension}
                         onChange={(e) =>
-                          setSettings((s) => ({ ...s, includeTension: e.target.checked }))
+                          updateSettingsManual((s) => ({ ...s, includeTension: e.target.checked }))
                         }
                         className="accent-[#004A99]"
                       />
@@ -3865,7 +4353,7 @@ export function PilePlanStudioView({
                         type="checkbox"
                         checked={settings.includeNegativeSkinFriction}
                         onChange={(e) =>
-                          setSettings((s) => ({
+                          updateSettingsManual((s) => ({
                             ...s,
                             includeNegativeSkinFriction: e.target.checked,
                           }))

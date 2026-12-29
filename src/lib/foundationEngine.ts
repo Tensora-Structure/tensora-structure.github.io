@@ -477,7 +477,7 @@ export function calculateFoundationDesign(
         ? Number.POSITIVE_INFINITY
         : calcBiaxialBearingMax(1.10 * P, Math.abs(momSls.mz), Math.abs(momSls.mx), w, w);
     if (!isolatedWidthManual || isolatedWidthManual <= 0) {
-      while (calcMaxPressure(sideRounded) > sbc && sideRounded < 6.0) {
+      while (calcMaxPressure(sideRounded) > sbc && sideRounded < 12.0) {
         sideRounded = Number((sideRounded + 0.1).toFixed(1));
       }
     }
@@ -773,8 +773,9 @@ export function calculateFoundationDesign(
     }
     if (Number.isFinite(bestUlsSum)) Pu_total_raft = bestUlsSum;
   }
-  // Keep Raft thickness transparent & consistent with input footingDepth / BIM (no silent +100 mm bump)
-  const raftD_mm = Math.max(300, depthMm);
+  // Strictly honor manual depthMm (user modification is 1st priority; flag < 300mm rather than silently bumping)
+  const raftD_mm = depthMm;
+  const raftMinThkFail = raftD_mm < 300;
   const raftSelfWeightPressure = (raftD_mm / 1000) * 25.0;
   const raftPressure = (P_total_raft / raftArea) + raftSelfWeightPressure;
   const raftSbcStatus = P_total_raft > 0 && raftPressure <= sbc ? 'PASS' : 'FAIL';
@@ -831,7 +832,7 @@ export function calculateFoundationDesign(
     concreteVol: raftConcreteVol,
     steelWeight: raftSteelWeight,
     momentFail: raftMomentFail,
-    overallStatus: raftSbcStatus === 'PASS' && !raftMomentFail ? 'PASS' : 'FAIL',
+    overallStatus: raftSbcStatus === 'PASS' && !raftMomentFail && !raftMinThkFail ? 'PASS' : 'FAIL',
   };
 
   // 5. Auto-Selection Decision Algorithm
@@ -897,5 +898,129 @@ export function calculateFoundationDesign(
     pile: {
       message: `Deep Pile Foundation recommended per IS 2911 (Part 1/Sec 2). Bored cast-in-situ RC piles should extend to competent bearing strata to carry service load ~${criticalDesign.P.toFixed(0)} kN per column with pile caps.`,
     },
+  };
+}
+
+export interface FoundationSelectionOptimizationResult {
+  recommendedType: 'Isolated' | 'Strip' | 'Raft' | 'Pile';
+  recommendedDepthMm: number;
+  recommendedIsolatedWidthM?: number;
+  recommendedStripWidthM?: number;
+  recommendedRaftLengthM?: number;
+  recommendedRaftWidthM?: number;
+  report: FoundationReport;
+  notes: string[];
+}
+
+/**
+ * Optimizes shallow foundation type, footing depth, and un-locked plan widths starting from
+ * the engineer's current inputs. Any manually supplied width/length override is preserved
+ * as first priority and never silently overwritten.
+ */
+export function optimizeFoundationSelection(
+  joints: Joint[],
+  frames: Frame[],
+  results: AnalysisResults,
+  footingP: number,
+  footingSbc: number,
+  footingConcreteGrade: number,
+  footingRebarDia: number,
+  footingDepth: number,
+  forcedType: string,
+  isolatedWidthManual?: number,
+  stripWidthManual?: number,
+  raftLengthManual?: number,
+  raftWidthManual?: number,
+  sections?: Section[],
+  steelGrade: number = 500
+): FoundationSelectionOptimizationResult {
+  const startDepth = Math.max(150, Math.round((footingDepth || 350) / 50) * 50);
+  const isPass = (rep: FoundationReport): boolean => {
+    if (rep.selectedType === 'Isolated') return rep.isolated.designs.every((d) => d.overallStatus === 'PASS');
+    if (rep.selectedType === 'Strip') return rep.strip.designs.every((d) => d.overallStatus === 'PASS');
+    if (rep.selectedType === 'Raft') return rep.raft.overallStatus === 'PASS';
+    return true;
+  };
+
+  const initial = calculateFoundationDesign(
+    joints, frames, results, footingP, footingSbc, footingConcreteGrade, footingRebarDia,
+    footingDepth, forcedType, isolatedWidthManual, stripWidthManual, raftLengthManual, raftWidthManual,
+    sections, steelGrade
+  );
+  if (isPass(initial)) {
+    return {
+      recommendedType: initial.selectedType,
+      recommendedDepthMm: footingDepth,
+      recommendedIsolatedWidthM: isolatedWidthManual,
+      recommendedStripWidthM: stripWidthManual,
+      recommendedRaftLengthM: raftLengthManual,
+      recommendedRaftWidthM: raftWidthManual,
+      report: initial,
+      notes: [`Current ${initial.selectedType} foundation already passes all checks.`],
+    };
+  }
+
+  // First keep user's forcedType (or autoType) and step depth D up to 2000mm
+  const lockedType = forcedType !== 'Auto' ? forcedType : initial.selectedType;
+  for (let d = Math.max(startDepth, lockedType === 'Raft' ? 300 : startDepth); d <= 2000; d += 50) {
+    const rep = calculateFoundationDesign(
+      joints, frames, results, footingP, footingSbc, footingConcreteGrade, footingRebarDia,
+      d, lockedType, isolatedWidthManual, stripWidthManual, raftLengthManual, raftWidthManual,
+      sections, steelGrade
+    );
+    if (isPass(rep)) {
+      return {
+        recommendedType: rep.selectedType,
+        recommendedDepthMm: d,
+        recommendedIsolatedWidthM: isolatedWidthManual,
+        recommendedStripWidthM: stripWidthManual,
+        recommendedRaftLengthM: raftLengthManual,
+        recommendedRaftWidthM: raftWidthManual,
+        report: rep,
+        notes: [`Kept ${rep.selectedType} type and manual plan overrides; increased depth ${footingDepth} → ${d} mm to PASS.`],
+      };
+    }
+  }
+
+  // If forcedType was 'Auto', escalate foundation type Isolated -> Strip -> Raft -> Pile
+  if (forcedType === 'Auto') {
+    for (const nextType of ['Strip', 'Raft'] as const) {
+      if (nextType === initial.selectedType) continue;
+      for (let d = Math.max(startDepth, nextType === 'Raft' ? 300 : 350); d <= 2000; d += 50) {
+        const rep = calculateFoundationDesign(
+          joints, frames, results, footingP, footingSbc, footingConcreteGrade, footingRebarDia,
+          d, nextType, isolatedWidthManual, stripWidthManual, raftLengthManual, raftWidthManual,
+          sections, steelGrade
+        );
+        if (isPass(rep)) {
+          return {
+            recommendedType: nextType,
+            recommendedDepthMm: d,
+            recommendedIsolatedWidthM: isolatedWidthManual,
+            recommendedStripWidthM: stripWidthManual,
+            recommendedRaftLengthM: raftLengthManual,
+            recommendedRaftWidthM: raftWidthManual,
+            report: rep,
+            notes: [`Upgraded ${initial.selectedType} → ${nextType} (D=${d} mm) to satisfy bearing/shear/flexure checks.`],
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    recommendedType: forcedType === 'Auto' ? 'Pile' : initial.selectedType,
+    recommendedDepthMm: footingDepth,
+    recommendedIsolatedWidthM: isolatedWidthManual,
+    recommendedStripWidthM: stripWidthManual,
+    recommendedRaftLengthM: raftLengthManual,
+    recommendedRaftWidthM: raftWidthManual,
+    report: initial,
+    notes: [
+      `Shallow ${initial.selectedType} did not converge to PASS within D≤2000 mm while preserving manual overrides.`,
+      forcedType === 'Auto'
+        ? 'Recommend switching to Deep Pile Foundation (IS 2911) or Piled-Raft.'
+        : 'Relax manual plan override, increase concrete grade, or switch foundation type.',
+    ],
   };
 }

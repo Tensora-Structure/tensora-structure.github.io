@@ -32,6 +32,7 @@ import {
   designSlopedFootingIS456,
   optimizeSlopedFootingIS456,
   solvePiledRaftWinklerFEM,
+  optimizePiledRaftIS2950,
   solveRaftEnvelopeFEM,
   type ConsolidationTimeResult,
   type LShapeCutout,
@@ -73,7 +74,40 @@ export interface FoundationTakeoffPayload {
   concreteVolM3: number;
   rebarWeightKg: number;
   pileConcreteVolM3?: number;
+  excavationVolM3?: number;
+  formworkAreaM2?: number;
+  pccVolM3?: number;
   bbsRows?: BbsRow[];
+  moduleKey?: string;
+  foundationTypeLabel?: string;
+  designStatus?: 'PASS' | 'FAIL';
+  isManualEdit?: boolean;
+  silent?: boolean;
+  keyDimensions?: { label: string; value: string }[];
+  checksSummary?: { label: string; demand: string; limit: string; status: 'PASS' | 'FAIL' | 'WARN' }[];
+  pileSchedule?: {
+    groupId: string;
+    pileCount: number;
+    pileDiaMm: number;
+    pileLengthM: number;
+    capSizeM: string;
+    capDepthMm: number;
+    maxCompKN: number;
+    maxTensKN: number;
+    status: 'PASS' | 'FAIL';
+  }[];
+  designMetrics?: {
+    concreteGrade?: number;
+    steelGrade?: number;
+    sbcKPa?: number;
+    depthMm?: number;
+    maxPressureKPa?: number;
+    maxSettlementMm?: number;
+    punchingStressMPa?: number;
+    punchingLimitMPa?: number;
+    rebarDiaMm?: number;
+    mainSteelText?: string;
+  };
   modelSync?: {
     sbc?: number;
     depthMm?: number;
@@ -637,6 +671,16 @@ export function PiledRaftView({
     key: string;
   } | null>(null);
   const [runningEnv, setRunningEnv] = useState<boolean>(false);
+  const [isManualEdit, setIsManualEdit] = useState<boolean>(false);
+  const [autoSync, setAutoSync] = useState<boolean>(true);
+  const [hasSyncedOnce, setHasSyncedOnce] = useState<boolean>(false);
+  const [optBanner, setOptBanner] = useState<{ text: string; tone: 'pass' | 'fail' } | null>(null);
+
+  const markManual = <T,>(setter: (v: T) => void) => (v: T) => {
+    setter(v);
+    setIsManualEdit(true);
+    setHasSyncedOnce(true);
+  };
 
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -663,7 +707,7 @@ export function PiledRaftView({
         piles,
         columns,
         soil,
-        fck,
+        fckVal,
         fy,
       }),
     [
@@ -722,7 +766,7 @@ export function PiledRaftView({
     lShapeCutout,
     nx,
     nz,
-    fck,
+    fckVal,
     fy,
     includeSelfWeight,
     autoGroupEfficiency,
@@ -1019,63 +1063,153 @@ export function PiledRaftView({
     if (onSoilChange) onSoilChange({ ...soil, [key]: val });
   };
 
+  const buildPiledRaftTakeoffPayload = (
+    res: PiledRaftResult,
+    curL: number,
+    curB: number,
+    curD: number,
+    curFck: number,
+    curPiles: RaftPileSpec[],
+    manualFlag: boolean,
+    silent: boolean
+  ): FoundationTakeoffPayload => {
+    const fw = 2 * (curL + curB) * (curD / 1000);
+    const pcc = (curL + 0.3) * (curB + 0.3) * 0.1;
+    const exc = (curL + 1.0) * (curB + 1.0) * Math.max(0.8, Df_m + curD / 1000);
+    const maxPunch = res.punchingChecks.reduce<(typeof res.punchingChecks)[number] | null>(
+      (best, cur) => (!best || cur.ratio > best.ratio ? cur : best),
+      null
+    );
+    const avgDia = curPiles.length > 0 ? Math.round(curPiles.reduce((s, p) => s + p.diaMm, 0) / curPiles.length) : defaultDia;
+    const avgLen = curPiles.length > 0 ? Number((curPiles.reduce((s, p) => s + p.lengthM, 0) / curPiles.length).toFixed(1)) : defaultLen;
+    const maxPileComp = res.pileReactions.reduce((m, r) => Math.max(m, r.loadKN), 0);
+    const maxPileTens = res.pileReactions.reduce((m, r) => Math.max(m, r.loadKN < 0 ? Math.abs(r.loadKN) : 0), 0);
+    const pileFail = res.pileReactions.some((r) => r.ratio > 1.0);
+    const pileSchedule: NonNullable<FoundationTakeoffPayload['pileSchedule']> =
+      curPiles.length > 0
+        ? [
+            {
+              groupId: 'PILED-RAFT',
+              pileCount: curPiles.length,
+              pileDiaMm: avgDia,
+              pileLengthM: avgLen,
+              capSizeM: `${fmt(curL, 1)}×${fmt(curB, 1)}`,
+              capDepthMm: Math.round(curD),
+              maxCompKN: Number(maxPileComp.toFixed(1)),
+              maxTensKN: Number(maxPileTens.toFixed(1)),
+              status: pileFail ? 'FAIL' : 'PASS',
+            },
+          ]
+        : [];
+    const maxBarDia = Math.max(
+      res.peakWoodArmer.suggestedBotX.diaMm,
+      res.peakWoodArmer.suggestedTopX.diaMm,
+      res.peakWoodArmer.suggestedBotZ.diaMm,
+      res.peakWoodArmer.suggestedTopZ.diaMm
+    );
+    return {
+      source: 'PiledRaftFEM',
+      moduleKey: 'PiledRaft',
+      foundationTypeLabel: `IS 2950 Piled-Raft FEM (${curPiles.length} piles)`,
+      designStatus: res.overallStatus === 'FAIL' ? 'FAIL' : 'PASS',
+      isManualEdit: manualFlag,
+      silent,
+      label: `Piled-Raft ${fmt(curL, 1)}×${fmt(curB, 1)}m M${curFck} (${curPiles.length} piles, ${res.overallStatus}${manualFlag ? ', Manual' : ''})`,
+      concreteVolM3: res.concreteVol,
+      pileConcreteVolM3: res.pileConcreteVol,
+      excavationVolM3: exc,
+      formworkAreaM2: fw,
+      pccVolM3: pcc,
+      rebarWeightKg: res.rebarWeightKg,
+      bbsRows: res.bbsRows,
+      keyDimensions: [
+        { label: 'Mat Plan (L × B)', value: `${fmt(curL, 2)} × ${fmt(curB, 2)} m` },
+        { label: 'Mat Thickness (D)', value: `${fmtInt(curD)} mm` },
+        { label: 'Coupled Piles', value: `${curPiles.length} × Ø${avgDia}mm, L=${avgLen}m` },
+        { label: 'Load Share (Piles/Soil)', value: `${fmt(res.pileLoadSharePct, 0)}% / ${fmt(res.raftLoadSharePct, 0)}%` },
+        { label: 'Bot / Top X Steel', value: `${fmtBar(res.peakWoodArmer.suggestedBotX)} / ${fmtBar(res.peakWoodArmer.suggestedTopX)}` },
+        { label: 'Grades', value: `M${curFck} / Fe${fy}` },
+      ],
+      checksSummary: res.checks.slice(0, 16).map((c) => {
+        const dec = c.unit === 'MPa' || c.unit === 'ratio' || c.unit === 'mm' ? 2 : 1;
+        return { label: c.name, demand: `${fmt(c.demand, dec)} ${c.unit}`, limit: `${fmt(c.capacity, dec)} ${c.unit}`, status: c.status };
+      }),
+      pileSchedule,
+      designMetrics: {
+        concreteGrade: curFck,
+        steelGrade: fy,
+        sbcKPa: Number(res.bearingCapacity.qAllowableUsed.toFixed(1)),
+        depthMm: Math.round(curD),
+        maxPressureKPa: Number(res.summary.qMax_kPa.toFixed(1)),
+        maxSettlementMm: Number(res.summary.maxSettlement_mm.toFixed(1)),
+        punchingStressMPa: maxPunch ? Number(maxPunch.tauV_MPa.toFixed(2)) : undefined,
+        punchingLimitMPa: maxPunch ? Number(maxPunch.limit_MPa.toFixed(2)) : undefined,
+        rebarDiaMm: maxBarDia,
+        mainSteelText: `Bot X: ${fmtBar(res.peakWoodArmer.suggestedBotX)}, Top X: ${fmtBar(res.peakWoodArmer.suggestedTopX)}`,
+      },
+      modelSync: {
+        foundationType: 'Raft',
+        raftLengthM: curL,
+        raftWidthM: curB,
+        depthMm: Math.round(curD),
+        fck: curFck,
+        rebarDia: maxBarDia,
+      },
+    };
+  };
+
+  React.useEffect(() => {
+    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const timer = window.setTimeout(() => {
+      onExportTakeoff(buildPiledRaftTakeoffPayload(result, L_m, B_m, D_mm, fckVal, piles, isManualEdit, true));
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal, piles]);
+
+  const handleResetPiledRaft = () => {
+    const freshL = initialDims.L;
+    const freshB = initialDims.B;
+    const freshD = Math.max(400, depthMm);
+    setColumns(seedCols);
+    setL_m(freshL);
+    setB_m(freshB);
+    setD_mm(freshD);
+    setFckVal(Math.max(20, fck));
+    setPiles(generateAutoPileGrid(freshL, freshB, 3, 2, 600, 14, 950, 2350, []));
+    setLCorner('None');
+    setOpenings([]);
+    setIsManualEdit(false);
+    setOptBanner(null);
+  };
+
   const handleOptimizePiledRaft = () => {
-    let bestL = Math.max(2, L_m);
-    let bestB = Math.max(2, B_m);
-    let bestD = Math.max(250, D_mm);
-    let bestFck = fckVal;
-    let bestPiles = piles;
-    let bestRes = result;
-    const probeNx = Math.round(clamp(nx, 8, 12));
-    const probeNz = Math.round(clamp(nz, 8, 12));
-    const fckTiers = Array.from(new Set([fckVal, 25, 30, 35, 40, 45, 50].filter((g) => g >= fckVal))).sort((a, b) => a - b);
-
-    const runTrial = (tL: number, tB: number, tD: number, tFck: number, tPiles: RaftPileSpec[], fullMesh: boolean) =>
-      solvePiledRaftWinklerFEM({
-        L_m: tL, B_m: tB, D_mm: tD, Df_m: Math.max(0.4, Df_m), columns, piles: tPiles, soil,
-        ks_kNm3: autoKs ? undefined : Math.max(500, ksInput), openings, lShapeCutout,
-        nx: fullMesh ? Math.round(clamp(nx, 8, 24)) : probeNx,
-        nz: fullMesh ? Math.round(clamp(nz, 8, 24)) : probeNz,
-        fck_MPa: tFck, fy_MPa: fy, cover_mm: 50, includeSelfWeight, autoGroupEfficiency,
-      });
-
-    outer: for (const tryFck of fckTiers) {
-      let curL = bestL;
-      let curB = bestB;
-      let curD = D_mm;
-      let curPiles = bestPiles;
-      for (let step = 0; step < 20; step++) {
-        const trial = runTrial(curL, curB, curD, tryFck, curPiles, false);
-        if (trial.overallStatus === 'PASS') {
-          const verified = runTrial(curL, curB, curD, tryFck, curPiles, true);
-          if (verified.overallStatus === 'PASS') {
-            bestL = curL; bestB = curB; bestD = curD; bestFck = tryFck; bestPiles = curPiles; bestRes = verified;
-            break outer;
-          }
-        }
-        bestL = curL; bestB = curB; bestD = curD; bestFck = tryFck; bestPiles = curPiles; bestRes = trial;
-        const pileFail = trial.checks.some((c) => c.status === 'FAIL' && /pile/i.test(`${c.category} ${c.name}`));
-        const bearingFail = trial.checks.some((c) => c.status === 'FAIL' && /bearing|pressure|uplift|settlement/i.test(`${c.category} ${c.name}`));
-        const capFail = trial.checks.some((c) => c.status === 'FAIL' && /punch|shear|flex|moment/i.test(`${c.category} ${c.name}`));
-        if (pileFail) {
-          curPiles = curPiles.map((pl) => ({
-            ...pl,
-            diaMm: Math.min(1500, pl.diaMm + 100),
-            lengthM: Math.min(35, pl.lengthM + 2),
-            qGeoAllowKN: Math.round(pl.qGeoAllowKN * 1.25),
-            qGeoUltKN: Math.round(pl.qGeoUltKN * 1.25),
-          }));
-        }
-        if (capFail || (!pileFail && !bearingFail)) {
-          curD = Math.min(2200, curD + 50);
-        }
-        if (bearingFail) {
-          curL = Math.min(45, Number((curL + 0.5).toFixed(1)));
-          curB = Math.min(45, Number((curB + 0.5).toFixed(1)));
-        }
-      }
-    }
-
+    const before = `${fmt(L_m, 1)}×${fmt(B_m, 1)}×${fmtInt(D_mm)} mm, ${piles.length} piles (${result.overallStatus})`;
+    const opt = optimizePiledRaftIS2950({
+      L_m: Math.max(2, L_m),
+      B_m: Math.max(2, B_m),
+      D_mm: Math.max(250, D_mm),
+      Df_m: Math.max(0.4, Df_m),
+      columns,
+      piles,
+      soil,
+      ks_kNm3: autoKs ? undefined : Math.max(500, ksInput),
+      openings,
+      lShapeCutout,
+      nx: Math.round(clamp(nx, 8, 24)),
+      nz: Math.round(clamp(nz, 8, 24)),
+      fck_MPa: fckVal,
+      fy_MPa: fy,
+      cover_mm: 50,
+      includeSelfWeight,
+      autoGroupEfficiency,
+    });
+    const bestL = opt.input.L_m;
+    const bestB = opt.input.B_m;
+    const bestD = opt.input.D_mm;
+    const bestFck = opt.input.fck_MPa ?? fckVal;
+    const bestPiles = opt.input.piles;
+    const bestRes = opt.result;
     setL_m(bestL);
     setB_m(bestB);
     setD_mm(bestD);
@@ -1083,23 +1217,21 @@ export function PiledRaftView({
     setPiles(bestPiles);
     setEnvelopeState(null);
     setDisplayEnvelope(false);
+    setIsManualEdit(false);
+    setHasSyncedOnce(true);
+    setOptBanner(
+      bestRes.overallStatus === 'PASS'
+        ? {
+            tone: 'pass',
+            text: `${before} → ${fmt(bestL, 1)}×${fmt(bestB, 1)}×${fmtInt(bestD)} mm M${bestFck}, ${bestPiles.length} piles (PASS)`,
+          }
+        : {
+            tone: 'fail',
+            text: opt.notes.slice(0, 2).join(' | ') || 'Piled-Raft still failing — deepen piles or increase diameter.',
+          }
+    );
     if (onExportTakeoff) {
-      onExportTakeoff({
-        source: 'PiledRaftFEM',
-        label: `Piled-Raft ${fmt(bestL, 1)}×${fmt(bestB, 1)}m M${bestFck} (${bestPiles.length} piles, ${bestRes.overallStatus})`,
-        concreteVolM3: bestRes.concreteVol,
-        pileConcreteVolM3: bestRes.pileConcreteVol,
-        rebarWeightKg: bestRes.rebarWeightKg,
-        bbsRows: bestRes.bbsRows,
-        modelSync: {
-          foundationType: 'Raft',
-          raftLengthM: bestL,
-          raftWidthM: bestB,
-          depthMm: Math.round(bestD),
-          fck: bestFck,
-          rebarDia: 16,
-        },
-      });
+      onExportTakeoff(buildPiledRaftTakeoffPayload(bestRes, bestL, bestB, bestD, bestFck, bestPiles, false, false));
     }
   };
 
@@ -1167,39 +1299,58 @@ export function PiledRaftView({
                 type="button"
                 onClick={handleOptimizePiledRaft}
                 className="inline-flex items-center gap-1 rounded border border-[#004A99] bg-[#004A99] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#003a7a]"
-                title="Step mat thickness until PASS & immediately apply to the main model"
+                title="Optimize raft thickness/plan and piles via IS 2950 / IS 2911 & sync immediately"
               >
-                Optimize Mat
+                Optimize Piled-Raft
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  onExportTakeoff({
-                    source: 'PiledRaftFEM',
-                    label: `Piled-Raft ${fmt(L_m, 1)}×${fmt(B_m, 1)}m (${piles.length} piles)`,
-                    concreteVolM3: result.concreteVol,
-                    pileConcreteVolM3: result.pileConcreteVol,
-                    rebarWeightKg: result.rebarWeightKg,
-                    bbsRows: result.bbsRows,
-                    modelSync: {
-                      foundationType: 'Raft',
-                      raftLengthM: Math.max(2, L_m),
-                      raftWidthM: Math.max(2, B_m),
-                      depthMm: Math.round(D_mm),
-                      fck: fckVal,
-                      rebarDia: 16,
-                    },
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded border border-emerald-600 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                onClick={() => {
+                  setHasSyncedOnce(true);
+                  onExportTakeoff(buildPiledRaftTakeoffPayload(result, L_m, B_m, D_mm, fckVal, piles, isManualEdit, false));
+                }}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold ${
+                  isManualEdit
+                    ? 'border-emerald-700 bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'border-emerald-600 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
               >
                 <Download className="h-3 w-3" />
-                Sync BOQ
+                Sync to Report
               </button>
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#D1D1D1] bg-[#FAFAFA] px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-600">
+                <input type="checkbox" checked={autoSync} onChange={(e) => setAutoSync(e.target.checked)} className="accent-[#004A99]" />
+                Auto-Sync
+              </label>
             </>
+          ) : null}
+          {isManualEdit ? (
+            <div className="inline-flex items-center gap-1">
+              <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800">
+                Manual Override Active
+              </span>
+              <button
+                type="button"
+                onClick={handleResetPiledRaft}
+                className="text-[9.5px] font-bold text-[#004A99] hover:underline"
+              >
+                Reset Auto
+              </button>
+            </div>
           ) : null}
         </div>
       </div>
+      {optBanner ? (
+        <div
+          className={`rounded border px-2.5 py-1 text-[10px] font-semibold ${
+            optBanner.tone === 'pass'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {optBanner.text}
+        </div>
+      ) : null}
 
       {/* Main 3-Column CAD Layout */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 xl:grid-cols-[280px_minmax(0,1fr)_310px]">
@@ -1209,12 +1360,12 @@ export function PiledRaftView({
           <div>
             <SectionHeading icon={Grid} title="Mat Geometry & Mesh" />
             <div className="grid grid-cols-3 gap-1.5">
-              <NumInput label="L" unit="m" value={L_m} min={2} max={60} step={0.5} onChange={setL_m} />
-              <NumInput label="B" unit="m" value={B_m} min={2} max={60} step={0.5} onChange={setB_m} />
-              <NumInput label="D" unit="mm" value={D_mm} min={250} max={3000} step={50} onChange={setD_mm} />
-              <NumInput label="Df" unit="m" value={Df_m} min={0.4} max={12} step={0.1} onChange={setDf_m} />
-              <NumInput label="nx" value={nx} min={8} max={24} step={2} onChange={setNx} />
-              <NumInput label="nz" value={nz} min={8} max={24} step={2} onChange={setNz} />
+              <NumInput label="L" unit="m" value={L_m} min={2} max={60} step={0.5} onChange={markManual(setL_m)} />
+              <NumInput label="B" unit="m" value={B_m} min={2} max={60} step={0.5} onChange={markManual(setB_m)} />
+              <NumInput label="D" unit="mm" value={D_mm} min={250} max={3000} step={50} onChange={markManual(setD_mm)} />
+              <NumInput label="Df" unit="m" value={Df_m} min={0.4} max={12} step={0.1} onChange={markManual(setDf_m)} />
+              <NumInput label="nx" value={nx} min={8} max={24} step={2} onChange={markManual(setNx)} />
+              <NumInput label="nz" value={nz} min={8} max={24} step={2} onChange={markManual(setNz)} />
             </div>
             <div className="mt-1.5 grid grid-cols-2 items-end gap-1.5">
               <NumInput
@@ -1233,6 +1384,8 @@ export function PiledRaftView({
                   onChange={(e) => {
                     if (e.target.checked) setKsInput(Math.round(result.summary.ksUsed_kNm3));
                     setAutoKs(e.target.checked);
+                    setIsManualEdit(true);
+                    setHasSyncedOnce(true);
                   }}
                   className="accent-[#004A99]"
                 />
@@ -1244,7 +1397,7 @@ export function PiledRaftView({
                 <input
                   type="checkbox"
                   checked={includeSelfWeight}
-                  onChange={(e) => setIncludeSelfWeight(e.target.checked)}
+                  onChange={(e) => { setIncludeSelfWeight(e.target.checked); setIsManualEdit(true); setHasSyncedOnce(true); }}
                   className="accent-[#004A99]"
                 />
                 Self-wt
@@ -1253,7 +1406,7 @@ export function PiledRaftView({
                 <input
                   type="checkbox"
                   checked={autoGroupEfficiency}
-                  onChange={(e) => setAutoGroupEfficiency(e.target.checked)}
+                  onChange={(e) => { setAutoGroupEfficiency(e.target.checked); setIsManualEdit(true); setHasSyncedOnce(true); }}
                   className="accent-[#004A99]"
                 />
                 Group η (IS 2911)
@@ -1276,7 +1429,7 @@ export function PiledRaftView({
                 <button
                   key={corner}
                   type="button"
-                  onClick={() => setLCorner(corner)}
+                  onClick={() => { setLCorner(corner); setIsManualEdit(true); setHasSyncedOnce(true); }}
                   className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
                     lCorner === corner
                       ? 'border-[#004A99] bg-[#E8F0FE] text-[#004A99]'
@@ -1289,8 +1442,8 @@ export function PiledRaftView({
             </div>
             {lCorner !== 'None' ? (
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                <NumInput label="Notch w" unit="m" value={lW} min={0.5} max={L_m * 0.8} step={0.25} onChange={setLW} />
-                <NumInput label="Notch h" unit="m" value={lH} min={0.5} max={B_m * 0.8} step={0.25} onChange={setLH} />
+                <NumInput label="Notch w" unit="m" value={lW} min={0.5} max={L_m * 0.8} step={0.25} onChange={markManual(setLW)} />
+                <NumInput label="Notch h" unit="m" value={lH} min={0.5} max={B_m * 0.8} step={0.25} onChange={markManual(setLH)} />
               </div>
             ) : null}
           </div>
@@ -1380,7 +1533,9 @@ export function PiledRaftView({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setIsManualEdit(true);
+                      setHasSyncedOnce(true);
                       setPiles((prev) => [
                         ...prev,
                         {
@@ -1392,8 +1547,8 @@ export function PiledRaftView({
                           qGeoAllowKN: defaultQAllow,
                           qGeoUltKN: defaultQUlt,
                         },
-                      ])
-                    }
+                      ]);
+                    }}
                     className="inline-flex items-center gap-0.5 rounded bg-[#E8F0FE] px-1.5 py-0.5 text-[9px] font-semibold text-[#004A99] hover:bg-blue-100"
                   >
                     <Plus className="h-2.5 w-2.5" /> Add
@@ -1421,7 +1576,9 @@ export function PiledRaftView({
               </div>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setIsManualEdit(true);
+                  setHasSyncedOnce(true);
                   setPiles(
                     generateAutoPileGrid(
                       L_m,
@@ -1435,8 +1592,8 @@ export function PiledRaftView({
                       openings,
                       lShapeCutout
                     )
-                  )
-                }
+                  );
+                }}
                 className="w-full rounded border border-[#004A99] bg-[#E8F0FE] py-1 text-[10px] font-semibold text-[#004A99] hover:bg-blue-100"
               >
                 Auto Grid ({gridNx}×{gridNz} avoiding cutouts)
@@ -2407,7 +2564,17 @@ export function SlopedRetainingView({
   const [rwKv, setRwKv] = useState<number>(0.04);
   const [rwLen, setRwLen] = useState<number>(10);
   const [rwPassiveFront, setRwPassiveFront] = useState<boolean>(false);
+  const [isManualEdit, setIsManualEdit] = useState<boolean>(false);
+  const [autoSync, setAutoSync] = useState<boolean>(true);
+  const [hasSyncedOnce, setHasSyncedOnce] = useState<boolean>(false);
+  const [optBanner, setOptBanner] = useState<{ text: string; tone: 'pass' | 'fail' } | null>(null);
   const rwSvgRef = useRef<SVGSVGElement | null>(null);
+
+  const markManual = <T,>(setter: (v: T) => void) => (v: T) => {
+    setter(v);
+    setIsManualEdit(true);
+    setHasSyncedOnce(true);
+  };
 
   const slopedResult: SlopedFootingResult = useMemo(() => {
     const input: SlopedFootingInput = {
@@ -2459,8 +2626,145 @@ export function SlopedRetainingView({
     return designRetainingWallIS14458(input);
   }, [rwStemH, rwStemTop, rwStemBot, rwBaseW, rwToe, rwBaseThk, rwKeyDepth, rwKeyThk, rwGamma, rwPhi, rwCoh, rwSlope, rwSurch, rwGwt, rwWallDelta, rwKh, rwKv, soil, fckVal, fy, rwLen, rwPassiveFront]);
 
+  const buildSlopedTakeoffPayload = (
+    optRes: SlopedFootingResult,
+    curFck: number,
+    curTotalMm: number,
+    curDiaX: number,
+    curDiaZ: number,
+    manualFlag: boolean,
+    silent: boolean
+  ): FoundationTakeoffPayload => {
+    const fw = 2 * (optRes.L_m + optRes.B_m) * (optRes.edgeDepthUsed_mm / 1000);
+    const pcc = (optRes.L_m + 0.3) * (optRes.B_m + 0.3) * 0.1;
+    const exc = (optRes.L_m + 0.6) * (optRes.B_m + 0.6) * Math.max(0.6, sfDf);
+    return {
+      source: 'SlopedFooting',
+      moduleKey: 'Sloped',
+      foundationTypeLabel: `IS 456 Sloped Footing (${fmt(optRes.L_m, 2)}×${fmt(optRes.B_m, 2)}m)`,
+      designStatus: optRes.overallStatus === 'FAIL' ? 'FAIL' : 'PASS',
+      isManualEdit: manualFlag,
+      silent,
+      label: `Sloped Pad ${fmt(optRes.L_m, 2)}×${fmt(optRes.B_m, 2)}m M${curFck} (${optRes.overallStatus}${manualFlag ? ', Manual' : ''})`,
+      concreteVolM3: optRes.frustumVol_m3,
+      excavationVolM3: exc,
+      formworkAreaM2: fw,
+      pccVolM3: pcc,
+      rebarWeightKg: optRes.rebarWeightKg,
+      bbsRows: optRes.bbsRows,
+      keyDimensions: [
+        { label: 'Plan Size (L × B)', value: `${fmt(optRes.L_m, 2)} × ${fmt(optRes.B_m, 2)} m` },
+        { label: 'Depth (Edge / Total)', value: `${fmtInt(optRes.edgeDepthUsed_mm)} / ${fmtInt(optRes.totalDepthUsed_mm)} mm` },
+        { label: 'Top Collar', value: `${fmt(optRes.topCollarL_m, 2)} × ${fmt(optRes.topCollarB_m, 2)} m` },
+        { label: 'Concrete Saved', value: `${fmt(optRes.savingsPct, 1)}% vs flat` },
+        { label: 'Steel X / Z', value: `${fmtBar(optRes.flexureX.bars)} / ${fmtBar(optRes.flexureZ.bars)}` },
+        { label: 'Grades', value: `M${curFck} / Fe${fy}` },
+      ],
+      checksSummary: optRes.checks.slice(0, 16).map((c) => {
+        const dec = c.unit === 'MPa' || c.unit === 'ratio' || c.unit === 'mm' ? 2 : 1;
+        return { label: c.name, demand: `${fmt(c.demand, dec)} ${c.unit}`, limit: `${fmt(c.capacity, dec)} ${c.unit}`, status: c.status };
+      }),
+      designMetrics: {
+        concreteGrade: curFck,
+        steelGrade: fy,
+        sbcKPa: Number(optRes.bearingCapacity.qAllowableUsed.toFixed(1)),
+        depthMm: Math.round(curTotalMm),
+        maxPressureKPa: Number(optRes.soilPressureSls.qMax.toFixed(1)),
+        maxSettlementMm: Number(optRes.settlement.totalSettlement_mm.toFixed(1)),
+        punchingStressMPa: Number(optRes.punchingCheck.tauV_MPa.toFixed(2)),
+        punchingLimitMPa: Number(optRes.punchingCheck.limit_MPa.toFixed(2)),
+        rebarDiaMm: Math.max(curDiaX, curDiaZ),
+        mainSteelText: `X: ${fmtBar(optRes.flexureX.bars)}, Z: ${fmtBar(optRes.flexureZ.bars)}`,
+      },
+      modelSync: {
+        foundationType: 'Isolated',
+        isolatedWidthM: Math.max(optRes.L_m, optRes.B_m),
+        depthMm: Math.round(curTotalMm),
+        fck: curFck,
+        rebarDia: Math.max(curDiaX, curDiaZ),
+      },
+    };
+  };
+
+  const buildRetainingTakeoffPayload = (
+    optRes: RetainingWallResult,
+    curFck: number,
+    manualFlag: boolean,
+    silent: boolean
+  ): FoundationTakeoffPayload => {
+    const g = optRes.geometry;
+    const fw = (2 * g.stemHeight_m + 2 * (g.baseThk_mm / 1000)) * g.wallLength_m;
+    const pcc = (g.baseWidth_m + 0.3) * g.wallLength_m * 0.1;
+    const exc = (g.baseWidth_m + 0.6) * g.wallLength_m * Math.max(1.0, g.baseThk_mm / 1000 + 0.8);
+    const maxQ = optRes.stability.seismic
+      ? Math.max(optRes.stability.static.qMax_kPa, optRes.stability.seismic.qMax_kPa)
+      : optRes.stability.static.qMax_kPa;
+    return {
+      source: 'RetainingWall',
+      moduleKey: 'RetainingWall',
+      foundationTypeLabel: `IS 14458 Retaining Wall (H=${fmt(g.stemHeight_m, 1)}m)`,
+      designStatus: optRes.overallStatus === 'FAIL' ? 'FAIL' : 'PASS',
+      isManualEdit: manualFlag,
+      silent,
+      label: `Retaining Wall H=${fmt(g.stemHeight_m, 1)}m × ${fmt(g.wallLength_m, 1)}m M${curFck} (${optRes.overallStatus}${manualFlag ? ', Manual' : ''})`,
+      concreteVolM3: optRes.quantities.totalConcreteVol_m3,
+      excavationVolM3: exc,
+      formworkAreaM2: fw,
+      pccVolM3: pcc,
+      rebarWeightKg: optRes.quantities.totalRebarWeight_kg,
+      bbsRows: optRes.bbsRows,
+      keyDimensions: [
+        { label: 'Stem H × Wall Run', value: `${fmt(g.stemHeight_m, 2)} m × ${fmt(g.wallLength_m, 1)} m` },
+        { label: 'Stem Top / Base', value: `${fmtInt(g.stemTopThk_mm)} / ${fmtInt(g.stemBotThk_mm)} mm` },
+        { label: 'Base W × Thk', value: `${fmt(g.baseWidth_m, 2)} m × ${fmtInt(g.baseThk_mm)} mm` },
+        { label: 'Toe / Heel Proj', value: `${fmt(g.toeProj_m, 2)} / ${fmt(g.heelProj_m, 2)} m` },
+        { label: 'Shear Key', value: g.shearKeyDepth_mm > 0 ? `${fmtInt(g.shearKeyThk_mm)}×${fmtInt(g.shearKeyDepth_mm)} mm` : 'None' },
+        { label: 'FOS (OT / Slide)', value: `${fmt(optRes.stability.static.fosOverturning, 2)} / ${fmt(optRes.stability.static.fosSliding, 2)}` },
+      ],
+      checksSummary: optRes.checks.slice(0, 16).map((c) => {
+        const dec = c.unit === 'MPa' || c.unit === 'ratio' || c.unit === 'FOS' ? 2 : 1;
+        return { label: c.name, demand: `${fmt(c.demand, dec)} ${c.unit}`, limit: `${fmt(c.capacity, dec)} ${c.unit}`, status: c.status };
+      }),
+      designMetrics: {
+        concreteGrade: curFck,
+        steelGrade: fy,
+        sbcKPa: Number(optRes.stability.bearingCapacity.qAllowableUsed.toFixed(1)),
+        depthMm: Math.round(g.baseThk_mm),
+        maxPressureKPa: Number(maxQ.toFixed(1)),
+        rebarDiaMm: optRes.design.stemBase.bars.diaMm,
+        mainSteelText: `Stem: ${fmtBar(optRes.design.stemBase.bars)}, Heel: ${fmtBar(optRes.design.heelSlab.bars)}, Toe: ${fmtBar(optRes.design.toeSlab.bars)}`,
+      },
+    };
+  };
+
+  React.useEffect(() => {
+    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const timer = window.setTimeout(() => {
+      if (mode === 'sloped') {
+        onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, sfTotalMm, sfDiaX, sfDiaZ, isManualEdit, true));
+      } else {
+        onExportTakeoff(buildRetainingTakeoffPayload(rwResult, fckVal, isManualEdit, true));
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, mode, slopedResult, rwResult, fckVal]);
+
+  const handleResetSlopedWall = () => {
+    setIsManualEdit(false);
+    setOptBanner(null);
+    if (mode === 'sloped') {
+      setSfL(2.6); setSfB(2.4); setSfEdgeMm(200); setSfTotalMm(600); setSfMarginMm(75);
+      setSfDiaX(16); setSfDiaZ(16); setFckVal(Math.max(20, fck));
+    } else {
+      setRwStemH(4.2); setRwStemTop(250); setRwStemBot(450); setRwBaseW(3.1); setRwToe(0.8);
+      setRwBaseThk(450); setRwKeyDepth(450); setRwKeyThk(350); setFckVal(Math.max(20, fck));
+    }
+  };
+
   const handleOptimizeSloped = () => {
-    const { input: optIn, result: optRes } = optimizeSlopedFootingIS456({
+    const before = `${fmt(sfL, 2)}×${fmt(sfB, 2)}×${fmtInt(sfTotalMm)} (${slopedResult.overallStatus})`;
+    const opt = optimizeSlopedFootingIS456({
       L_m: Math.max(0.8, sfL),
       B_m: Math.max(0.8, sfB),
       edgeDepth_mm: sfEdgeMm,
@@ -2478,6 +2782,7 @@ export function SlopedRetainingView({
       sls: { P_kN: sfP, Mx_kNm: sfMx, Mz_kNm: sfMz, Hx_kN: sfHx, Hz_kN: sfHz },
       isLateral: sfIsLateral,
     });
+    const { input: optIn, result: optRes } = opt;
     setSfL(optIn.L_m);
     setSfB(optIn.B_m);
     setSfEdgeMm(optIn.edgeDepth_mm);
@@ -2485,24 +2790,20 @@ export function SlopedRetainingView({
     setSfDiaX(optIn.barDiaX_mm);
     setSfDiaZ(optIn.barDiaZ_mm);
     setFckVal(optIn.fck_MPa);
-    onExportTakeoff?.({
-      source: 'SlopedFooting',
-      label: `Sloped Pad ${fmt(optRes.L_m, 2)}×${fmt(optRes.B_m, 2)}m M${optIn.fck_MPa} (${optRes.overallStatus})`,
-      concreteVolM3: optRes.frustumVol_m3,
-      rebarWeightKg: optRes.rebarWeightKg,
-      bbsRows: optRes.bbsRows,
-      modelSync: {
-        foundationType: 'Isolated',
-        isolatedWidthM: Math.max(optRes.L_m, optRes.B_m),
-        depthMm: Math.round(optIn.totalDepth_mm),
-        fck: optIn.fck_MPa,
-        rebarDia: Math.max(optIn.barDiaX_mm, optIn.barDiaZ_mm),
-      },
-    });
+    setIsManualEdit(false);
+    setHasSyncedOnce(true);
+    const notes = (opt as { notes?: string[] }).notes ?? [];
+    setOptBanner(
+      optRes.overallStatus === 'PASS'
+        ? { tone: 'pass', text: `${before} → ${fmt(optIn.L_m, 2)}×${fmt(optIn.B_m, 2)}×${fmtInt(optIn.totalDepth_mm)} M${optIn.fck_MPa} (PASS)` }
+        : { tone: 'fail', text: notes.slice(0, 2).join(' | ') || 'Still failing within search bounds.' }
+    );
+    onExportTakeoff?.(buildSlopedTakeoffPayload(optRes, optIn.fck_MPa, optIn.totalDepth_mm, optIn.barDiaX_mm, optIn.barDiaZ_mm, false, false));
   };
 
   const handleOptimizeWall = () => {
-    const { input: optIn, result: optRes } = optimizeRetainingWallIS14458({
+    const before = `B=${fmt(rwBaseW, 2)}m, Stem=${rwStemBot}mm, Key=${rwKeyDepth}mm (${rwResult.overallStatus})`;
+    const opt = optimizeRetainingWallIS14458({
       stemHeight_m: Math.max(1.0, rwStemH),
       stemTopThk_mm: Math.max(150, rwStemTop),
       stemBotThk_mm: Math.max(rwStemTop, rwStemBot),
@@ -2526,6 +2827,7 @@ export function SlopedRetainingView({
       wallLength_m: Math.max(1.0, rwLen),
       includePassiveFront: rwPassiveFront,
     });
+    const { input: optIn, result: optRes } = opt;
     setRwStemBot(optIn.stemBotThk_mm);
     setRwBaseW(optIn.baseWidth_m);
     setRwToe(optIn.toeProj_m);
@@ -2533,17 +2835,15 @@ export function SlopedRetainingView({
     setRwKeyDepth(optIn.shearKeyDepth_mm ?? 0);
     setRwKeyThk(optIn.shearKeyThk_mm ?? rwKeyThk);
     setFckVal(optIn.fck_MPa);
-    onExportTakeoff?.({
-      source: 'RetainingWall',
-      label: `Retaining Wall H=${fmt(optRes.geometry.stemHeight_m, 1)}m × ${fmt(optRes.geometry.wallLength_m, 1)}m M${optIn.fck_MPa} (${optRes.overallStatus})`,
-      concreteVolM3: optRes.quantities.totalConcreteVol_m3,
-      rebarWeightKg: optRes.quantities.totalRebarWeight_kg,
-      bbsRows: optRes.bbsRows,
-      modelSync: {
-        fck: optIn.fck_MPa,
-        depthMm: optIn.baseThk_mm,
-      },
-    });
+    setIsManualEdit(false);
+    setHasSyncedOnce(true);
+    const notes = (opt as { notes?: string[] }).notes ?? [];
+    setOptBanner(
+      optRes.overallStatus === 'PASS'
+        ? { tone: 'pass', text: `${before} → B=${fmt(optIn.baseWidth_m, 2)}m, Stem=${optIn.stemBotThk_mm}mm, Key=${optIn.shearKeyDepth_mm ?? 0}mm M${optIn.fck_MPa} (PASS)` }
+        : { tone: 'fail', text: notes.slice(0, 2).join(' | ') || 'Retaining wall still failing — check backfill/seismic/soil.' }
+    );
+    onExportTakeoff?.(buildRetainingTakeoffPayload(optRes, optIn.fck_MPa, false, false));
   };
 
   const padScene3D: FoundationScene3D = useMemo(() => {
@@ -2801,39 +3101,58 @@ export function SlopedRetainingView({
             <FileSpreadsheet className="h-3 w-3" /> BBS CSV
           </button>
           {onExportTakeoff ? (
-            <button
-              type="button"
-              onClick={() =>
-                mode === 'sloped'
-                  ? onExportTakeoff({
-                      source: 'SlopedFooting',
-                      label: `Sloped Pad ${fmt(slopedResult.L_m, 2)}×${fmt(slopedResult.B_m, 2)}m`,
-                      concreteVolM3: slopedResult.frustumVol_m3,
-                      rebarWeightKg: slopedResult.rebarWeightKg,
-                      bbsRows: slopedResult.bbsRows,
-                      modelSync: {
-                        foundationType: 'Isolated',
-                        isolatedWidthM: Math.max(slopedResult.L_m, slopedResult.B_m),
-                        depthMm: Math.round(sfTotalMm),
-                        fck: fckVal,
-                        rebarDia: Math.max(sfDiaX, sfDiaZ),
-                      },
-                    })
-                  : onExportTakeoff({
-                      source: 'RetainingWall',
-                      label: `Retaining Wall H=${fmt(rwResult.geometry.stemHeight_m, 1)}m × ${fmt(rwResult.geometry.wallLength_m, 1)}m`,
-                      concreteVolM3: rwResult.quantities.totalConcreteVol_m3,
-                      rebarWeightKg: rwResult.quantities.totalRebarWeight_kg,
-                      bbsRows: rwResult.bbsRows,
-                    })
-              }
-              className="inline-flex items-center gap-1 rounded border border-emerald-600 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
-            >
-              <Download className="h-3 w-3" /> Sync BOQ
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setHasSyncedOnce(true);
+                  if (mode === 'sloped') {
+                    onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, sfTotalMm, sfDiaX, sfDiaZ, isManualEdit, false));
+                  } else {
+                    onExportTakeoff(buildRetainingTakeoffPayload(rwResult, fckVal, isManualEdit, false));
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold ${
+                  isManualEdit
+                    ? 'border-emerald-700 bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'border-emerald-600 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                <Download className="h-3 w-3" /> Sync to Report
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#D1D1D1] bg-[#FAFAFA] px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-600">
+                <input type="checkbox" checked={autoSync} onChange={(e) => setAutoSync(e.target.checked)} className="accent-[#004A99]" />
+                Auto-Sync
+              </label>
+            </>
+          ) : null}
+          {isManualEdit ? (
+            <div className="inline-flex items-center gap-1">
+              <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800">
+                Manual Override Active
+              </span>
+              <button
+                type="button"
+                onClick={handleResetSlopedWall}
+                className="text-[9.5px] font-bold text-[#004A99] hover:underline"
+              >
+                Reset Auto
+              </button>
+            </div>
           ) : null}
         </div>
       </div>
+      {optBanner ? (
+        <div
+          className={`rounded border px-2.5 py-1 text-[10px] font-semibold ${
+            optBanner.tone === 'pass'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {optBanner.text}
+        </div>
+      ) : null}
 
       {/* Mode Body */}
       {mode === 'sloped' ? (
@@ -2843,14 +3162,14 @@ export function SlopedRetainingView({
             <div>
               <SectionHeading icon={Grid} title="Frustum Geometry" />
               <div className="grid grid-cols-2 gap-1.5">
-                <NumInput label="Length L" unit="m" value={sfL} min={0.8} step={0.1} onChange={setSfL} />
-                <NumInput label="Width B" unit="m" value={sfB} min={0.8} step={0.1} onChange={setSfB} />
-                <NumInput label="Edge Depth" unit="mm" value={sfEdgeMm} min={100} max={1200} step={25} onChange={setSfEdgeMm} />
-                <NumInput label="Total Depth" unit="mm" value={sfTotalMm} min={150} max={2000} step={25} onChange={setSfTotalMm} />
-                <NumInput label="Pedestal Collar" unit="mm" value={sfMarginMm} min={0} max={400} step={25} onChange={setSfMarginMm} />
-                <NumInput label="Founding Df" unit="m" value={sfDf} min={0.5} max={8} step={0.1} onChange={setSfDf} />
-                <NumInput label="Col B (X)" unit="mm" value={sfColB} min={150} step={25} onChange={setSfColB} />
-                <NumInput label="Col H (Z)" unit="mm" value={sfColH} min={150} step={25} onChange={setSfColH} />
+                <NumInput label="Length L" unit="m" value={sfL} min={0.8} step={0.1} onChange={markManual(setSfL)} />
+                <NumInput label="Width B" unit="m" value={sfB} min={0.8} step={0.1} onChange={markManual(setSfB)} />
+                <NumInput label="Edge Depth" unit="mm" value={sfEdgeMm} min={100} max={1200} step={25} onChange={markManual(setSfEdgeMm)} />
+                <NumInput label="Total Depth" unit="mm" value={sfTotalMm} min={150} max={2000} step={25} onChange={markManual(setSfTotalMm)} />
+                <NumInput label="Pedestal Collar" unit="mm" value={sfMarginMm} min={0} max={400} step={25} onChange={markManual(setSfMarginMm)} />
+                <NumInput label="Founding Df" unit="m" value={sfDf} min={0.5} max={8} step={0.1} onChange={markManual(setSfDf)} />
+                <NumInput label="Col B (X)" unit="mm" value={sfColB} min={150} step={25} onChange={markManual(setSfColB)} />
+                <NumInput label="Col H (Z)" unit="mm" value={sfColH} min={150} step={25} onChange={markManual(setSfColH)} />
               </div>
               {sfEdgeMm < 150 ? (
                 <div className="mt-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-1 text-[9px] text-amber-800">
@@ -2862,20 +3181,20 @@ export function SlopedRetainingView({
             <div>
               <SectionHeading icon={SlidersHorizontal} title="Reinforcement & Cover" />
               <div className="grid grid-cols-3 gap-1.5">
-                <NumInput label="Cover" unit="mm" value={sfCover} min={50} step={5} onChange={setSfCover} />
-                <NumInput label="Ø X" unit="mm" value={sfDiaX} min={8} max={32} step={2} onChange={setSfDiaX} />
-                <NumInput label="Ø Z" unit="mm" value={sfDiaZ} min={8} max={32} step={2} onChange={setSfDiaZ} />
+                <NumInput label="Cover" unit="mm" value={sfCover} min={50} step={5} onChange={markManual(setSfCover)} />
+                <NumInput label="Ø X" unit="mm" value={sfDiaX} min={8} max={32} step={2} onChange={markManual(setSfDiaX)} />
+                <NumInput label="Ø Z" unit="mm" value={sfDiaZ} min={8} max={32} step={2} onChange={markManual(setSfDiaZ)} />
               </div>
             </div>
 
             <div>
               <SectionHeading icon={Activity} title="SLS Loads" />
               <div className="grid grid-cols-2 gap-1.5">
-                <NumInput label="Axial P" unit="kN" value={sfP} min={0} step={50} onChange={setSfP} className="col-span-2" />
-                <NumInput label="Mx" unit="kNm" value={sfMx} step={5} onChange={setSfMx} />
-                <NumInput label="Mz" unit="kNm" value={sfMz} step={5} onChange={setSfMz} />
-                <NumInput label="Hx" unit="kN" value={sfHx} step={5} onChange={setSfHx} />
-                <NumInput label="Hz" unit="kN" value={sfHz} step={5} onChange={setSfHz} />
+                <NumInput label="Axial P" unit="kN" value={sfP} min={0} step={50} onChange={markManual(setSfP)} className="col-span-2" />
+                <NumInput label="Mx" unit="kNm" value={sfMx} step={5} onChange={markManual(setSfMx)} />
+                <NumInput label="Mz" unit="kNm" value={sfMz} step={5} onChange={markManual(setSfMz)} />
+                <NumInput label="Hx" unit="kN" value={sfHx} step={5} onChange={markManual(setSfHx)} />
+                <NumInput label="Hz" unit="kN" value={sfHz} step={5} onChange={markManual(setSfHz)} />
               </div>
               <label className="mt-1.5 flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-700">
                 <input
@@ -3218,15 +3537,15 @@ export function SlopedRetainingView({
             <div>
               <SectionHeading icon={Mountain} title="Wall & Base Geometry" />
               <div className="grid grid-cols-2 gap-1.5">
-                <NumInput label="Stem H" unit="m" value={rwStemH} min={1.0} max={12} step={0.2} onChange={setRwStemH} />
-                <NumInput label="Wall Run" unit="m" value={rwLen} min={1} max={100} step={1} onChange={setRwLen} />
-                <NumInput label="Stem Top" unit="mm" value={rwStemTop} min={150} step={25} onChange={setRwStemTop} />
-                <NumInput label="Stem Bot" unit="mm" value={rwStemBot} min={200} step={25} onChange={setRwStemBot} />
-                <NumInput label="Base Width" unit="m" value={rwBaseW} min={1.0} step={0.1} onChange={setRwBaseW} />
-                <NumInput label="Toe Proj" unit="m" value={rwToe} min={0} max={rwBaseW} step={0.1} onChange={setRwToe} />
-                <NumInput label="Base Thk" unit="mm" value={rwBaseThk} min={200} step={25} onChange={setRwBaseThk} />
-                <NumInput label="Key Depth" unit="mm" value={rwKeyDepth} min={0} step={50} onChange={setRwKeyDepth} />
-                <NumInput label="Key Thk" unit="mm" value={rwKeyThk} min={200} step={25} onChange={setRwKeyThk} />
+                <NumInput label="Stem H" unit="m" value={rwStemH} min={1.0} max={12} step={0.2} onChange={markManual(setRwStemH)} />
+                <NumInput label="Wall Run" unit="m" value={rwLen} min={1} max={100} step={1} onChange={markManual(setRwLen)} />
+                <NumInput label="Stem Top" unit="mm" value={rwStemTop} min={150} step={25} onChange={markManual(setRwStemTop)} />
+                <NumInput label="Stem Bot" unit="mm" value={rwStemBot} min={200} step={25} onChange={markManual(setRwStemBot)} />
+                <NumInput label="Base Width" unit="m" value={rwBaseW} min={1.0} step={0.1} onChange={markManual(setRwBaseW)} />
+                <NumInput label="Toe Proj" unit="m" value={rwToe} min={0} max={rwBaseW} step={0.1} onChange={markManual(setRwToe)} />
+                <NumInput label="Base Thk" unit="mm" value={rwBaseThk} min={200} step={25} onChange={markManual(setRwBaseThk)} />
+                <NumInput label="Key Depth" unit="mm" value={rwKeyDepth} min={0} step={50} onChange={markManual(setRwKeyDepth)} />
+                <NumInput label="Key Thk" unit="mm" value={rwKeyThk} min={200} step={25} onChange={markManual(setRwKeyThk)} />
                 <div className="flex flex-col justify-end pb-1">
                   <div className="rounded bg-[#F3F3F3] px-1.5 py-1 font-mono text-[10px] text-slate-600">
                     Heel: <span className="font-bold">{fmt(rwResult.geometry.heelProj_m, 2)} m</span>
@@ -3238,18 +3557,18 @@ export function SlopedRetainingView({
             <div>
               <SectionHeading icon={Layers} title="Backfill & Hydraulic" />
               <div className="grid grid-cols-2 gap-1.5">
-                <NumInput label="γ backfill" unit="kN/m³" value={rwGamma} min={12} max={24} step={0.5} onChange={setRwGamma} />
-                <NumInput label="φ backfill" unit="°" value={rwPhi} min={10} max={45} step={1} onChange={setRwPhi} />
-                <NumInput label="Cohesion c" unit="kPa" value={rwCoh} min={0} step={2} onChange={setRwCoh} />
-                <NumInput label="Slope β" unit="°" value={rwSlope} min={0} max={30} step={1} onChange={setRwSlope} />
-                <NumInput label="Surcharge q" unit="kPa" value={rwSurch} min={0} step={2} onChange={setRwSurch} />
-                <NumInput label="GWT / base" unit="m" value={rwGwt} min={0} max={rwStemH + rwBaseThk / 1000} step={0.2} onChange={setRwGwt} />
-                <NumInput label="Wall δ" unit="°" value={rwWallDelta} min={0} max={25} step={1} onChange={setRwWallDelta} />
+                <NumInput label="γ backfill" unit="kN/m³" value={rwGamma} min={12} max={24} step={0.5} onChange={markManual(setRwGamma)} />
+                <NumInput label="φ backfill" unit="°" value={rwPhi} min={10} max={45} step={1} onChange={markManual(setRwPhi)} />
+                <NumInput label="Cohesion c" unit="kPa" value={rwCoh} min={0} step={2} onChange={markManual(setRwCoh)} />
+                <NumInput label="Slope β" unit="°" value={rwSlope} min={0} max={30} step={1} onChange={markManual(setRwSlope)} />
+                <NumInput label="Surcharge q" unit="kPa" value={rwSurch} min={0} step={2} onChange={markManual(setRwSurch)} />
+                <NumInput label="GWT / base" unit="m" value={rwGwt} min={0} max={rwStemH + rwBaseThk / 1000} step={0.2} onChange={markManual(setRwGwt)} />
+                <NumInput label="Wall δ" unit="°" value={rwWallDelta} min={0} max={25} step={1} onChange={markManual(setRwWallDelta)} />
                 <label className="flex cursor-pointer items-center gap-1 pt-4 text-[10px] text-slate-700">
                   <input
                     type="checkbox"
                     checked={rwPassiveFront}
-                    onChange={(e) => setRwPassiveFront(e.target.checked)}
+                    onChange={(e) => { setRwPassiveFront(e.target.checked); setIsManualEdit(true); setHasSyncedOnce(true); }}
                     className="accent-[#004A99]"
                   />
                   Front passive
@@ -3260,8 +3579,8 @@ export function SlopedRetainingView({
             <div>
               <SectionHeading icon={Activity} title="Seismic (IS 1893 Pt 3 M-O)" />
               <div className="grid grid-cols-2 gap-1.5">
-                <NumInput label="αh (kh)" value={rwKh} min={0} max={0.4} step={0.02} onChange={setRwKh} />
-                <NumInput label="αv (kv)" value={rwKv} min={0} max={0.25} step={0.01} onChange={setRwKv} />
+                <NumInput label="αh (kh)" value={rwKh} min={0} max={0.4} step={0.02} onChange={markManual(setRwKh)} />
+                <NumInput label="αv (kv)" value={rwKv} min={0} max={0.25} step={0.01} onChange={markManual(setRwKv)} />
               </div>
             </div>
 

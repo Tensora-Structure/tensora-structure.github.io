@@ -48,6 +48,7 @@ import Toolbar from './components/Toolbar';
 import Canvas from './components/Canvas';
 import PropertyPanel from './components/PropertyPanel';
 import { BbsShapeSketch } from './components/BbsShapeSketch';
+import { ShearWallDetailing } from './components/ShearWallDetailing';
 const BimWorkspace = React.lazy(() => import('./components/BimWorkspace'));
 const FoundationWorkspace = React.lazy(() => import('./components/FoundationWorkspace'));
 import type { SyncedFoundationOverride } from './components/FoundationWorkspace';
@@ -586,7 +587,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   // Modal displays
   const [showDesignReport, setShowDesignReport] = useState(false);
 
-  const [reportTab, setReportTab] = useState<'summary' | 'analysis' | 'slab' | 'boq' | 'bbs' | 'detailing'>('summary');
+  const [reportTab, setReportTab] = useState<'summary' | 'analysis' | 'shearwall' | 'slab' | 'boq' | 'bbs' | 'detailing'>('summary');
 
   // Reset stale analysis & design outputs whenever structural geometry, loads, codes, or solver settings change
   // NOTE: Switching activeComboId or displayedCaseId does NOT invalidate multi-case solved results!
@@ -830,8 +831,17 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       : '';
     const tallStlRecs = opt.results.tallBuildingSummary?.recommendations?.slice(0, 3) || [];
     const tallStlSummary = tallStlRecs.length > 0 ? `\n\nIS 16700 / IS 1893 / IS 875 Checks:\n${tallStlRecs.map((r) => `• ${r}`).join('\n')}` : '';
+    const steelOverrideCount = frames.filter((f) => {
+      const s = sections.find((sec) => sec.id === f.sectionId);
+      const m = s ? materials.find((mat) => mat.id === s.materialId) : undefined;
+      return m?.type !== 'Concrete' && f.steelOverrides && Object.values(f.steelOverrides).some((v) => v !== undefined && v !== 0);
+    }).length;
+    const outriggerCount = frames.filter((f) => f.id.startsWith('OUT_')).length;
+    const overrideNote = (steelOverrideCount > 0 || outriggerCount > 0)
+      ? `\nUser Priority: ${steelOverrideCount} steel override member(s) kept as constraints${outriggerCount > 0 ? `, ${outriggerCount} OUT_* outrigger(s) protected from downsizing` : ''}.`
+      : '';
     alert(
-      `IS 800 / IS 2062 (E250–E450) Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00 — red cleared' : `${failingSteel.length} member(s) hit max welded BOX/E450 limit`}):\n${changedSummary}${steelRemedySummary}${tallStlSummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
+      `IS 800 / IS 2062 (E250–E450) Steel Auto-Optimizer finished in ${opt.iterations} DSM pass(es) (${!anyFail ? 'All Steel PASS <= 1.00 — red cleared' : `${failingSteel.length} member(s) hit max welded BOX/E450 limit`}):${overrideNote}\n${changedSummary}${steelRemedySummary}${tallStlSummary}${otherRccFails > 0 ? `\n\nNote: ${otherRccFails} RCC member(s) still fail — click "Optimize RCC" as well.` : ''}`
     );
   };
 
@@ -911,8 +921,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       : '';
     const tallRccRecs = opt.results.tallBuildingSummary?.recommendations?.slice(0, 4) || [];
     const tallRccSummary = tallRccRecs.length > 0 ? `\n\nIS 16700 / IS 1893 / IS 13920 Checks:\n${tallRccRecs.map((r) => `• ${r}`).join('\n')}` : '';
+    const rcOverrideCount = frames.filter((f) => f.rcOverrides && Object.values(f.rcOverrides).some((v) => v !== undefined)).length;
+    const couplerCount = frames.filter((f) => Boolean(f.rcOverrides?.useCouplersIS16172)).length;
+    const rcPriorityNote = rcOverrideCount > 0
+      ? `\nUser Priority: ${rcOverrideCount} member(s) with manual rcOverrides preserved (${couplerCount} with IS 16172 couplers explicitly enabled).`
+      : '';
     alert(
-      `Indian Code RCC Optimizer (IS 456 / IS 13920 / SP 16 / SP 34 / IS 16172 / IS 10262 / IS 16700) — ${opt.iterations} DSM pass(es):\n${breakdown}\nStatus: ${opt.remainingFailCount === 0 ? 'All RCC Members PASS — red cleared!' : `${opt.remainingFailCount} member(s) still exceed codal limits`}\n\n${changedSummary}${remedySummary}${tallRccSummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
+      `Indian Code RCC Optimizer (IS 456 / IS 13920 / SP 16 / SP 34 / IS 16172 / IS 10262 / IS 16700) — ${opt.iterations} DSM pass(es):\n${breakdown}${rcPriorityNote}\nStatus: ${opt.remainingFailCount === 0 ? 'All RCC Members PASS — red cleared!' : `${opt.remainingFailCount} member(s) still exceed codal limits`}\n\n${changedSummary}${remedySummary}${tallRccSummary}${otherSteelFails > 0 ? `\n\nNote: ${otherSteelFails} Steel member(s) still fail — click "Optimize Steel" as well.` : ''}`
     );
   };
 
@@ -3809,51 +3824,39 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               rcSteelGrade={rcSteelGrade}
               foundationType={foundationType}
               activeOverrideLabel={syncedFoundationOverride?.label ?? null}
-              onSyncFoundationTakeoff={setSyncedFoundationOverride}
-              onSyncToApp={(vals) => {
-                const nextSbc = vals.sbc !== undefined ? Math.max(25, Math.round(vals.sbc)) : footingSbc;
-                let nextDepth = vals.depthMm !== undefined ? Math.max(200, Math.round(vals.depthMm)) : footingDepth;
-                const nextFck = vals.fck !== undefined ? Math.max(20, Math.round(vals.fck)) : footingConcreteGrade;
-                const nextDia = vals.rebarDia !== undefined ? Math.max(10, Math.round(vals.rebarDia)) : footingRebarDia;
-                const nextType = vals.foundationType !== undefined ? vals.foundationType : foundationType;
-                const supCount = joints.filter((j) => j.support && j.support !== 'Free').length;
-
-                let nextIsoW = vals.isolatedWidthM !== undefined
-                  ? (supCount > 1 ? 0 : Math.max(0.5, Number(vals.isolatedWidthM.toFixed(2))))
-                  : isolatedWidthManual;
-                const nextStripW = vals.stripWidthM !== undefined ? Math.max(0.5, Number(vals.stripWidthM.toFixed(2))) : stripWidthManual;
-                const nextRaftL = vals.raftLengthM !== undefined ? Math.max(1.0, Number(vals.raftLengthM.toFixed(2))) : raftLengthManual;
-                const nextRaftW = vals.raftWidthM !== undefined ? Math.max(1.0, Number(vals.raftWidthM.toFixed(2))) : raftWidthManual;
-
-                // Ensure main-model foundationEngine also satisfies bearing, 1-way & punching shear across all supports
-                if (supCount > 0 && (nextType === 'Isolated' || nextType === 'Strip' || nextType === 'Raft')) {
-                  for (let step = 0; step < 20; step++) {
-                    const chk = calculateFoundationDesign(
-                      joints, frames, results, footingP, nextSbc, nextFck, nextDia, nextDepth,
-                      nextType, nextIsoW, nextStripW, nextRaftL, nextRaftW, sections, rcSteelGrade
-                    );
-                    const anyFail = nextType === 'Isolated'
-                      ? chk.isolated.designs.some((d) => d.overallStatus === 'FAIL')
-                      : nextType === 'Strip'
-                        ? chk.strip.designs.some((d) => d.overallStatus === 'FAIL')
-                        : chk.raft.overallStatus === 'FAIL';
-                    if (!anyFail) break;
-                    nextDepth = Math.min(2200, nextDepth + 50);
-                    if (supCount === 1 && nextType === 'Isolated' && chk.isolated.designs[0]?.sbcStatus === 'FAIL' && nextIsoW > 0) {
-                      nextIsoW = Number((nextIsoW + 0.1).toFixed(2));
-                    }
+              onSyncFoundationTakeoff={(override) => {
+                setSyncedFoundationOverride(override);
+                // RetainingWall is an additive structure — never overwrite building footing depth/grade/width from it.
+                if (override?.modelSync && override.moduleKey !== 'RetainingWall') {
+                  const ms = override.modelSync;
+                  if (ms.sbc !== undefined) setFootingSbc(Math.max(25, Math.round(ms.sbc)));
+                  if (ms.depthMm !== undefined) setFootingDepth(Math.max(150, Math.round(ms.depthMm)));
+                  if (ms.fck !== undefined) setFootingConcreteGrade(Math.max(15, Math.round(ms.fck)));
+                  if (ms.rebarDia !== undefined) setFootingRebarDia(Math.max(8, Math.round(ms.rebarDia)));
+                  if (ms.foundationType !== undefined) setFoundationType(ms.foundationType);
+                  if (ms.isolatedWidthM !== undefined) {
+                    const supCount = joints.filter((j) => j.support && j.support !== 'Free').length;
+                    setIsolatedWidthManual(supCount > 1 ? 0 : Math.max(0, Number(ms.isolatedWidthM.toFixed(2))));
                   }
+                  if (ms.stripWidthM !== undefined) setStripWidthManual(Math.max(0, Number(ms.stripWidthM.toFixed(2))));
+                  if (ms.raftLengthM !== undefined) setRaftLengthManual(Math.max(0, Number(ms.raftLengthM.toFixed(2))));
+                  if (ms.raftWidthM !== undefined) setRaftWidthManual(Math.max(0, Number(ms.raftWidthM.toFixed(2))));
                 }
-
-                setFootingSbc(nextSbc);
-                setFootingDepth(nextDepth);
-                setFootingConcreteGrade(nextFck);
-                setFootingRebarDia(nextDia);
-                setFoundationType(nextType);
-                setIsolatedWidthManual(nextIsoW);
-                setStripWidthManual(nextStripW);
-                setRaftLengthManual(nextRaftL);
-                setRaftWidthManual(nextRaftW);
+              }}
+              onSyncToApp={(vals) => {
+                // User modification & Foundation Studio design are 1st priority — never silently bump depth or width here.
+                if (vals.sbc !== undefined) setFootingSbc(Math.max(25, Math.round(vals.sbc)));
+                if (vals.depthMm !== undefined) setFootingDepth(Math.max(150, Math.round(vals.depthMm)));
+                if (vals.fck !== undefined) setFootingConcreteGrade(Math.max(15, Math.round(vals.fck)));
+                if (vals.rebarDia !== undefined) setFootingRebarDia(Math.max(8, Math.round(vals.rebarDia)));
+                if (vals.foundationType !== undefined) setFoundationType(vals.foundationType);
+                if (vals.isolatedWidthM !== undefined) {
+                  const supCount = joints.filter((j) => j.support && j.support !== 'Free').length;
+                  setIsolatedWidthManual(supCount > 1 ? 0 : Math.max(0, Number(vals.isolatedWidthM.toFixed(2))));
+                }
+                if (vals.stripWidthM !== undefined) setStripWidthManual(Math.max(0, Number(vals.stripWidthM.toFixed(2))));
+                if (vals.raftLengthM !== undefined) setRaftLengthManual(Math.max(0, Number(vals.raftLengthM.toFixed(2))));
+                if (vals.raftWidthM !== undefined) setRaftWidthManual(Math.max(0, Number(vals.raftWidthM.toFixed(2))));
               }}
               onBackToModel={() => setViewMode('Model')}
             />
@@ -4265,12 +4268,15 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             concreteBeams,
             concreteColumns,
             slabDesign,
+            modeledSlabDesigns,
+            shearWallDesigns,
             hasModeledSlabs,
             numSlabPanels,
             totalSlabArea,
             slabConcreteVol,
             fdnReport,
             numFootings,
+            footingDepthEffectiveMm,
             memberDetails,
             bbsRows,
             weightByDia,
@@ -4324,8 +4330,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   ? Math.max(fdnReport.raft.length, fdnReport.raft.width)
                   : 1.5;
 
-          const totalFootingConcreteVol =
-            fdnReport.selectedType === 'Isolated'
+          const totalFootingConcreteVol = syncedFoundationOverride
+            ? rccFootingVol
+            : fdnReport.selectedType === 'Isolated'
               ? fdnReport.isolated.totalConcreteVol
               : fdnReport.selectedType === 'Strip'
                 ? fdnReport.strip.totalConcreteVol
@@ -4333,16 +4340,56 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   ? fdnReport.raft.concreteVol
                   : rccFootingVol;
 
+          const activeFoundationLabel = syncedFoundationOverride
+            ? (syncedFoundationOverride.foundationTypeLabel || syncedFoundationOverride.label)
+            : fdnReport.selectedType === 'Isolated'
+              ? `Isolated Column Foundations (x${numFootings})`
+              : fdnReport.selectedType === 'Strip'
+                ? `Continuous Strip Foundations (x${fdnReport.strip.designs.length})`
+                : fdnReport.selectedType === 'Raft'
+                  ? 'Monolithic Raft/Mat Foundation'
+                  : `Bored RC Pile & Caps (x${numFootings})`;
+
+          const activeFoundationDims = syncedFoundationOverride
+            ? syncedFoundationOverride.detailingSummary.dimensionsText
+            : fdnReport.selectedType === 'Isolated'
+              ? `${footingSideRounded.toFixed(2)}m x ${footingSideRounded.toFixed(2)}m (d=${footingDepthEffectiveMm}mm)`
+              : fdnReport.selectedType === 'Strip'
+                ? `Width ${footingSideRounded.toFixed(2)}m (Thickness ${footingDepthEffectiveMm}mm)`
+                : fdnReport.selectedType === 'Raft'
+                  ? `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${fdnReport.raft.D_mm}mm)`
+                  : `Cap Depth ${footingDepthEffectiveMm}mm`;
+
+          const activeFoundationSbc = syncedFoundationOverride?.designMetrics?.sbcKPa ?? footingSbc;
+          const activeFoundationGrade = syncedFoundationOverride?.designMetrics?.concreteGrade ?? footingConcreteGrade;
+          const activeFoundationFy = syncedFoundationOverride?.designMetrics?.steelGrade ?? rcDesignSpecs.steelGrade;
+          const activeFoundationRebarDia = syncedFoundationOverride?.designMetrics?.rebarDiaMm ?? footingRebarDia;
+          const activeReportTab = reportTab === 'shearwall' && shearWallDesigns.length === 0 ? 'summary' : reportTab;
+
           const totalSlabSteelWeight = bbsRows
             .filter(row => row.member.toLowerCase().includes('slab') && !row.member.toLowerCase().includes('raft'))
             .reduce((sum, row) => sum + row.totalWeight, 0);
 
           const totalFootingSteelWeight = bbsRows
-            .filter(row =>
-              row.member.toLowerCase().includes('footing') ||
-              row.member.toLowerCase().includes('raft') ||
-              row.member.toLowerCase().includes('pile')
-            )
+            .filter(row => {
+              const ml = row.member.toLowerCase();
+              return (
+                ml.includes('footing') ||
+                ml.includes('raft') ||
+                ml.includes('pile') ||
+                ml.includes('combined') ||
+                ml.includes('strap') ||
+                ml.includes('retaining') ||
+                ml.includes('sloped') ||
+                ml.includes('stem') ||
+                ml.includes('heel') ||
+                ml.includes('toe')
+              );
+            })
+            .reduce((sum, row) => sum + row.totalWeight, 0);
+
+          const totalShearWallSteelWeight = bbsRows
+            .filter(row => row.member.toLowerCase().includes('shear wall'))
             .reduce((sum, row) => sum + row.totalWeight, 0);
 
           const rateRccFooting = rates.rccFooting;
@@ -4419,18 +4466,30 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             // Footing Row
             summaryData.push([
               "Footing",
-              "FTG_TYP",
-              fdnReport.selectedType === 'Isolated' ? `Isolated Column Foundations (x${numFootings})` : 
-              fdnReport.selectedType === 'Strip' ? `Continuous Strip Foundations (x${fdnReport.strip.designs.length})` :
-              fdnReport.selectedType === 'Raft' ? 'Monolithic Raft/Mat Foundation' : `Bored RC Pile & Caps (x${numFootings})`,
-              fdnReport.selectedType === 'Isolated' ? `${footingSideRounded.toFixed(2)}m x ${footingSideRounded.toFixed(2)}m (d=${footingDepth}mm)` : 
-              fdnReport.selectedType === 'Strip' ? `Width ${footingSideRounded.toFixed(2)}m (Thickness ${footingDepth}mm)` :
-              fdnReport.selectedType === 'Raft' ? `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${fdnReport.raft.D_mm}mm)` : `Cap Depth ${footingDepth}mm`,
-              `SBC: ${footingSbc} kN/m²`,
+              syncedFoundationOverride ? "FTG_SYNC" : "FTG_TYP",
+              syncedFoundationOverride
+                ? `${activeFoundationLabel} (${syncedFoundationOverride.isManualEdit ? 'Manual Priority' : 'Optimized'})`
+                : activeFoundationLabel,
+              activeFoundationDims,
+              `SBC: ${activeFoundationSbc} kN/m²`,
               parseFloat(totalFootingConcreteVol.toFixed(2)),
               parseFloat(totalFootingSteelWeight.toFixed(1)),
               0
             ]);
+
+            // Shear Wall summary row (separate from columns/beams/slabs/footings)
+            if (shearWallDesigns.length > 0) {
+              summaryData.push([
+                "Shear Wall",
+                "SW_CORE",
+                `IS 13920:2016 Shear Wall Panels (x${shearWallDesigns.length})`,
+                `${shearWallDesigns.filter((w) => w.needsBoundaryElement).length} w/ SBE · ${shearWallDesigns.filter((w) => w.status === 'Pass').length}/${shearWallDesigns.length} PASS`,
+                `Formwork: ${shearWallFormworkArea.toFixed(1)} m²`,
+                parseFloat(rccShearWallVol.toFixed(2)),
+                parseFloat(totalShearWallSteelWeight.toFixed(1)),
+                0
+              ]);
+            }
 
             // Member details rows
             memberDetails.forEach(m => {
@@ -4452,19 +4511,34 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["Applied Concrete Standard", concreteCode],
               ["Applied Steel Standard", steelCode],
               [],
-              ["Member ID", "Section Profile", "Max Unity Ratio (Demand/Capacity)", "Design Status", "Analytical Check / Failure Check Formula Applied"]
+              ["Member ID", "Type", "Section Profile", "Governing Combo", "Max Unity Ratio (Demand/Capacity)", "Design Status", "Override / Code Flags", "Rebar / Stirrups / Confining / Side-Face", "Analytical Check / Failure Check Formula Applied", "Remedy Note"]
             ];
 
             frames.forEach(f => {
               const forces = results.frameForces[f.id];
               const sect = sections.find(s => s.id === f.sectionId);
               const d = forces?.design;
+              const flags: string[] = [];
+              if (f.rcOverrides && Object.values(f.rcOverrides).some((v) => v !== undefined)) flags.push("Manual RC");
+              if (f.rcOverrides?.useCouplersIS16172) flags.push("IS 16172 Couplers");
+              if (f.rcOverrides?.ductileIS13920 ?? rcDesignSpecs.ductileIS13920) flags.push("IS 13920 Ductile");
+              if (f.steelOverrides && Object.values(f.steelOverrides).some((v) => v !== undefined && v !== 0)) flags.push("Manual Steel");
+              const rcDetailParts: string[] = [];
+              if (d?.mainBarsText) rcDetailParts.push(d.mainBarsText);
+              if (d?.shearStirrupsText) rcDetailParts.push(`Stirrups: ${d.shearStirrupsText}`);
+              if (d?.confiningSpacingMm) rcDetailParts.push(`Conf: @${d.confiningSpacingMm}mm (Ash=${(d.confiningAshReqMm2 ?? 0).toFixed(0)}mm²)`);
+              if ((d?.sideFaceSteelReqMm2 ?? 0) > 0) rcDetailParts.push(`Side-face: ${d!.sideFaceSteelReqMm2!.toFixed(0)}mm²`);
               stressData.push([
                 f.id,
+                f.type,
                 sect ? sect.name : "N/A",
+                d?.governingComboName || "Active",
                 d ? parseFloat(d.ratio.toFixed(3)) : "N/A",
                 d ? d.status.toUpperCase() : "UNSOLVED",
-                d ? d.detail : "Run structural solver to inspect analytical checks."
+                flags.join(", ") || "-",
+                rcDetailParts.join(" | ") || "-",
+                d ? d.detail : "Run structural solver to inspect analytical checks.",
+                d?.remedyNote || "-"
               ]);
             });
 
@@ -4486,19 +4560,91 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["Slab Main Steel Layout (Short Span)", `T${slabRebarDia} @ ${roundedSpacingMain}mm C/C`, "Main tension face steel spacing"],
               ["Slab Transverse / Dist. Steel (Long Span)", `T${isTwoWay ? slabRebarDia : distBarDia} @ ${roundedSpacingDist}mm C/C`, isTwoWay ? "Long-span bending steel" : "Distribution temperature steel"],
               ["L/d Deflection Safety Status", (deflectionPass ? "PASS" : "FAIL"), `Span/effective depth ratio L/d: ${actualL_d.toFixed(1)} (Limit: ${limitL_d})`],
+              ...(modeledSlabDesigns.length > 0
+                ? [
+                    [],
+                    ["1.1 INDIVIDUAL MODELED SLAB PANELS SCHEDULE (IS 456:2000 Annex D)"],
+                    ["Slab ID", "Span Lx x Ly (m)", "D (mm)", "Edge Condition", "LL / FF (kN/m²)", "Mux / Muy (kNm/m)", "Ast,x / Ast,y (mm²/m)", "Short-Span Steel", "Long-Span / Dist. Steel", "Cover (mm)", "L/d", "Torsion Corners", "Overrides", "Status"],
+                    ...modeledSlabDesigns.map(({ slab: sl, derived, des }) => {
+                      const ov = sl.overrides;
+                      const ovTags: string[] = [];
+                      if (ov?.edgeCondition) ovTags.push("Edge");
+                      if (ov?.thicknessMm) ovTags.push("D");
+                      if (ov?.rebarDia) ovTags.push("Ø");
+                      if (ov?.clearCoverMm) ovTags.push("Cov");
+                      if (ov?.exposureCondition) ovTags.push("Exp");
+                      if (ov?.liveLoad !== undefined) ovTags.push("LL");
+                      if (ov?.floorFinish !== undefined) ovTags.push("FF");
+                      if (ov?.steelGrade !== undefined) ovTags.push("fy");
+                      return [
+                        sl.id,
+                        `${derived.lx.toFixed(2)} x ${derived.ly.toFixed(2)}`,
+                        derived.thicknessMm,
+                        derived.edgeCondition,
+                        `${derived.liveLoad.toFixed(1)} / ${derived.floorFinish.toFixed(1)}`,
+                        `${des.Mux.toFixed(2)} / ${des.Muy.toFixed(2)}`,
+                        `${des.astMainX.toFixed(0)} / ${des.astMainY.toFixed(0)}`,
+                        `T${des.rebarDia} @ ${des.spacingMainX}mm`,
+                        `T${des.isTwoWay ? des.rebarDia : des.distBarDia} @ ${des.spacingMainY}mm`,
+                        des.clearCoverMm,
+                        `${des.actualL_d.toFixed(1)}/${des.limitL_d}`,
+                        des.torsionCornersCount ?? 0,
+                        ovTags.length > 0 ? `Manual (${ovTags.join('/')})` : "Auto IS 456",
+                        !des.designFail && des.deflectionPass ? "PASS" : "FAIL",
+                      ];
+                    }),
+                  ]
+                : []),
               [],
               ["2. FOUNDATION SCHEDULE DETAILS (IS 456:2000 & IS 6403)"],
               ["Design Parameter", "Calculated Value", "Unit / Code Reference"],
-              ["Foundation Layout Type", fdnReport.selectedType, "Selected structural class"],
-              ["Soil Safe Bearing Capacity (SBC)", footingSbc, "kN/m² (SBC limit pressure)"],
-              ["Concrete Grade", `M${footingConcreteGrade}`, `fck = ${footingConcreteGrade} N/mm²`],
-              ["Steel Grade", `Fe${rcDesignSpecs.steelGrade}`, `fy = ${rcDesignSpecs.steelGrade} N/mm²`],
-              ["Two-Way Punching Shear Stress Limit", parseFloat((0.25 * Math.sqrt(footingConcreteGrade)).toFixed(3)), "MPa (IS 456 Limit)"],
+              ["Foundation Layout Type", activeFoundationLabel, syncedFoundationOverride ? (syncedFoundationOverride.isManualEdit ? "Synced from Foundation Studio — Manual Priority" : "Synced from Foundation Studio — Optimized") : "Selected structural class"],
+              ["Soil Safe Bearing Capacity (SBC)", activeFoundationSbc, "kN/m² (SBC limit pressure)"],
+              ["Concrete Grade", `M${activeFoundationGrade}`, `fck = ${activeFoundationGrade} N/mm²`],
+              ["Steel Grade", `Fe${activeFoundationFy}`, `fy = ${activeFoundationFy} N/mm²`],
+              ["Two-Way Punching Shear Stress Limit", parseFloat((0.25 * Math.sqrt(activeFoundationGrade)).toFixed(3)), "MPa (IS 456 Limit)"],
               []
             ];
 
-            // Foundation Schedule details
-            if (fdnReport.selectedType === 'Isolated') {
+            // Foundation Schedule details — Synced Foundation Studio override takes 1st priority!
+            if (syncedFoundationOverride) {
+              slabFootingData.push([`2.1 Synced Foundation Studio Design (${syncedFoundationOverride.isManualEdit ? "Manual Priority" : "Optimized"})`]);
+              slabFootingData.push(["Property", "Value", "Remarks"]);
+              slabFootingData.push(["Module / Type", syncedFoundationOverride.foundationTypeLabel || syncedFoundationOverride.label, syncedFoundationOverride.label]);
+              slabFootingData.push(["Design Status", syncedFoundationOverride.designStatus || "N/A", syncedFoundationOverride.isManualEdit ? "User manual modifications applied" : "Auto-optimized"]);
+              slabFootingData.push(["Dimensions Summary", syncedFoundationOverride.detailingSummary.dimensionsText, syncedFoundationOverride.detailingSummary.notes || ""]);
+              slabFootingData.push(["Reinforcement Summary", syncedFoundationOverride.detailingSummary.steelText, "Exact IS 2502 BBS synced"]);
+              slabFootingData.push(["Concrete Volume", parseFloat(syncedFoundationOverride.concreteVolM3.toFixed(2)), "m³"]);
+              slabFootingData.push(["Excavation Volume", parseFloat(syncedFoundationOverride.excavationVolM3.toFixed(2)), "m³"]);
+              slabFootingData.push(["Formwork Area", parseFloat(syncedFoundationOverride.formworkAreaM2.toFixed(2)), "m²"]);
+              if (syncedFoundationOverride.pccVolM3 !== undefined) {
+                slabFootingData.push(["PCC Blinding Volume", parseFloat(syncedFoundationOverride.pccVolM3.toFixed(2)), "m³"]);
+              }
+              if (syncedFoundationOverride.keyDimensions && syncedFoundationOverride.keyDimensions.length > 0) {
+                syncedFoundationOverride.keyDimensions.forEach((kd) => {
+                  slabFootingData.push([kd.label, kd.value, "Key Dimension"]);
+                });
+              }
+              if (syncedFoundationOverride.checksSummary && syncedFoundationOverride.checksSummary.length > 0) {
+                slabFootingData.push([]);
+                slabFootingData.push(["2.2 Synced Geotechnical & Structural Checks"]);
+                slabFootingData.push(["Check", "Demand", "Limit", "Status"]);
+                syncedFoundationOverride.checksSummary.forEach((ch) => {
+                  slabFootingData.push([ch.label, ch.demand, ch.limit, ch.status]);
+                });
+              }
+              if (syncedFoundationOverride.pileSchedule && syncedFoundationOverride.pileSchedule.length > 0) {
+                slabFootingData.push([]);
+                slabFootingData.push(["2.3 Synced Pile Group Schedule"]);
+                slabFootingData.push(["Group ID", "Pile Count", "Pile Dia (mm)", "Length (m)", "Cap Size (m)", "Cap Depth (mm)", "Max Comp (kN)", "Max Tens (kN)", "Status"]);
+                syncedFoundationOverride.pileSchedule.forEach((ps) => {
+                  slabFootingData.push([
+                    ps.groupId, ps.pileCount, ps.pileDiaMm, Number(ps.pileLengthM.toFixed(2)),
+                    ps.capSizeM, ps.capDepthMm, Number(ps.maxCompKN.toFixed(1)), Number(ps.maxTensKN.toFixed(1)), ps.status
+                  ]);
+                });
+              }
+            } else if (fdnReport.selectedType === 'Isolated') {
               slabFootingData.push(["2.1 Detailed Isolated Footing Schedule"]);
               slabFootingData.push(["Footing ID", "Location (X, Z)", "Service Axial Load P (kN)", "Ultimate Load Pu (kN)", "Design Sizing (L x B)", "Depth D (mm)", "Max Soil Contact Pressure (kN/m²)", "Mesh Reinforcement", "Punching Stress (MPa)", "One-Way Shear (MPa)", "Status"]);
               fdnReport.isolated.designs.forEach(fd => {
@@ -4548,9 +4694,6 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               slabFootingData.push(["Property / Specification", "Value", "Remarks"]);
               slabFootingData.push(["Foundation Class", "IS 2911 Friction / End-Bearing Piles", "Deep foundation design"]);
               slabFootingData.push(["Number of Pile Caps / Supports", numFootings, "Corresponds to column support nodes"]);
-              if (syncedFoundationOverride?.detailingSummary) {
-                slabFootingData.push(["Synced Foundation Studio Summary", syncedFoundationOverride.detailingSummary, syncedFoundationOverride.label]);
-              }
               slabFootingData.push(["Recommended Pile Cap / Footing Depth", `${footingDepth} mm`, "Use Foundation Studio (Pile Plan) for site borehole layout"]);
               slabFootingData.push(["Status Message", fdnReport.pile.message, "Structural recommendations"]);
             }
@@ -4625,7 +4768,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["SUB-HEAD V: CENTERING & SHUTTERING (FORMWORK as per IS-1200 Part V)"],
               [
                 "DSR 5.9.1",
-                `Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: ${fdnReport.selectedType} footings and foundation bases.`,
+                `Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: ${activeFoundationLabel}.`,
                 parseFloat(footingFormworkArea.toFixed(1)),
                 "m²",
                 rateFormworkFooting,
@@ -4727,6 +4870,49 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             const wsBOQ = wb.addWorksheet("BOQ");
             const wsBBS = wb.addWorksheet("BBS");
             const wsStirrups = wb.addWorksheet("Stirrup & Tie Schedule");
+            if (shearWallDesigns.length > 0) {
+              const wsShearWalls = wb.addWorksheet("Shear Wall Design");
+              wsShearWalls.addRow(["TENSORA STRUCTURE - SHEAR WALL DESIGN & DETAILING (IS 13920:2016 Cl. 10)"]);
+              wsShearWalls.addRow(["Total Panels", shearWallDesigns.length, "PASS", shearWallDesigns.filter((w) => w.status === 'Pass').length, "FAIL", shearWallDesigns.filter((w) => w.status === 'Fail').length, "Unanalyzed", shearWallDesigns.filter((w) => w.status === 'Unanalyzed').length]);
+              wsShearWalls.addRow([]);
+              wsShearWalls.addRow([
+                "Wall ID", "Story", "Dir", "Lw (m)", "Hw (m)", "tw (mm)", "Hw/Lw", "M/Fe",
+                "Pu (kN)", "Vu (kN)", "Mu (kNm)", "tau_v (MPa)", "tau_c (MPa)", "tau_c,max (MPa)",
+                "Vert Curtain", "Horiz Curtain", "Curtains", "SBE Req.", "BE Size (mm)", "BE Main Bars",
+                "BE Conf. Ties", "Ash Req (mm²)", "Unity Ratio", "Status", "Governing Check", "Remedy Note"
+              ]);
+              shearWallDesigns.forEach((w) => {
+                wsShearWalls.addRow([
+                  w.id, w.storyTag, w.orientation,
+                  Number(w.Lw_m.toFixed(2)), Number(w.Hw_m.toFixed(2)), w.tw_mm, Number(w.aspectRatioHwLw.toFixed(2)),
+                  `M${w.fck}/Fe${w.fy}`,
+                  w.Pu_kN !== null ? Number(w.Pu_kN.toFixed(1)) : "Unanalyzed",
+                  w.Vu_kN !== null ? Number(w.Vu_kN.toFixed(1)) : "Unanalyzed",
+                  w.Mu_kNm !== null ? Number(w.Mu_kNm.toFixed(1)) : "Unanalyzed",
+                  w.tauV_MPa !== null ? Number(w.tauV_MPa.toFixed(3)) : "Unanalyzed",
+                  Number(w.tauC_MPa.toFixed(3)),
+                  Number(w.tauCMax_MPa.toFixed(3)),
+                  `T${w.vertBarDia}@${w.vertBarSpacingMm} (${w.rhoVertPct.toFixed(2)}%)`,
+                  `T${w.horizBarDia}@${w.horizBarSpacingMm} (${w.rhoHorizPct.toFixed(2)}%)`,
+                  w.curtains,
+                  w.needsBoundaryElement ? "YES" : "NO",
+                  w.needsBoundaryElement ? `${w.beLengthMm}x${w.beWidthMm}` : "-",
+                  w.needsBoundaryElement ? w.beMainBars : "-",
+                  w.needsBoundaryElement ? `${w.beTieLegs}L-T${w.beTieDiaMm}@${w.beTieSpacingMm}` : "-",
+                  w.needsBoundaryElement ? Number(w.beAshReqMm2.toFixed(0)) : 0,
+                  w.unityRatio !== null ? Number(w.unityRatio.toFixed(3)) : "N/A",
+                  w.status.toUpperCase(),
+                  w.governingCheck,
+                  w.remedyNote || "-"
+                ]);
+              });
+              wsShearWalls.columns = [
+                { width: 16 }, { width: 10 }, { width: 6 }, { width: 8 }, { width: 8 }, { width: 8 }, { width: 8 }, { width: 10 },
+                { width: 11 }, { width: 11 }, { width: 12 }, { width: 11 }, { width: 11 }, { width: 13 },
+                { width: 18 }, { width: 18 }, { width: 9 }, { width: 9 }, { width: 14 }, { width: 14 },
+                { width: 15 }, { width: 13 }, { width: 11 }, { width: 11 }, { width: 22 }, { width: 34 },
+              ];
+            }
 
             summaryData.forEach(row => wsSummary.addRow(row));
             stressData.forEach(row => wsStress.addRow(row));
@@ -4927,40 +5113,48 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
 
 
                 {/* Sub-Tabs Selector */}
-                <div className="flex border-b border-[#E5E5E5] gap-1 text-[11px] font-bold screen-only">
+                <div className="flex flex-wrap border-b border-[#E5E5E5] gap-1 text-[11px] font-bold screen-only">
                   <button
                     onClick={() => setReportTab('summary')}
-                    className={`px-4 py-2 flex items-center gap-1 border-b-2 transition-all ${reportTab === 'summary' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
+                    className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'summary' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
                   >
                     🏠 Summary & Sizes
                   </button>
                   <button
                     onClick={() => setReportTab('analysis')}
-                    className={`px-4 py-2 flex items-center gap-1 border-b-2 transition-all ${reportTab === 'analysis' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
+                    className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'analysis' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
                   >
                     📊 Stress & Code Design
                   </button>
+                  {shearWallDesigns.length > 0 && (
+                    <button
+                      onClick={() => setReportTab('shearwall')}
+                      className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'shearwall' ? 'border-indigo-700 text-indigo-800 bg-indigo-50' : 'border-transparent text-indigo-700 hover:bg-indigo-50/50'}`}
+                    >
+                      🧱 Shear Walls ({shearWallDesigns.length})
+                    </button>
+                  )}
                   <button
                     onClick={() => setReportTab('slab')}
-                    className={`px-4 py-2 flex items-center gap-1 border-b-2 transition-all ${reportTab === 'slab' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
+                    className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'slab' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
                   >
                     📐 Slab & Footing Design
                   </button>
                   <button
                     onClick={() => setReportTab('boq')}
-                    className={`px-4 py-2 flex items-center gap-1 border-b-2 transition-all ${reportTab === 'boq' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
+                    className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'boq' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
                   >
                     🧾 Bill of Quantities (BOQ)
                   </button>
                   <button
                     onClick={() => setReportTab('bbs')}
-                    className={`px-4 py-2 flex items-center gap-1 border-b-2 transition-all ${reportTab === 'bbs' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
+                    className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'bbs' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
                   >
                     ⛓️ Bar Bending Schedule (BBS)
                   </button>
                   <button
                     onClick={() => setReportTab('detailing')}
-                    className={`px-4 py-2 flex items-center gap-1 border-b-2 transition-all ${reportTab === 'detailing' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
+                    className={`px-3.5 py-2 flex items-center gap-1 border-b-2 transition-all cursor-pointer ${activeReportTab === 'detailing' ? 'border-[#004A99] text-[#004A99] bg-[#F4F8FC]' : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-[#F9F9F9]'}`}
                   >
                     🏗️ Structural Detailing
                   </button>
@@ -4969,9 +5163,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 {/* TAB CONTENT AREA */}
                 <div className="flex-1 overflow-auto pr-1 text-[11px] space-y-4">
                   {/* TAB 1: SUMMARY & MEMBER SIZES */}
-                  {reportTab === 'summary' && (
+                  {activeReportTab === 'summary' && (
                     <div className="space-y-4">
-                      <div className="grid grid-cols-4 gap-3">
+                      <div className={`grid ${shearWallDesigns.length > 0 ? 'grid-cols-5' : 'grid-cols-4'} gap-3`}>
                         <div className="bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
                           <span className="text-[10px] uppercase font-bold text-slate-500">Columns Count</span>
                           <div className="text-xl font-bold mt-1 text-slate-900">{columns.length}</div>
@@ -4980,13 +5174,23 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           <span className="text-[10px] uppercase font-bold text-slate-500">Beams Count</span>
                           <div className="text-xl font-bold mt-1 text-slate-900">{beams.length}</div>
                         </div>
+                        {shearWallDesigns.length > 0 && (
+                          <div className="bg-indigo-50/70 p-3 rounded-sm border border-indigo-200">
+                            <span className="text-[10px] uppercase font-bold text-indigo-700">Shear Walls</span>
+                            <div className="text-xl font-bold mt-1 text-indigo-950">{shearWallDesigns.length}</div>
+                          </div>
+                        )}
                         <div className="bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
                           <span className="text-[10px] uppercase font-bold text-slate-500">{hasModeledSlabs ? 'Slab Panels (Modeled)' : 'Slab Panels (Est)'}</span>
                           <div className="text-xl font-bold mt-1 text-slate-900">{numSlabPanels}</div>
                         </div>
                         <div className="bg-[#F9F9F9] p-3 rounded-sm border border-[#D1D1D1]">
-                          <span className="text-[10px] uppercase font-bold text-slate-500">Footings (SBC Verified)</span>
-                          <div className="text-xl font-bold mt-1 text-slate-900">{numFootings}</div>
+                          <span className="text-[10px] uppercase font-bold text-slate-500">{syncedFoundationOverride ? 'Foundation (Synced)' : 'Footings (SBC Verified)'}</span>
+                          <div className="text-xl font-bold mt-1 text-slate-900">
+                            {syncedFoundationOverride?.pileSchedule?.length
+                              ? `${syncedFoundationOverride.pileSchedule.length} Grp`
+                              : numFootings}
+                          </div>
                         </div>
                       </div>
 
@@ -5017,24 +5221,32 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                               {/* Footing row */}
                               <tr className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9] bg-amber-50/40">
                                 <td className="p-2 font-bold text-amber-800">Footing</td>
-                                <td className="p-2">FTG_TYP</td>
+                                <td className="p-2">{syncedFoundationOverride ? 'FTG_SYNC' : 'FTG_TYP'}</td>
                                 <td className="p-2 text-slate-600">
-                                  {fdnReport.selectedType === 'Isolated' && `Isolated Column Foundations (x${numFootings})`}
-                                  {fdnReport.selectedType === 'Strip' && `Continuous Strip Foundations (x${fdnReport.strip.designs.length})`}
-                                  {fdnReport.selectedType === 'Raft' && 'Monolithic Raft/Mat Foundation'}
-                                  {fdnReport.selectedType === 'Pile' && `Bored RC Pile & Caps (x${numFootings})`}
+                                  {activeFoundationLabel}
+                                  {syncedFoundationOverride && (
+                                    <span className={`ml-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-bold font-sans border ${syncedFoundationOverride.isManualEdit ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-blue-100 text-blue-900 border-blue-300'}`}>
+                                      {syncedFoundationOverride.isManualEdit ? 'Manual Priority' : 'Optimized'}
+                                    </span>
+                                  )}
                                 </td>
-                                <td className="p-2 font-bold">
-                                  {fdnReport.selectedType === 'Isolated' && `${footingSideRounded.toFixed(2)}m x ${footingSideRounded.toFixed(2)}m (d=${footingDepth}mm)`}
-                                  {fdnReport.selectedType === 'Strip' && `Width ${footingSideRounded.toFixed(2)}m (Thickness ${footingDepth}mm)`}
-                                  {fdnReport.selectedType === 'Raft' && `${fdnReport.raft.length.toFixed(1)}m x ${fdnReport.raft.width.toFixed(1)}m (Thickness: ${fdnReport.raft.D_mm}mm)`}
-                                  {fdnReport.selectedType === 'Pile' && `Ø16 spiral, Cap Depth ${footingDepth}mm`}
-                                </td>
-                                <td className="p-2 text-right">
-                                  SBC: {footingSbc} kN/m²
-                                </td>
+                                <td className="p-2 font-bold">{activeFoundationDims}</td>
+                                <td className="p-2 text-right">SBC: {activeFoundationSbc} kN/m²</td>
                                 <td className="p-2 text-right font-bold">{totalFootingConcreteVol.toFixed(2)}</td>
                               </tr>
+                              {/* Shear Wall summary row */}
+                              {shearWallDesigns.length > 0 && (
+                                <tr className="border-b border-[#E5E5E5] hover:bg-indigo-50/50 bg-indigo-50/30">
+                                  <td className="p-2 font-bold text-indigo-800">Shear Wall</td>
+                                  <td className="p-2">SW_CORE</td>
+                                  <td className="p-2 text-slate-600">IS 13920:2016 Shear Walls (x{shearWallDesigns.length})</td>
+                                  <td className="p-2 font-bold">
+                                    {shearWallDesigns.filter((w) => w.needsBoundaryElement).length} w/ SBE · {shearWallDesigns.filter((w) => w.status === 'Pass').length}/{shearWallDesigns.length} PASS
+                                  </td>
+                                  <td className="p-2 text-right">FW: {shearWallFormworkArea.toFixed(1)} m²</td>
+                                  <td className="p-2 text-right font-bold">{rccShearWallVol.toFixed(2)}</td>
+                                </tr>
+                              )}
                               {/* Column / Beam rows */}
                               {memberDetails.map((m) => (
                                 <tr key={m.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9]">
@@ -5056,23 +5268,32 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   )}
 
                   {/* TAB 2: STRESS & CODE DESIGN */}
-                  {reportTab === 'analysis' && (
+                  {activeReportTab === 'analysis' && (
                     <div className="space-y-4">
                       <div className="bg-[#F9F9F9] p-3 rounded border border-[#D1D1D1] space-y-1">
                         <div className="font-bold text-slate-800">Analysis Safety Code Checks Overview:</div>
-                        <div>Applied Codes: <strong>{concreteCode}</strong> for Concrete, <strong>{steelCode}</strong> for Steel.</div>
-                        <div className="text-[10px] text-slate-500">Capacity demand ratios (Pu/Pn + Mu/Mn) must be less than 1.000 for limit state safety compliance.</div>
+                        <div>
+                          Applied Codes: <strong>{concreteCode}</strong> for Concrete, <strong>{steelCode}</strong> for Steel
+                          {rcDesignSpecs.ductileIS13920 && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300 text-[9.5px] font-bold">
+                              IS 13920:2016 Ductile Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500">Live member design envelopes synced with user `rcOverrides` / `steelOverrides`, stirrup legs, confining hoops (`A_sh`), torsion side-face steel &amp; governing load combination.</div>
                       </div>
 
-                      <div className="border border-[#D1D1D1] rounded-sm overflow-hidden">
-                        <table className="w-full text-left text-xs font-mono">
+                      <div className="border border-[#D1D1D1] rounded-sm overflow-x-auto">
+                        <table className="w-full text-left text-[10.5px] font-mono">
                           <thead className="bg-[#F0F0F0] text-slate-700 border-b border-[#D1D1D1]">
                             <tr>
                               <th className="p-2">Member ID</th>
                               <th className="p-2">Section Profile</th>
-                              <th className="p-2 text-center">Max Unity Ratio</th>
-                              <th className="p-2 text-center">Design Status</th>
-                              <th className="p-2">Analytical Check Formula Applied</th>
+                              <th className="p-2">Governing Combo</th>
+                              <th className="p-2 text-center">Unity Ratio</th>
+                              <th className="p-2 text-center">Status</th>
+                              <th className="p-2">Detailing / Stirrups / Overrides</th>
+                              <th className="p-2">Analytical Check &amp; Remedy</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -5080,21 +5301,33 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                               const forces = results.frameForces[f.id];
                               const sect = sections.find((s) => s.id === f.sectionId);
                               const d = forces?.design;
+                              const hasRcOv = Boolean(f.rcOverrides && Object.values(f.rcOverrides).some((v) => v !== undefined));
+                              const hasSteelOv = Boolean(f.steelOverrides && Object.values(f.steelOverrides).some((v) => v !== undefined && v !== 0));
+                              const memberDuctile = Boolean(f.rcOverrides?.ductileIS13920 ?? rcDesignSpecs.ductileIS13920);
                               return (
-                                <tr key={f.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9]">
-                                  <td className="p-2 font-bold text-[#004A99]">{f.id}</td>
+                                <tr key={f.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9] align-top">
+                                  <td className="p-2 font-bold text-[#004A99]">
+                                    <div>{f.id}</div>
+                                    <div className="flex flex-wrap gap-0.5 mt-0.5 font-sans">
+                                      {hasRcOv && <span className="px-1 py-0 bg-amber-100 text-amber-900 border border-amber-300 rounded text-[8px] font-bold">Manual RC</span>}
+                                      {hasSteelOv && <span className="px-1 py-0 bg-amber-100 text-amber-900 border border-amber-300 rounded text-[8px] font-bold">Manual Steel</span>}
+                                      {f.rcOverrides?.useCouplersIS16172 && <span className="px-1 py-0 bg-purple-100 text-purple-900 border border-purple-300 rounded text-[8px] font-bold">Couplers</span>}
+                                      {d?.isConcrete && memberDuctile && <span className="px-1 py-0 bg-indigo-100 text-indigo-800 border border-indigo-200 rounded text-[8px] font-bold">IS13920</span>}
+                                    </div>
+                                  </td>
                                   <td className="p-2 text-slate-600">{sect?.name}</td>
+                                  <td className="p-2 font-sans text-[10px] text-slate-600">{d?.governingComboName || 'Active'}</td>
                                   <td className="p-2 text-center font-bold text-[#004A99]">
                                     {d ? d.ratio.toFixed(3) : 'N/A'}
                                   </td>
                                   <td className="p-2 text-center">
                                     {d ? (
                                       d.status === 'Pass' ? (
-                                        <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-sm text-[10px]">
+                                        <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-sm text-[9.5px]">
                                           PASS
                                         </span>
                                       ) : (
-                                        <span className="text-rose-700 font-bold bg-rose-50 border border-rose-300 px-2 py-0.5 rounded-sm text-[10px]">
+                                        <span className="text-rose-700 font-bold bg-rose-50 border border-rose-300 px-2 py-0.5 rounded-sm text-[9.5px]">
                                           FAIL
                                         </span>
                                       )
@@ -5102,8 +5335,24 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                       <span className="text-slate-500 italic">Unsolved</span>
                                     )}
                                   </td>
-                                  <td className="p-2 text-slate-600 font-sans text-[11px] leading-normal">
-                                    {d ? d.detail : 'Run solver first to view analytical checks.'}
+                                  <td className="p-2 text-[9.5px] text-slate-700 space-y-0.5">
+                                    {d?.mainBarsText && <div className="font-semibold text-slate-900">{d.mainBarsText}</div>}
+                                    {d?.shearStirrupsText && <div>Stirrups: {d.shearStirrupsText}</div>}
+                                    {d?.confiningSpacingMm !== undefined && (
+                                      <div className="text-indigo-800">
+                                        Conf. @{d.confiningSpacingMm}mm{d.confiningZoneLengthMm ? ` (l₀=${d.confiningZoneLengthMm}mm)` : ''}{d.confiningAshReqMm2 ? ` · A_sh=${d.confiningAshReqMm2.toFixed(0)}mm²` : ''}
+                                      </div>
+                                    )}
+                                    {(d?.sideFaceSteelReqMm2 ?? 0) > 0 && (
+                                      <div className="text-teal-800">Side-face (torsion/web): {d!.sideFaceSteelReqMm2!.toFixed(0)} mm²</div>
+                                    )}
+                                    {!d?.mainBarsText && !d?.shearStirrupsText && <span className="text-slate-400">—</span>}
+                                  </td>
+                                  <td className="p-2 text-slate-600 font-sans text-[10px] leading-normal">
+                                    <div>{d ? d.detail : 'Run solver first to view analytical checks.'}</div>
+                                    {d?.remedyNote && d.status === 'Fail' && (
+                                      <div className="text-[9.5px] text-rose-700 font-medium mt-0.5">Remedy: {d.remedyNote}</div>
+                                    )}
                                   </td>
                                 </tr>
                               );
@@ -5114,8 +5363,131 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                     </div>
                   )}
 
+                  {/* TAB 2B: DEDICATED SHEAR WALL DESIGN & DETAILING (IS 13920:2016 Cl. 10) */}
+                  {activeReportTab === 'shearwall' && shearWallDesigns.length > 0 && (() => {
+                    const swPass = shearWallDesigns.filter((w) => w.status === 'Pass').length;
+                    const swFail = shearWallDesigns.filter((w) => w.status === 'Fail').length;
+                    const swUnan = shearWallDesigns.filter((w) => w.status === 'Unanalyzed').length;
+                    const swSbe = shearWallDesigns.filter((w) => w.needsBoundaryElement).length;
+                    const maxRatio = shearWallDesigns.reduce<number | null>((acc, w) => {
+                      if (w.unityRatio === null) return acc;
+                      return acc === null ? w.unityRatio : Math.max(acc, w.unityRatio);
+                    }, null);
+                    return (
+                      <div className="space-y-4">
+                        <div className="bg-indigo-50/70 border border-indigo-200 rounded p-3 space-y-1">
+                          <div className="font-bold text-indigo-900 text-xs flex items-center justify-between">
+                            <span>SHEAR WALL DESIGN &amp; DETAILING REPORT (SEPARATE SCHEDULE)</span>
+                            <span className="bg-indigo-100 text-indigo-900 border border-indigo-300 text-[9px] px-2 py-0.5 rounded-full">IS 13920:2016 Cl. 10 · IS 456:2000</span>
+                          </div>
+                          <p className="text-[10px] text-slate-600">
+                            Dedicated checks for physical shear wall panels recovered from paired core struts: thickness, aspect ratio, distributed vertical/horizontal curtains, shear stress (τ<sub>v</sub> vs τ<sub>c</sub>/τ<sub>c,max</sub>), axial-flexure capacity, and Special Boundary Elements (SBE).
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                          <div className="bg-white p-2.5 rounded border border-slate-200">
+                            <span className="text-[9px] uppercase font-bold text-slate-500">Panels</span>
+                            <div className="text-lg font-bold text-slate-900">{shearWallDesigns.length}</div>
+                          </div>
+                          <div className="bg-emerald-50/70 p-2.5 rounded border border-emerald-200">
+                            <span className="text-[9px] uppercase font-bold text-emerald-700">PASS</span>
+                            <div className="text-lg font-bold text-emerald-900">{swPass}</div>
+                          </div>
+                          <div className="bg-rose-50/70 p-2.5 rounded border border-rose-200">
+                            <span className="text-[9px] uppercase font-bold text-rose-700">FAIL</span>
+                            <div className="text-lg font-bold text-rose-900">{swFail}</div>
+                          </div>
+                          <div className="bg-slate-50 p-2.5 rounded border border-slate-200">
+                            <span className="text-[9px] uppercase font-bold text-slate-500">Unanalyzed</span>
+                            <div className="text-lg font-bold text-slate-700">{swUnan}</div>
+                          </div>
+                          <div className="bg-indigo-50/70 p-2.5 rounded border border-indigo-200">
+                            <span className="text-[9px] uppercase font-bold text-indigo-700">SBE Req.</span>
+                            <div className="text-lg font-bold text-indigo-900">{swSbe}</div>
+                          </div>
+                          <div className="bg-white p-2.5 rounded border border-slate-200">
+                            <span className="text-[9px] uppercase font-bold text-slate-500">Max Ratio</span>
+                            <div className="text-lg font-bold font-mono text-[#004A99]">{maxRatio !== null ? maxRatio.toFixed(2) : 'N/A'}</div>
+                          </div>
+                        </div>
+
+                        <div className="border border-slate-200 rounded-sm overflow-x-auto bg-white">
+                          <table className="w-full text-left text-[10px] font-mono">
+                            <thead className="bg-slate-100 text-slate-700 border-b border-slate-200 font-sans">
+                              <tr>
+                                <th className="p-2">Wall ID / Story</th>
+                                <th className="p-2">Lw × Hw × tw</th>
+                                <th className="p-2 text-right">Pu / Vu / Mu</th>
+                                <th className="p-2 text-right">τv / τc / τc,max</th>
+                                <th className="p-2">Vert / Horiz Curtains</th>
+                                <th className="p-2">Boundary Element &amp; Hoops</th>
+                                <th className="p-2 text-center">Ratio</th>
+                                <th className="p-2 text-center">Status</th>
+                                <th className="p-2">Governing Check / Remedy</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {shearWallDesigns.map((w) => (
+                                <tr key={w.id} className="border-b border-slate-100 hover:bg-indigo-50/30 align-top">
+                                  <td className="p-2 font-bold text-indigo-900">
+                                    <div>{w.id}</div>
+                                    <div className="text-[9px] text-slate-500 font-sans">{w.storyTag} · Dir {w.orientation} · M{w.fck}/Fe{w.fy}</div>
+                                  </td>
+                                  <td className="p-2 whitespace-nowrap">
+                                    {w.Lw_m.toFixed(2)}×{w.Hw_m.toFixed(2)}m × {w.tw_mm}mm
+                                    <div className="text-[8.5px] text-slate-500">Hw/Lw={w.aspectRatioHwLw.toFixed(2)}</div>
+                                  </td>
+                                  <td className="p-2 text-right whitespace-nowrap">
+                                    {w.Pu_kN !== null && w.Vu_kN !== null && w.Mu_kNm !== null
+                                      ? `${w.Pu_kN.toFixed(0)}kN / ${w.Vu_kN.toFixed(0)}kN / ${w.Mu_kNm.toFixed(0)}kNm`
+                                      : <span className="italic text-slate-400">Unanalyzed</span>}
+                                  </td>
+                                  <td className="p-2 text-right whitespace-nowrap">
+                                    {w.tauV_MPa !== null
+                                      ? <span className={w.shearStressOk === false ? 'text-rose-700 font-bold' : 'text-slate-800'}>{w.tauV_MPa.toFixed(2)} / {w.tauC_MPa.toFixed(2)} / {w.tauCMax_MPa.toFixed(2)}</span>
+                                      : <span className="text-slate-400">— / {w.tauC_MPa.toFixed(2)} / {w.tauCMax_MPa.toFixed(2)}</span>}
+                                  </td>
+                                  <td className="p-2 whitespace-nowrap">
+                                    <div>V: {w.curtains}C T{w.vertBarDia}@{w.vertBarSpacingMm} ({w.rhoVertPct.toFixed(2)}%)</div>
+                                    <div>H: {w.curtains}C T{w.horizBarDia}@{w.horizBarSpacingMm} ({w.rhoHorizPct.toFixed(2)}%)</div>
+                                  </td>
+                                  <td className="p-2 font-sans text-[9.5px]">
+                                    {w.needsBoundaryElement ? (
+                                      <>
+                                        <div className="font-bold text-indigo-900">SBE {w.beLengthMm}×{w.beWidthMm} mm</div>
+                                        <div>{w.beMainBars} · {w.beTieLegs}L-T{w.beTieDiaMm}@{w.beTieSpacingMm} (A_sh={w.beAshReqMm2.toFixed(0)}mm²)</div>
+                                      </>
+                                    ) : (
+                                      <span className="text-slate-500">Not Required</span>
+                                    )}
+                                  </td>
+                                  <td className="p-2 text-center font-bold">{w.unityRatio !== null ? w.unityRatio.toFixed(2) : '—'}</td>
+                                  <td className="p-2 text-center">
+                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${w.status === 'Pass' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : w.status === 'Fail' ? 'bg-rose-50 text-rose-700 border-rose-300' : 'bg-slate-100 text-slate-600 border-slate-300'}`}>
+                                      {w.status.toUpperCase()}
+                                    </span>
+                                  </td>
+                                  <td className="p-2 font-sans text-[9.5px] text-slate-600">
+                                    <div className="font-semibold text-slate-800">{w.governingCheck}</div>
+                                    {w.remedyNote && <div className="text-rose-700 mt-0.5">{w.remedyNote}</div>}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <ShearWallDetailing
+                          shearWallDesigns={shearWallDesigns}
+                          title="Shear Wall Elevation, Plan Cross-Section & DXF Export"
+                        />
+                      </div>
+                    );
+                  })()}
+
                   {/* TAB 3: SLAB & FOOTING DESIGN */}
-                  {reportTab === 'slab' && (
+                  {activeReportTab === 'slab' && (
                     <div className="grid grid-cols-2 gap-4">
                       {/* Slab Details */}
                       <div className="border border-slate-200 rounded p-4 bg-slate-50 space-y-3">
@@ -5178,25 +5550,224 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                         </div>
                       </div>
 
+                      {/* All Individual Modeled Slab Panels (live with user overrides!) */}
+                      {modeledSlabDesigns.length > 0 && (
+                        <div className="border border-sky-200 rounded p-4 bg-white space-y-2.5 col-span-2">
+                          <h4 className="font-bold text-sky-900 text-xs border-b border-sky-200 pb-1 flex items-center justify-between">
+                            <span>ALL MODELED SLAB PANELS ({modeledSlabDesigns.length} Panel{modeledSlabDesigns.length > 1 ? 's' : ''} — LIVE WITH OVERRIDES)</span>
+                            <span className="bg-sky-100 text-sky-900 text-[9px] px-2 py-0.5 rounded-full">IS 456:2000 Annex D · Table 26</span>
+                          </h4>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-[10px] font-mono border border-slate-200">
+                              <thead className="bg-sky-50 text-slate-700 border-b border-slate-200 font-sans">
+                                <tr>
+                                  <th className="p-1.5">Slab ID</th>
+                                  <th className="p-1.5">Lx × Ly (m)</th>
+                                  <th className="p-1.5 text-center">D (mm)</th>
+                                  <th className="p-1.5">Edge Cond.</th>
+                                  <th className="p-1.5 text-right">LL / FF</th>
+                                  <th className="p-1.5 text-right">Mux / Muy</th>
+                                  <th className="p-1.5">Short-Span</th>
+                                  <th className="p-1.5">Long / Dist.</th>
+                                  <th className="p-1.5 text-center">L/d</th>
+                                  <th className="p-1.5 text-center">Source</th>
+                                  <th className="p-1.5 text-center">Status</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {modeledSlabDesigns.map(({ slab: sl, derived, des }) => {
+                                  const ov = sl.overrides;
+                                  const hasOv = Boolean(
+                                    ov?.edgeCondition || ov?.thicknessMm || ov?.rebarDia || ov?.clearCoverMm ||
+                                    ov?.exposureCondition || ov?.liveLoad !== undefined || ov?.floorFinish !== undefined || ov?.steelGrade !== undefined
+                                  );
+                                  const ok = !des.designFail && des.deflectionPass;
+                                  return (
+                                    <tr key={sl.id} className="border-b border-slate-100 hover:bg-sky-50/40">
+                                      <td className="p-1.5 font-bold text-sky-900">{sl.id}</td>
+                                      <td className="p-1.5 whitespace-nowrap">{derived.lx.toFixed(2)}×{derived.ly.toFixed(2)}</td>
+                                      <td className="p-1.5 text-center">{derived.thicknessMm}</td>
+                                      <td className="p-1.5 font-sans text-[9.5px]">{derived.edgeCondition}</td>
+                                      <td className="p-1.5 text-right">{derived.liveLoad.toFixed(1)}/{derived.floorFinish.toFixed(1)}</td>
+                                      <td className="p-1.5 text-right">{des.Mux.toFixed(1)}/{des.Muy.toFixed(1)}</td>
+                                      <td className="p-1.5 font-bold">T{des.rebarDia}@{des.spacingMainX}</td>
+                                      <td className="p-1.5">T{des.isTwoWay ? des.rebarDia : des.distBarDia}@{des.spacingMainY}</td>
+                                      <td className="p-1.5 text-center">{des.actualL_d.toFixed(1)}/{des.limitL_d}</td>
+                                      <td className="p-1.5 text-center font-sans">
+                                        <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${hasOv ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-300'}`}>
+                                          {hasOv ? 'Manual Override' : 'Auto'}
+                                        </span>
+                                      </td>
+                                      <td className="p-1.5 text-center font-sans">
+                                        <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${ok ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-rose-50 text-rose-700 border-rose-300'}`}>
+                                          {ok ? 'PASS' : 'FAIL'}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Footing details */}
                       <div className="border border-slate-200 rounded p-4 bg-slate-50 space-y-3 col-span-2">
-                        <h4 className="font-bold text-amber-800 text-sm border-b border-amber-200 pb-1.5 flex items-center justify-between">
-                          <span>INDIVIDUAL FOUNDATION DESIGN SCHEDULE (FOR EVERY BASE SUPPORT)</span>
-                          <span className="bg-amber-100 text-amber-900 text-[9px] px-2.5 py-0.5 rounded-full font-semibold">Limit State Design - IS 456:2000 & IS 6403</span>
+                        <h4 className="font-bold text-amber-800 text-sm border-b border-amber-200 pb-1.5 flex items-center justify-between flex-wrap gap-2">
+                          <span>{syncedFoundationOverride ? 'SYNCED FOUNDATION STUDIO DESIGN (1ST PRIORITY)' : 'INDIVIDUAL FOUNDATION DESIGN SCHEDULE (FOR EVERY BASE SUPPORT)'}</span>
+                          {syncedFoundationOverride ? (
+                            <span className={`text-[9px] px-2.5 py-0.5 rounded-full font-bold border ${syncedFoundationOverride.isManualEdit ? 'bg-amber-100 text-amber-950 border-amber-300' : 'bg-blue-100 text-blue-950 border-blue-300'}`}>
+                              {syncedFoundationOverride.isManualEdit
+                                ? 'Synced from Foundation Studio — Manual Priority'
+                                : 'Synced from Foundation Studio — Optimized'}
+                            </span>
+                          ) : (
+                            <span className="bg-amber-100 text-amber-900 text-[9px] px-2.5 py-0.5 rounded-full font-semibold">Limit State Design - IS 456:2000 &amp; IS 6403</span>
+                          )}
                         </h4>
 
                         <div className="p-3 bg-amber-50 rounded border border-amber-200 text-xs text-slate-700 leading-normal mb-3">
                           <p className="font-semibold text-amber-900 mb-1">Design Criteria & Code Compliance:</p>
                           <ul className="list-disc list-inside space-y-0.5 pl-1 text-[11px]">
-                            <li>Net allowable Safe Bearing Capacity (SBC) of soil: <strong>{footingSbc} kN/m²</strong></li>
-                            <li>Concrete grade: <strong>M{footingConcreteGrade}</strong> (f<sub>ck</sub> = {footingConcreteGrade} N/mm²), Steel grade: <strong>Fe{rcDesignSpecs.steelGrade}</strong> (f<sub>y</sub> = {rcDesignSpecs.steelGrade} N/mm²)</li>
-                            <li>Area of Footing required = <code className="font-mono text-[10px] bg-amber-100 px-1 py-0.2 rounded">1.10 × P_axial / SBC</code> (including 10% self-weight surcharge)</li>
-                            <li>Two-way punching shear stress limit = <code className="font-mono text-[10px] bg-amber-100 px-1 py-0.2 rounded">0.25 × √fck</code> = <strong>{(0.25 * Math.sqrt(footingConcreteGrade)).toFixed(3)} MPa</strong></li>
+                            <li>Net allowable Safe Bearing Capacity (SBC) of soil: <strong>{activeFoundationSbc} kN/m²</strong></li>
+                            <li>Concrete grade: <strong>M{activeFoundationGrade}</strong> (f<sub>ck</sub> = {activeFoundationGrade} N/mm²), Steel grade: <strong>Fe{activeFoundationFy}</strong> (f<sub>y</sub> = {activeFoundationFy} N/mm²), Rebar: <strong>Ø{activeFoundationRebarDia} mm</strong></li>
+                            <li>Two-way punching shear stress limit = <code className="font-mono text-[10px] bg-amber-100 px-1 py-0.2 rounded">0.25 × √fck</code> = <strong>{(0.25 * Math.sqrt(activeFoundationGrade)).toFixed(3)} MPa</strong></li>
                           </ul>
                         </div>
 
                         <div className="overflow-x-auto">
-                          {fdnReport.selectedType === 'Isolated' && (
+                          {syncedFoundationOverride ? (
+                            <div className="bg-white p-4 rounded border border-blue-200 space-y-3 font-sans">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-100 pb-2">
+                                <div>
+                                  <div className="font-bold text-sm text-[#004A99]">
+                                    {syncedFoundationOverride.foundationTypeLabel || syncedFoundationOverride.label}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600">{syncedFoundationOverride.detailingSummary.dimensionsText}</div>
+                                  <div className="text-[11px] font-mono text-slate-800 mt-0.5">{syncedFoundationOverride.detailingSummary.steelText}</div>
+                                </div>
+                                {syncedFoundationOverride.designStatus && (
+                                  <span className={`px-3 py-1 rounded text-xs font-bold border ${syncedFoundationOverride.designStatus === 'PASS' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-rose-50 text-rose-700 border-rose-300'}`}>
+                                    {syncedFoundationOverride.designStatus}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10.5px]">
+                                <div className="bg-blue-50/50 border border-blue-100 rounded p-2">
+                                  <span className="text-[9px] text-slate-500 uppercase font-bold block">Concrete Vol</span>
+                                  <span className="font-mono font-bold text-slate-900">{syncedFoundationOverride.concreteVolM3.toFixed(2)} m³</span>
+                                </div>
+                                <div className="bg-blue-50/50 border border-blue-100 rounded p-2">
+                                  <span className="text-[9px] text-slate-500 uppercase font-bold block">Excavation Vol</span>
+                                  <span className="font-mono font-bold text-slate-900">{syncedFoundationOverride.excavationVolM3.toFixed(2)} m³</span>
+                                </div>
+                                <div className="bg-blue-50/50 border border-blue-100 rounded p-2">
+                                  <span className="text-[9px] text-slate-500 uppercase font-bold block">Formwork Area</span>
+                                  <span className="font-mono font-bold text-slate-900">{syncedFoundationOverride.formworkAreaM2.toFixed(1)} m²</span>
+                                </div>
+                                <div className="bg-blue-50/50 border border-blue-100 rounded p-2">
+                                  <span className="text-[9px] text-slate-500 uppercase font-bold block">PCC Blinding</span>
+                                  <span className="font-mono font-bold text-slate-900">{(syncedFoundationOverride.pccVolM3 ?? 0).toFixed(2)} m³</span>
+                                </div>
+                              </div>
+
+                              {syncedFoundationOverride.keyDimensions && syncedFoundationOverride.keyDimensions.length > 0 && (
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+                                  {syncedFoundationOverride.keyDimensions.map((kd, idx) => (
+                                    <div key={idx} className="bg-slate-50 border border-slate-200 rounded p-2">
+                                      <span className="text-[9px] text-slate-500 block">{kd.label}</span>
+                                      <span className="font-mono font-bold text-slate-900">{kd.value}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {syncedFoundationOverride.designMetrics && (
+                                <div className="flex flex-wrap gap-3 text-[10px] font-mono bg-slate-50 border border-slate-200 rounded p-2">
+                                  {syncedFoundationOverride.designMetrics.depthMm !== undefined && <span><strong>Depth D:</strong> {syncedFoundationOverride.designMetrics.depthMm} mm</span>}
+                                  {syncedFoundationOverride.designMetrics.maxPressureKPa !== undefined && <span><strong>Max q:</strong> {syncedFoundationOverride.designMetrics.maxPressureKPa.toFixed(1)} kN/m²</span>}
+                                  {syncedFoundationOverride.designMetrics.maxSettlementMm !== undefined && <span><strong>Settlement:</strong> {syncedFoundationOverride.designMetrics.maxSettlementMm.toFixed(1)} mm</span>}
+                                  {syncedFoundationOverride.designMetrics.punchingStressMPa !== undefined && (
+                                    <span><strong>Punching:</strong> {syncedFoundationOverride.designMetrics.punchingStressMPa.toFixed(2)}{syncedFoundationOverride.designMetrics.punchingLimitMPa !== undefined ? ` / ${syncedFoundationOverride.designMetrics.punchingLimitMPa.toFixed(2)}` : ''} MPa</span>
+                                  )}
+                                  {syncedFoundationOverride.designMetrics.mainSteelText && <span><strong>Main Steel:</strong> {syncedFoundationOverride.designMetrics.mainSteelText}</span>}
+                                </div>
+                              )}
+
+                              {syncedFoundationOverride.checksSummary && syncedFoundationOverride.checksSummary.length > 0 && (
+                                <table className="w-full text-left text-[10px] border border-slate-200 font-mono">
+                                  <thead className="bg-slate-100 text-slate-700 font-sans">
+                                    <tr>
+                                      <th className="p-1.5">Geotechnical / Structural Check</th>
+                                      <th className="p-1.5 text-right">Demand</th>
+                                      <th className="p-1.5 text-right">Limit</th>
+                                      <th className="p-1.5 text-center">Status</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {syncedFoundationOverride.checksSummary.map((ch, idx) => (
+                                      <tr key={idx} className="border-t border-slate-100">
+                                        <td className="p-1.5 font-sans">{ch.label}</td>
+                                        <td className="p-1.5 text-right">{ch.demand}</td>
+                                        <td className="p-1.5 text-right">{ch.limit}</td>
+                                        <td className="p-1.5 text-center font-sans">
+                                          <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${ch.status === 'PASS' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : ch.status === 'WARN' ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-700 border-rose-300'}`}>
+                                            {ch.status}
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              )}
+
+                              {syncedFoundationOverride.pileSchedule && syncedFoundationOverride.pileSchedule.length > 0 && (
+                                <div className="space-y-1">
+                                  <div className="text-[10px] font-bold uppercase text-slate-700">Synced Pile Group Schedule (IS 2911)</div>
+                                  <table className="w-full text-left text-[10px] border border-slate-200 font-mono">
+                                    <thead className="bg-rose-50 text-slate-700 font-sans">
+                                      <tr>
+                                        <th className="p-1.5">Group ID</th>
+                                        <th className="p-1.5 text-right">Piles</th>
+                                        <th className="p-1.5 text-right">Ø (mm)</th>
+                                        <th className="p-1.5 text-right">Length (m)</th>
+                                        <th className="p-1.5">Cap Size (m)</th>
+                                        <th className="p-1.5 text-right">Cap D (mm)</th>
+                                        <th className="p-1.5 text-right">Max Comp (kN)</th>
+                                        <th className="p-1.5 text-right">Max Tens (kN)</th>
+                                        <th className="p-1.5 text-center">Status</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {syncedFoundationOverride.pileSchedule.map((ps) => (
+                                        <tr key={ps.groupId} className="border-t border-slate-100">
+                                          <td className="p-1.5 font-bold text-rose-900">{ps.groupId}</td>
+                                          <td className="p-1.5 text-right">{ps.pileCount}</td>
+                                          <td className="p-1.5 text-right">{ps.pileDiaMm}</td>
+                                          <td className="p-1.5 text-right">{ps.pileLengthM.toFixed(1)}</td>
+                                          <td className="p-1.5">{ps.capSizeM}</td>
+                                          <td className="p-1.5 text-right">{ps.capDepthMm}</td>
+                                          <td className="p-1.5 text-right">{ps.maxCompKN.toFixed(1)}</td>
+                                          <td className="p-1.5 text-right">{ps.maxTensKN.toFixed(1)}</td>
+                                          <td className="p-1.5 text-center font-sans">
+                                            <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${ps.status === 'PASS' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-rose-50 text-rose-700 border-rose-300'}`}>
+                                              {ps.status}
+                                            </span>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+
+                              {syncedFoundationOverride.detailingSummary.notes && (
+                                <div className="text-[10px] text-slate-600 italic">{syncedFoundationOverride.detailingSummary.notes}</div>
+                              )}
+                            </div>
+                          ) : fdnReport.selectedType === 'Isolated' && (
                             <table className="w-full text-left text-[11px] border-collapse bg-white rounded border border-slate-200 font-mono">
                               <thead>
                                 <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold font-sans">
@@ -5255,7 +5826,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             </table>
                           )}
 
-                          {fdnReport.selectedType === 'Strip' && (
+                          {!syncedFoundationOverride && fdnReport.selectedType === 'Strip' && (
                             <table className="w-full text-left text-[11px] border-collapse bg-white rounded border border-slate-200 font-mono">
                               <thead>
                                 <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold font-sans">
@@ -5309,7 +5880,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             </table>
                           )}
 
-                          {fdnReport.selectedType === 'Raft' && (
+                          {!syncedFoundationOverride && fdnReport.selectedType === 'Raft' && (
                             <div className="bg-white p-4 rounded border border-slate-200 space-y-3 font-sans">
                               <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-1.5 border-r border-slate-100 pr-4">
@@ -5359,7 +5930,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             </div>
                           )}
 
-                          {fdnReport.selectedType === 'Pile' && (
+                          {!syncedFoundationOverride && fdnReport.selectedType === 'Pile' && (
                             <div className="bg-white p-4 rounded border border-slate-200 font-sans space-y-3">
                               <div className="text-xs font-semibold text-rose-900 border-b border-rose-100 pb-1 flex items-center gap-1.5">
                                 <span>🏗️ Bored RC Cast-In-Situ Friction Piles Schedule</span>
@@ -5389,7 +5960,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   )}
 
                   {/* TAB 4: BILL OF QUANTITIES (BOQ) */}
-                  {reportTab === 'boq' && (
+                  {activeReportTab === 'boq' && (
                     <div className="space-y-4">
                       {/* Price settings */}
                       <div className="bg-blue-50/50 p-3 rounded border border-blue-200 grid grid-cols-3 gap-3">
@@ -5558,7 +6129,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.9.1</td>
                               <td className="p-2 font-sans text-slate-700">
-                                Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: {fdnReport.selectedType} footings and foundation bases.
+                                Centering and shuttering (formwork) using waterproof plywood including propping, strutting, and removal of forms for: {activeFoundationLabel}.
                               </td>
                               <td className="p-2 text-right">{footingFormworkArea.toFixed(1)}</td>
                               <td className="p-2 text-center">m²</td>
@@ -5655,7 +6226,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   )}
 
                   {/* TAB 5: BAR BENDING SCHEDULE (BBS) */}
-                  {reportTab === 'bbs' && (
+                  {activeReportTab === 'bbs' && (
                     <div className="space-y-4">
                       {/* BBS Quick Summary Category */}
                       <div className="bg-[#F9F9F9] p-3 rounded border border-[#D1D1D1] flex flex-wrap items-center justify-between gap-3 text-center">
@@ -5716,7 +6287,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   )}
 
                   {/* TAB 6: STRUCTURAL DETAILING (Rendered cleanly inside scrollable modal body) */}
-                  {reportTab === 'detailing' && (
+                  {activeReportTab === 'detailing' && (
                     <React.Suspense
                       fallback={
                         <div className="p-6 text-center text-xs text-slate-500">
@@ -5745,10 +6316,12 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                         concreteGrade={rcDesignSpecs.concreteGrade}
                         steelGrade={rcDesignSpecs.steelGrade}
                         ductileIS13920={Boolean(rcDesignSpecs.ductileIS13920)}
-                        footingDepth={footingDepth}
-                        footingRebarDia={footingRebarDia}
+                        footingDepth={footingDepthEffectiveMm}
+                        footingRebarDia={activeFoundationRebarDia}
                         clearCoverBeam={rcDesignSpecs.clearCoverBeam}
                         clearCoverColumn={rcDesignSpecs.clearCoverColumn}
+                        shearWallDesigns={shearWallDesigns}
+                        syncedFoundationOverride={syncedFoundationOverride}
                         foundationOverrideSummary={syncedFoundationOverride?.detailingSummary}
                       />
                     </React.Suspense>

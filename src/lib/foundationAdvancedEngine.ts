@@ -1910,6 +1910,344 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
   };
 }
 
+export interface PiledRaftOptimizationResult {
+  input: PiledRaftInput;
+  result: PiledRaftResult;
+  changed: boolean;
+  notes: string[];
+}
+
+/**
+ * Estimates a conservative allowable single-pile load (kN) from IS 2911 static soil parameters
+ * when no baseline pile exists or when scaling pile diameter/length from a user-supplied pile.
+ */
+function estimateScaledPileCapacityKN(
+  diaMm: number,
+  lengthM: number,
+  soil: SoilProfileParams,
+  baseline?: { diaMm: number; lengthM: number; qGeoAllowKN: number }
+): number {
+  const D = Math.max(0.2, diaMm / 1000);
+  const L = Math.max(2.0, lengthM);
+  if (baseline && baseline.qGeoAllowKN > 0 && baseline.diaMm > 0 && baseline.lengthM > 0) {
+    const d0 = baseline.diaMm / 1000;
+    const l0 = baseline.lengthM;
+    const shaftShare = soil.phiDeg < 15 ? 0.72 : 0.55;
+    const baseShare = 1 - shaftShare;
+    const shaftRatio = (D * L) / (d0 * l0);
+    const baseRatio = (D * D) / (d0 * d0);
+    // Account modestly for higher effective overburden with depth
+    const depthGain = Math.min(1.8, Math.pow(L / l0, 0.35));
+    const scale = shaftShare * shaftRatio * depthGain + baseShare * baseRatio * (soil.phiDeg >= 15 ? depthGain : 1.0);
+    return Math.round(baseline.qGeoAllowKN * clamp(scale, 0.25, 8.0));
+  }
+  const Ab = (Math.PI * D * D) / 4;
+  const As = Math.PI * D * L;
+  const gammaEff = Math.max(6, soil.gamma_kNm3 - (soil.gwtDepth_m < L * 0.5 ? 9.81 : 0));
+  const sigmaV = Math.min(20 * D * gammaEff, gammaEff * L);
+  let qUltKN = 0;
+  if (soil.phiDeg < 15) {
+    const cu = Math.max(15, soil.c_kPa);
+    const alpha = clamp(1.0 - 0.005 * (cu - 25), 0.35, 0.85);
+    qUltKN = 9 * cu * Ab + alpha * cu * As;
+  } else {
+    const phiRad = (clamp(soil.phiDeg, 15, 42) * Math.PI) / 180;
+    const nq = Math.exp(Math.PI * Math.tan(phiRad)) * Math.pow(Math.tan(Math.PI / 4 + phiRad / 2), 2);
+    const qBase = Math.min(11000, sigmaV * nq);
+    const kLat = 1.0;
+    const delta = 0.75 * phiRad;
+    const qSkin = Math.min(120, kLat * (sigmaV * 0.5) * Math.tan(delta));
+    qUltKN = qBase * Ab + qSkin * As + Math.max(0, soil.c_kPa) * 0.5 * As;
+  }
+  return Math.max(50, Math.round(qUltKN / 2.5));
+}
+
+function buildUniformRaftPiles(
+  L_m: number,
+  B_m: number,
+  nxP: number,
+  nzP: number,
+  diaMm: number,
+  lengthM: number,
+  qGeoAllowKN: number,
+  openings?: RaftOpening[],
+  lShapeCutout?: LShapeCutout
+): RaftPileSpec[] {
+  const edge = Math.max(0.6, (diaMm / 1000) * 1.25);
+  const spanX = Math.max(0.4, L_m - 2 * edge);
+  const spanZ = Math.max(0.4, B_m - 2 * edge);
+  const piles: RaftPileSpec[] = [];
+  let idx = 1;
+  for (let iz = 0; iz < nzP; iz++) {
+    const z_m = nzP === 1 ? 0 : -spanZ / 2 + (iz * spanZ) / (nzP - 1);
+    for (let ix = 0; ix < nxP; ix++) {
+      const x_m = nxP === 1 ? 0 : -spanX / 2 + (ix * spanX) / (nxP - 1);
+      if (isElementInsideCutout(x_m, z_m, L_m, B_m, openings, lShapeCutout)) continue;
+      piles.push({
+        id: `P${idx++}`,
+        x_m: Number(x_m.toFixed(3)),
+        z_m: Number(z_m.toFixed(3)),
+        diaMm,
+        lengthM,
+        qGeoAllowKN,
+      });
+    }
+  }
+  return piles;
+}
+
+/**
+ * Optimizes a Coupled Piled-Raft foundation (IS 2950 Part 1:1981 + IS 2911:2010 + IS 456:2000)
+ * starting from the user's current raft & pile layout:
+ *  Phase A: Keeps user's piles & plan; thickens raft D_mm for punching/flexure/rigidity.
+ *  Phase B: Keeps user's pile XY positions; increases pile length/diameter (scaled from user's qGeoAllowKN).
+ *  Phase C: Expands pile grid density (respecting min spacing >= 2.5d and cutouts).
+ *  Phase D: Expands raft plan (L, B) and/or escalates concrete grade fck_MPa (up to M60).
+ * Always re-solves the winning design on the user's original FEM mesh resolution.
+ */
+export function optimizePiledRaftIS2950(input: PiledRaftInput): PiledRaftOptimizationResult {
+  const initial = solvePiledRaftWinklerFEM(input);
+  if (initial.overallStatus === 'PASS') {
+    return {
+      input,
+      result: initial,
+      changed: false,
+      notes: ['Current piled-raft already satisfies all IS 2950 / IS 2911 / IS 456 checks.'],
+    };
+  }
+
+  const baseL = Math.max(1.0, input.L_m);
+  const baseB = Math.max(1.0, input.B_m);
+  const baseD = Math.max(300, Math.round(input.D_mm / 50) * 50);
+  const baseFck = Math.max(20, input.fck_MPa ?? 25);
+  const fy = Math.max(250, input.fy_MPa ?? 500);
+  const cover = Math.max(50, input.cover_mm ?? 50);
+  const fullNx = Math.round(clamp(input.nx ?? 16, 8, 24));
+  const fullNz = Math.round(clamp(input.nz ?? 16, 8, 24));
+  const searchNx = Math.min(fullNx, 10);
+  const searchNz = Math.min(fullNz, 10);
+
+  const baselinePile = input.piles.length > 0
+    ? {
+        diaMm: Math.round(input.piles.reduce((s, p) => s + p.diaMm, 0) / input.piles.length),
+        lengthM: Number((input.piles.reduce((s, p) => s + p.lengthM, 0) / input.piles.length).toFixed(1)),
+        qGeoAllowKN: Math.round(input.piles.reduce((s, p) => s + p.qGeoAllowKN, 0) / input.piles.length),
+      }
+    : undefined;
+
+  const baseDia = baselinePile?.diaMm ?? 500;
+  const baseLen = baselinePile?.lengthM ?? 12;
+  const diaTiers = Array.from(
+    new Set([baseDia, 500, 600, 750, 900, 1000, 1200].filter((d) => d >= baseDia))
+  ).sort((a, b) => a - b);
+  const lenTiers = Array.from(
+    new Set([baseLen, baseLen + 4, baseLen + 8, baseLen + 12, Math.min(36, baseLen + 18)].map((l) => Math.min(36, Math.round(l))))
+  ).sort((a, b) => a - b);
+  const fckTiers = Array.from(
+    new Set([baseFck, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))
+  ).sort((a, b) => a - b);
+  const depthTiers: number[] = [];
+  for (let d = baseD; d <= 2200; d += d < 1200 ? 150 : 250) depthTiers.push(d);
+  if (depthTiers[depthTiers.length - 1] < 2200) depthTiers.push(2200);
+
+  let bestInput: PiledRaftInput = input;
+  let bestRatio = Math.max(
+    ...initial.checks.map((c) => c.ratio),
+    initial.summary.overturningUnstable ? 99 : 0
+  );
+
+  const tryCandidate = (
+    cand: PiledRaftInput
+  ): { hit: PiledRaftOptimizationResult | null; fastRes: PiledRaftResult } => {
+    const fastRes = solvePiledRaftWinklerFEM({ ...cand, nx: searchNx, nz: searchNz });
+    const maxR = Math.max(
+      ...fastRes.checks.map((c) => c.ratio),
+      fastRes.summary.overturningUnstable ? 99 : 0
+    );
+    if (maxR < bestRatio) {
+      bestRatio = maxR;
+      bestInput = { ...cand, nx: fullNx, nz: fullNz };
+    }
+    if (fastRes.overallStatus === 'PASS') {
+      const fullCand: PiledRaftInput = { ...cand, nx: fullNx, nz: fullNz };
+      const fullRes = solvePiledRaftWinklerFEM(fullCand);
+      if (fullRes.overallStatus === 'PASS') {
+        const notes: string[] = [];
+        if (fullCand.D_mm !== input.D_mm) notes.push(`Raft thickness: ${input.D_mm} → ${fullCand.D_mm} mm`);
+        if (Math.abs(fullCand.L_m - baseL) > 1e-3 || Math.abs(fullCand.B_m - baseB) > 1e-3) {
+          notes.push(`Plan: ${baseL.toFixed(1)}×${baseB.toFixed(1)}m → ${fullCand.L_m.toFixed(1)}×${fullCand.B_m.toFixed(1)}m`);
+        }
+        if ((fullCand.fck_MPa ?? baseFck) !== baseFck) {
+          notes.push(`Concrete grade: M${baseFck} → M${fullCand.fck_MPa}`);
+        }
+        if (fullCand.piles.length !== input.piles.length) {
+          notes.push(`Pile count: ${input.piles.length} → ${fullCand.piles.length}`);
+        }
+        if (fullCand.piles.length > 0) {
+          const dEnd = fullCand.piles[0].diaMm;
+          const lEnd = fullCand.piles[0].lengthM;
+          if (dEnd !== baseDia || lEnd !== baseLen) {
+            notes.push(`Pile size: Ø${baseDia}×${baseLen}m → Ø${dEnd}×${lEnd}m`);
+          }
+        }
+        notes.push('All IS 2950 / IS 2911 / IS 456 piled-raft checks PASS on full FEM mesh.');
+        return { hit: { input: fullCand, result: fullRes, changed: true, notes }, fastRes };
+      }
+      // Borderline coarse pass -> step depth slightly on full mesh
+      for (let bump = 150; bump <= 450; bump += 150) {
+        const bumpedD = Math.min(2600, fullCand.D_mm + bump);
+        const bumpedCand: PiledRaftInput = {
+          ...fullCand,
+          D_mm: bumpedD,
+          Df_m: input.Df_m !== undefined ? Math.max(input.Df_m, bumpedD / 1000) : undefined,
+        };
+        const bumpedRes = solvePiledRaftWinklerFEM(bumpedCand);
+        if (bumpedRes.overallStatus === 'PASS') {
+          return {
+            hit: {
+              input: bumpedCand,
+              result: bumpedRes,
+              changed: true,
+              notes: [
+                `Raft thickness bumped to ${bumpedD} mm to confirm PASS on full ${fullNx}×${fullNz} mesh.`,
+                `Piles: ${bumpedCand.piles.length} × Ø${bumpedCand.piles[0]?.diaMm ?? baseDia}mm × ${bumpedCand.piles[0]?.lengthM ?? baseLen}m.`,
+              ],
+            },
+            fastRes,
+          };
+        }
+      }
+    }
+    return { hit: null, fastRes };
+  };
+
+  // Phase A: Keep user's exact pile layout & plan; step D_mm
+  if (input.piles.length > 0) {
+    for (const D_mm of depthTiers) {
+      const { hit } = tryCandidate({
+        ...input,
+        D_mm,
+        Df_m: input.Df_m !== undefined ? Math.max(input.Df_m, D_mm / 1000) : undefined,
+        fck_MPa: baseFck,
+        fy_MPa: fy,
+        cover_mm: cover,
+      });
+      if (hit) return hit;
+    }
+
+    // Phase B: Keep user's exact pile XY positions; upgrade pile dia & length (scaled capacity)
+    for (const diaMm of diaTiers) {
+      for (const lengthM of lenTiers) {
+        if (diaMm === baseDia && lengthM === baseLen) continue;
+        const scaledPiles: RaftPileSpec[] = input.piles.map((p) => ({
+          ...p,
+          diaMm,
+          lengthM,
+          qGeoAllowKN: estimateScaledPileCapacityKN(diaMm, lengthM, input.soil, {
+            diaMm: p.diaMm,
+            lengthM: p.lengthM,
+            qGeoAllowKN: p.qGeoAllowKN,
+          }),
+        }));
+        for (const D_mm of depthTiers) {
+          const { hit } = tryCandidate({
+            ...input,
+            D_mm,
+            Df_m: input.Df_m !== undefined ? Math.max(input.Df_m, D_mm / 1000) : undefined,
+            piles: scaledPiles,
+            fck_MPa: baseFck,
+            fy_MPa: fy,
+            cover_mm: cover,
+          });
+          if (hit) return hit;
+          if (D_mm >= baseD + 300 && bestRatio > 1.25) break;
+        }
+      }
+    }
+  }
+
+  // Phase C: Increase uniform pile grid density (skipping cutouts & obeying >= 2.5d spacing)
+  const gridOptions: Array<[number, number]> = [
+    [2, 2],
+    [3, 3],
+    [4, 4],
+    [5, 5],
+    [6, 6],
+  ];
+  for (const fck of fckTiers) {
+    for (const dPlan of fck === baseFck ? [0, 2.0] : [0, 2.0, 4.0]) {
+      const L = Number((baseL + dPlan).toFixed(2));
+      const B = Number((baseB + dPlan).toFixed(2));
+      for (const [nxP, nzP] of gridOptions) {
+        for (const diaMm of diaTiers) {
+          const edge = Math.max(0.6, (diaMm / 1000) * 1.25);
+          const minPitchX = nxP > 1 ? (L - 2 * edge) / (nxP - 1) : 99;
+          const minPitchZ = nzP > 1 ? (B - 2 * edge) / (nzP - 1) : 99;
+          if (Math.min(minPitchX, minPitchZ) < 2.5 * (diaMm / 1000)) continue;
+          if (nxP * nzP < input.piles.length && fck === baseFck && dPlan === 0) continue;
+
+          for (const lengthM of lenTiers) {
+            const qAllow = estimateScaledPileCapacityKN(diaMm, lengthM, input.soil, baselinePile);
+            const gridPiles = buildUniformRaftPiles(
+              L,
+              B,
+              nxP,
+              nzP,
+              diaMm,
+              lengthM,
+              qAllow,
+              input.openings,
+              input.lShapeCutout
+            );
+            if (gridPiles.length === 0) continue;
+            // Probe initial/moderate depth first, then deepen only if punching/flexure needs it
+            for (const D_mm of depthTiers) {
+              const { hit, fastRes } = tryCandidate({
+                ...input,
+                L_m: L,
+                B_m: B,
+                D_mm,
+                Df_m: input.Df_m !== undefined ? Math.max(input.Df_m, D_mm / 1000) : undefined,
+                piles: gridPiles,
+                fck_MPa: fck,
+                fy_MPa: fy,
+                cover_mm: cover,
+                autoGroupEfficiency: input.autoGroupEfficiency ?? true,
+              });
+              if (hit) return hit;
+              // Skip deeper D sweep when pile count/length itself fails capacity heavily
+              const pileOrGeoFail = fastRes.checks.some(
+                (c) => (c.id === 'pr-pile-cap' || c.id === 'pr-settlement-fem' || c.id === 'pr-sbc') && c.status === 'FAIL'
+              );
+              if (pileOrGeoFail && D_mm >= baseD + 150) break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const finalFallback = solvePiledRaftWinklerFEM({ ...bestInput, nx: fullNx, nz: fullNz });
+  const failing = finalFallback.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    input: bestInput,
+    result: finalFallback,
+    changed:
+      bestInput.D_mm !== input.D_mm ||
+      bestInput.L_m !== input.L_m ||
+      bestInput.B_m !== input.B_m ||
+      bestInput.piles.length !== input.piles.length ||
+      (bestInput.fck_MPa ?? baseFck) !== baseFck,
+    notes: [
+      `Could not achieve full PASS within 6×6 piles, Ø1200mm×36m, +4m plan, D≤2200mm, M60.`,
+      `Remaining failing checks: ${failing.join('; ') || 'see check table'}.`,
+      `Remediation: socket piles into deeper rock strata (update qGeoAllowKN from borehole IS 2911 log), expand raft plan, or increase fck_MPa.`,
+    ],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 2. MULTI-COMBINATION RAFT ENVELOPE SOLVER — IS 456 TABLE 18 + IS 2950
 // ---------------------------------------------------------------------------
@@ -3095,26 +3433,45 @@ export function designSlopedFootingIS456(input: SlopedFootingInput): SlopedFooti
 export function optimizeSlopedFootingIS456(input: SlopedFootingInput): {
   input: SlopedFootingInput;
   result: SlopedFootingResult;
+  changed?: boolean;
+  notes?: string[];
 } {
   const aspect = clamp(input.L_m / Math.max(0.5, input.B_m), 0.6, 2.0);
   const baseFck = Math.max(20, input.fck_MPa);
-  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 50].filter((g) => g >= baseFck))).sort((a, b) => a - b);
-  const diaTiers = Array.from(new Set([Math.max(input.barDiaX_mm, input.barDiaZ_mm), 12, 16, 20, 25])).sort((a, b) => a - b);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const baseDia = Math.max(input.barDiaX_mm, input.barDiaZ_mm);
+  const diaTiers = Array.from(new Set([baseDia, 12, 16, 20, 25, 32].filter((d) => d >= baseDia))).sort((a, b) => a - b);
   const startB = Math.max(input.colH_mm / 1000 + 0.6, input.B_m - 0.2);
 
   let bestInput = input;
   let bestResult = designSlopedFootingIS456(input);
   let bestRatio = Math.max(...bestResult.checks.map((c) => c.ratio), bestResult.overallStatus === 'PASS' ? 0 : 99);
-  if (bestResult.overallStatus === 'PASS') return { input: bestInput, result: bestResult };
+  if (bestResult.overallStatus === 'PASS') {
+    return {
+      input: bestInput,
+      result: bestResult,
+      changed: false,
+      notes: ['Current sloped footing already satisfies all checks.'],
+    };
+  }
 
   for (const fck_MPa of fckTiers) {
     for (const barDia of diaTiers) {
-      for (let bStep = 0; bStep < 32; bStep++) {
-        const B_m = Number((startB + bStep * 0.2).toFixed(2));
+      let B_m = Number(startB.toFixed(2));
+      while (B_m <= 14.0) {
         const L_m = Number(Math.max(input.colB_mm / 1000 + 0.6, B_m * aspect).toFixed(2));
-        if (B_m > 10 || L_m > 10) break;
-        for (let totalDepth_mm = Math.max(400, input.totalDepth_mm); totalDepth_mm <= 1800; totalDepth_mm += 50) {
-          for (const edgeDepth_mm of [Math.max(200, input.edgeDepth_mm), Math.max(250, Math.round(totalDepth_mm * 0.4 / 25) * 25), Math.max(300, Math.round(totalDepth_mm * 0.5 / 25) * 25)]) {
+        if (L_m > 14.0) break;
+        for (let totalDepth_mm = Math.max(400, input.totalDepth_mm); totalDepth_mm <= 2200; totalDepth_mm += totalDepth_mm >= 1400 ? 100 : 50) {
+          let curGeoOnlyFail = false;
+          const edgeCandidates = Array.from(
+            new Set([
+              Math.max(200, input.edgeDepth_mm),
+              Math.max(250, Math.round((totalDepth_mm * 0.4) / 25) * 25),
+              Math.max(300, Math.round((totalDepth_mm * 0.5) / 25) * 25),
+              Math.max(350, Math.round((totalDepth_mm * 0.65) / 25) * 25),
+            ])
+          ).sort((a, b) => a - b);
+          for (const edgeDepth_mm of edgeCandidates) {
             const trial: SlopedFootingInput = {
               ...input,
               L_m,
@@ -3128,7 +3485,11 @@ export function optimizeSlopedFootingIS456(input: SlopedFootingInput): {
             };
             const res = designSlopedFootingIS456(trial);
             if (res.overallStatus === 'PASS') {
-              return { input: trial, result: res };
+              const notes: string[] = [];
+              if (fck_MPa !== baseFck) notes.push(`Concrete grade: M${baseFck} → M${fck_MPa}`);
+              if (barDia !== baseDia) notes.push(`Bar size: Ø${baseDia} → Ø${barDia} mm`);
+              notes.push(`Sized to ${L_m.toFixed(2)}×${B_m.toFixed(2)}m, H=${totalDepth_mm}mm, h_edge=${trial.edgeDepth_mm}mm.`);
+              return { input: trial, result: res, changed: true, notes };
             }
             const maxR = Math.max(...res.checks.map((c) => c.ratio));
             if (maxR < bestRatio) {
@@ -3136,17 +3497,33 @@ export function optimizeSlopedFootingIS456(input: SlopedFootingInput): {
               bestInput = trial;
               bestResult = res;
             }
+            const stabFail = res.checks.some((c) => c.category === 'Stability' && c.status === 'FAIL');
             const geoFail = res.checks.some((c) => (c.id === 'sf-sbc' || c.id === 'sf-settlement') && c.status === 'FAIL');
-            if (geoFail) break;
+            if (geoFail && !stabFail) {
+              curGeoOnlyFail = true;
+              break;
+            }
           }
-          if (bestResult.checks.some((c) => (c.id === 'sf-sbc' || c.id === 'sf-settlement') && c.status === 'FAIL') && totalDepth_mm >= 650) {
-            break;
-          }
+          // Check CURRENT trial's geo failure (NOT stale bestResult!)
+          if (curGeoOnlyFail && totalDepth_mm >= 650) break;
         }
+        B_m = Number((B_m + (B_m < 6 ? 0.2 : 0.4)).toFixed(2));
       }
     }
   }
-  return { input: bestInput, result: bestResult };
+  const failing = bestResult.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    input: bestInput,
+    result: bestResult,
+    changed: bestInput !== input,
+    notes: [
+      `No passing sloped footing found within 14m×14m, H≤2200mm, M60, Ø32.`,
+      `Remaining failing checks: ${failing.join('; ') || 'see check table'}.`,
+      `Remediation: deepen Df_m, increase pedestal/plan area, or switch to Raft/Pile Foundation.`,
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -3881,31 +4258,57 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
 
 /**
  * Optimizes a cantilever retaining wall (stem thickness, base width, toe projection,
- * base thickness for Ld anchorage, shear key depth for sliding, and concrete grade)
- * until ALL static & seismic IS 14458 / IS 456 / IS 1893 checks PASS.
+ * base thickness for Ld anchorage, shear key depth & thickness for sliding/key checks,
+ * and concrete grade) until ALL static & seismic IS 14458 / IS 456 / IS 1893 checks PASS.
  */
 export function optimizeRetainingWallIS14458(input: RetainingWallInput): {
   input: RetainingWallInput;
   result: RetainingWallResult;
+  changed?: boolean;
+  notes?: string[];
 } {
   let bestInput = input;
   let bestResult = designRetainingWallIS14458(input);
-  if (bestResult.overallStatus === 'PASS') return { input: bestInput, result: bestResult };
+  if (bestResult.overallStatus === 'PASS') {
+    return {
+      input: bestInput,
+      result: bestResult,
+      changed: false,
+      notes: ['Current retaining wall already satisfies all IS 14458 / IS 456 / IS 1893 checks.'],
+    };
+  }
 
   let bestRatio = Math.max(...bestResult.checks.map((c) => c.ratio));
   const H = Math.max(1.0, input.stemHeight_m);
   const baseFck = Math.max(20, input.fck_MPa);
-  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))).sort((a, b) => a - b);
 
-  const baseWMin = Math.max(input.baseWidth_m, Number((0.55 * H).toFixed(2)));
-  const baseWMax = Number((1.45 * H).toFixed(2));
-  const keyDepths = Array.from(new Set([input.shearKeyDepth_mm ?? 0, 450, 750, 1050, 1350, 1650])).sort((a, b) => a - b);
+  const baseWMin = Math.max(input.baseWidth_m, Number((0.5 * H).toFixed(2)));
+  const baseWMax = Number((1.8 * H).toFixed(2));
+  const userKeyDepth = input.shearKeyDepth_mm ?? 0;
+  const keyDepths = Array.from(new Set([userKeyDepth, 450, 750, 1050, 1350, 1650, 2000])).sort((a, b) => a - b);
+  const baseKeyThk = Math.max(300, input.shearKeyThk_mm ?? 350);
+  const keyThks = Array.from(new Set([baseKeyThk, 450, 600, 750, 900, 1050, 1200].filter((t) => t >= baseKeyThk))).sort((a, b) => a - b);
+
+  const makeNotes = (win: RetainingWallInput): string[] => {
+    const out: string[] = [];
+    if (win.baseWidth_m !== input.baseWidth_m) out.push(`Base width: ${input.baseWidth_m.toFixed(2)} → ${win.baseWidth_m.toFixed(2)} m`);
+    if (win.toeProj_m !== input.toeProj_m) out.push(`Toe projection: ${input.toeProj_m.toFixed(2)} → ${win.toeProj_m.toFixed(2)} m`);
+    if (win.baseThk_mm !== input.baseThk_mm) out.push(`Base thickness: ${input.baseThk_mm} → ${win.baseThk_mm} mm`);
+    if (win.stemBotThk_mm !== input.stemBotThk_mm) out.push(`Stem base thk: ${input.stemBotThk_mm} → ${win.stemBotThk_mm} mm`);
+    if ((win.shearKeyDepth_mm ?? 0) !== userKeyDepth) {
+      out.push(`Shear key: ${userKeyDepth} → ${win.shearKeyDepth_mm ?? 0} mm (thk ${win.shearKeyThk_mm ?? baseKeyThk} mm)`);
+    }
+    if (win.fck_MPa !== baseFck) out.push(`Concrete grade: M${baseFck} → M${win.fck_MPa}`);
+    out.push('All static & seismic IS 14458 / IS 456 / IS 1893 checks PASS.');
+    return out;
+  };
 
   for (const fck_MPa of fckTiers) {
-    for (let baseThk_mm = Math.max(350, input.baseThk_mm); baseThk_mm <= 1200; baseThk_mm += 50) {
-      for (let stemBotThk_mm = Math.max(input.stemTopThk_mm, input.stemBotThk_mm); stemBotThk_mm <= 1400; stemBotThk_mm += 50) {
+    for (let baseThk_mm = Math.max(350, input.baseThk_mm); baseThk_mm <= 1600; baseThk_mm += baseThk_mm >= 1100 ? 100 : 50) {
+      for (let stemBotThk_mm = Math.max(input.stemTopThk_mm, input.stemBotThk_mm); stemBotThk_mm <= 1800; stemBotThk_mm += stemBotThk_mm >= 1100 ? 100 : 50) {
         // Quick stem-only check first to skip wasting base sweeps when stem itself fails
-        const stemProbe = designRetainingWallIS14458({
+        const stemProbeIn: RetainingWallInput = {
           ...input,
           fck_MPa,
           baseThk_mm,
@@ -3913,29 +4316,26 @@ export function optimizeRetainingWallIS14458(input: RetainingWallInput): {
           baseWidth_m: baseWMin,
           toeProj_m: Number((0.28 * baseWMin).toFixed(2)),
           shearKeyDepth_mm: keyDepths[keyDepths.length - 1],
-        });
+          shearKeyThk_mm: Math.max(baseKeyThk, 600),
+        };
+        const stemProbe = designRetainingWallIS14458(stemProbeIn);
         if (stemProbe.overallStatus === 'PASS') {
-          return {
-            input: {
-              ...input,
-              fck_MPa,
-              baseThk_mm,
-              stemBotThk_mm,
-              baseWidth_m: baseWMin,
-              toeProj_m: Number((0.28 * baseWMin).toFixed(2)),
-              shearKeyDepth_mm: keyDepths[keyDepths.length - 1],
-            },
-            result: stemProbe,
-          };
+          return { input: stemProbeIn, result: stemProbe, changed: true, notes: makeNotes(stemProbeIn) };
         }
         const stemFail = stemProbe.checks.some(
-          (c) => (c.id === 'rw-stem-flex' || c.id === 'rw-stem-shear' || c.id === 'rw-stem-cw' || c.id === 'rw-stem-ld' || c.id === 'rw-stem-mid') && c.status === 'FAIL'
+          (c) =>
+            (c.id === 'rw-stem-flex' ||
+              c.id === 'rw-stem-shear' ||
+              c.id === 'rw-stem-cw' ||
+              c.id === 'rw-stem-ld' ||
+              c.id === 'rw-stem-mid') &&
+            c.status === 'FAIL'
         );
         if (stemFail) {
           const r = Math.max(...stemProbe.checks.map((c) => c.ratio));
           if (r < bestRatio) {
             bestRatio = r;
-            bestInput = { ...input, fck_MPa, baseThk_mm, stemBotThk_mm };
+            bestInput = stemProbeIn;
             bestResult = stemProbe;
           }
           // If stem Ld failed, must deepen baseThk_mm or raise fck_MPa
@@ -3943,29 +4343,45 @@ export function optimizeRetainingWallIS14458(input: RetainingWallInput): {
           continue;
         }
 
-        for (let baseWidth_m = baseWMin; baseWidth_m <= baseWMax; baseWidth_m = Number((baseWidth_m + 0.2).toFixed(2))) {
-          for (const toeFrac of [0.25, 0.32, 0.38]) {
+        const baseCandidates = Array.from(new Set([input.baseWidth_m, baseWMin])).filter((w) => w >= 1.0 && w <= baseWMax);
+        for (let bw = baseWMin + 0.2; bw <= baseWMax + 1e-6; bw = Number((bw + (bw < 6 ? 0.2 : 0.35)).toFixed(2))) {
+          baseCandidates.push(bw);
+        }
+
+        for (const baseWidth_m of baseCandidates) {
+          for (const toeFrac of [0.22, 0.28, 0.34, 0.40, 0.46]) {
             const toeProj_m = Number((baseWidth_m * toeFrac).toFixed(2));
             for (const shearKeyDepth_mm of keyDepths) {
-              const trial: RetainingWallInput = {
-                ...input,
-                fck_MPa,
-                baseThk_mm,
-                stemBotThk_mm,
-                baseWidth_m,
-                toeProj_m,
-                shearKeyDepth_mm,
-                shearKeyThk_mm: Math.max(300, input.shearKeyThk_mm ?? 350),
-              };
-              const res = designRetainingWallIS14458(trial);
-              if (res.overallStatus === 'PASS') {
-                return { input: trial, result: res };
-              }
-              const maxR = Math.max(...res.checks.map((c) => c.ratio));
-              if (maxR < bestRatio) {
-                bestRatio = maxR;
-                bestInput = trial;
-                bestResult = res;
+              const ktList =
+                shearKeyDepth_mm > 0
+                  ? keyThks.filter((kt) => kt >= Math.min(keyThks[keyThks.length - 1], Math.round((shearKeyDepth_mm * 0.35) / 50) * 50))
+                  : [baseKeyThk];
+              for (const shearKeyThk_mm of ktList.length > 0 ? ktList : [baseKeyThk]) {
+                const trial: RetainingWallInput = {
+                  ...input,
+                  fck_MPa,
+                  baseThk_mm,
+                  stemBotThk_mm,
+                  baseWidth_m,
+                  toeProj_m,
+                  shearKeyDepth_mm,
+                  shearKeyThk_mm,
+                };
+                const res = designRetainingWallIS14458(trial);
+                if (res.overallStatus === 'PASS') {
+                  return { input: trial, result: res, changed: true, notes: makeNotes(trial) };
+                }
+                const maxR = Math.max(...res.checks.map((c) => c.ratio));
+                if (maxR < bestRatio) {
+                  bestRatio = maxR;
+                  bestInput = trial;
+                  bestResult = res;
+                }
+                // If shear key itself didn't fail, no need to thicken key further for this key depth
+                const keyStructFail = res.checks.some(
+                  (c) => (c.id === 'rw-key-flex' || c.id === 'rw-key-shear') && c.status === 'FAIL'
+                );
+                if (!keyStructFail) break;
               }
             }
           }
@@ -3974,7 +4390,19 @@ export function optimizeRetainingWallIS14458(input: RetainingWallInput): {
     }
   }
 
-  return { input: bestInput, result: bestResult };
+  const failing = bestResult.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    input: bestInput,
+    result: bestResult,
+    changed: bestInput !== input,
+    notes: [
+      `No passing retaining wall found within B≤${baseWMax}m, base≤1600mm, stem≤1800mm, key≤2000mm, M60.`,
+      `Remaining failing checks: ${failing.join('; ') || 'see check table'}.`,
+      `Remediation: add counterforts/buttresses, relieve groundwater behind stem, improve backfill/foundation soil, or use pile-supported wall.`,
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -17,6 +17,13 @@ import {
   SlabDesignResult,
 } from './designEngine';
 import { calculateFoundationDesign, FoundationReport } from './foundationEngine';
+import { designShearWallsIS13920, ShearWallDesignResult } from './shearWallDesignEngine';
+
+export interface ModeledSlabDesignRecord {
+  slab: Slab;
+  derived: ReturnType<typeof deriveSlabPanelGeometryAndEdgeCondition>;
+  des: SlabDesignResult;
+}
 
 export interface MemberTakeoffRecord {
   id: string;
@@ -247,6 +254,35 @@ export interface ProjectTakeoffInput {
     formworkAreaM2: number;
     pccVolM3?: number;
     label: string;
+    moduleKey?: string;
+    foundationTypeLabel?: string;
+    designStatus?: 'PASS' | 'FAIL';
+    isManualEdit?: boolean;
+    updatedAtIso?: string;
+    depthMm?: number;
+    designMetrics?: {
+      concreteGrade?: number;
+      steelGrade?: number;
+      sbcKPa?: number;
+      depthMm?: number;
+      maxPressureKPa?: number;
+      maxSettlementMm?: number;
+      punchingStressMPa?: number;
+      punchingLimitMPa?: number;
+      rebarDiaMm?: number;
+      mainSteelText?: string;
+    };
+    modelSync?: {
+      sbc?: number;
+      depthMm?: number;
+      fck?: number;
+      rebarDia?: number;
+      foundationType?: string;
+      isolatedWidthM?: number;
+      stripWidthM?: number;
+      raftLengthM?: number;
+      raftWidthM?: number;
+    };
   };
 }
 
@@ -256,6 +292,8 @@ export interface ProjectTakeoffReport {
   concreteBeams: Frame[];
   concreteColumns: Frame[];
   slabDesign: SlabDesignResult;
+  modeledSlabDesigns: ModeledSlabDesignRecord[];
+  shearWallDesigns: ShearWallDesignResult[];
   hasModeledSlabs: boolean;
   numSlabPanels: number;
   totalSlabArea: number;
@@ -472,6 +510,16 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     sections,
     rcDesignSpecs.steelGrade
   );
+
+  // Shear Wall Design (IS 13920:2016 Cl. 10 & IS 456:2000) — empty when no SW_* panels exist
+  const shearWallDesigns = designShearWallsIS13920({
+    frames,
+    joints,
+    sections,
+    materials,
+    results,
+    rcDesignSpecs,
+  });
 
   // Member Details Takeoff (3D lengths)
   let rccBeamVol = 0;
@@ -1018,77 +1066,240 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     });
   }
 
-  // Emit IS 13920:2016 Cl. 10.2 double-curtain 0.25% min vertical & horizontal shear wall mesh BBS (grouped per story)
+  // Emit IS 13920:2016 Cl. 10 shear wall BBS rows strictly synchronized with shearWallDesigns
+  // (keeps "Shear Wall Story X ..." prefix compatible with modelBuilder.ts LOD 400 matching!)
   const memberDetailById = new Map(memberDetails.map((m) => [m.id, m]));
-  for (const sw of shearWallByStory.values()) {
-    const panelCount = Math.max(1, Math.round(sw.panelCountHalf));
-    const avgB = Math.max(0.5, sw.totalB / panelCount);
-    const avgH = Math.max(0.5, sw.weightedHSum / Math.max(0.01, sw.totalB));
-    const avgT = Math.max(0.15, sw.weightedTSum / Math.max(0.01, sw.panelVol));
-    const twMm = avgT * 1000;
-    const lwMm = avgB * 1000;
-    const meshDia = twMm >= 250 ? 12 : 10;
-    const meshBarArea = (Math.PI * meshDia * meshDia) / 4;
-    const astPerCurtain = 0.00125 * twMm * 1000; // 0.25% split equally across 2 curtains
-    // IS 13920:2016 Cl. 10.1.9: spacing <= min(Lw/5, 3*tw, 450 mm)
-    const maxSpMm = Math.max(
-      100,
-      Math.min(450, Math.floor((3 * twMm) / 25) * 25 || 300, Math.floor((lwMm / 5) / 25) * 25 || 300)
-    );
-    const meshSpMm = Math.max(100, Math.min(maxSpMm, Math.floor(((meshBarArea * 1000) / astPerCurtain) / 25) * 25));
-    const meshUnitWt = getIS1786UnitWeightKgM(meshDia);
-    const dMeshM = meshDia / 1000;
-    const ldMeshM = getIS456LdM(meshDia, sw.grade, fyRebar, false);
-    const ldMeshMult = ldMeshM / dMeshM;
+  if (shearWallDesigns.length > 0) {
+    const swStoryVolTotal = new Map<string, number>();
+    const swStoryRebarTotal = new Map<string, number>();
+    const swGroups = new Map<string, ShearWallDesignResult[]>();
+    for (const sw of shearWallDesigns) {
+      const grpKey = [
+        sw.storyTag,
+        sw.vertBarDia,
+        sw.vertBarSpacingMm,
+        sw.horizBarDia,
+        sw.horizBarSpacingMm,
+        sw.curtains,
+        sw.needsBoundaryElement ? `${sw.beWidthMm}x${sw.beLengthMm}:${sw.beMainBars}:${sw.beTieLegs}L-T${sw.beTieDiaMm}@${sw.beTieSpacingMm}` : 'NO_SBE',
+      ].join('|');
+      const list = swGroups.get(grpKey) || [];
+      list.push(sw);
+      swGroups.set(grpKey, list);
+      swStoryVolTotal.set(sw.storyTag, (swStoryVolTotal.get(sw.storyTag) || 0) + sw.concreteVolM3);
+    }
 
-    const vCutLen = Math.max(0.5, avgH + ldMeshM);
-    const vBarsPerPanel = 2 * (Math.ceil((avgB * 1000) / meshSpMm) + 1); // 2 curtains
-    const vTotalLen = vCutLen * vBarsPerPanel * panelCount;
-    const vWeight = vTotalLen * meshUnitWt;
+    for (const groupWalls of swGroups.values()) {
+      const rep = groupWalls[0];
+      const panelCount = groupWalls.length;
+      const avgLw = groupWalls.reduce((s, w) => s + w.Lw_m, 0) / panelCount;
+      const avgHw = groupWalls.reduce((s, w) => s + w.Hw_m, 0) / panelCount;
+      const maxFck = Math.max(...groupWalls.map((w) => w.fck));
+      const fyWall = rep.fy || fyRebar;
+      const curtains = rep.curtains;
+      const curtainLabel = curtains === 2 ? '2 Curtains' : '1 Curtain';
 
-    bbsRows.push({
-      member: `Shear Wall Story ${sw.storyKey} Vertical Mesh (2 Curtains)`,
-      shapeCode: 'Shape Code 24',
-      shapeName: 'IS 13920 Cl. 10.2 Vertical Wall Mesh (0.25%)',
-      dia: meshDia,
-      spacingOrCount: `@ ${meshSpMm} mm C/C (2×face)`,
-      cutLength: vCutLen,
-      membersCount: panelCount,
-      barsPerMember: vBarsPerPanel,
-      totalLength: vTotalLen,
-      unitWeight: meshUnitWt,
-      totalWeight: vWeight,
-      is2502ShapeCode: 24,
-      bendingFormula: `L = H + ${ldMeshMult.toFixed(1)}d (IS 13920 Cl.10.2 double curtain)`,
-    });
+      // Vertical distributed mesh matching shearWallDesigns exact dia/spacing/curtains
+      const vUnitWt = getIS1786UnitWeightKgM(rep.vertBarDia);
+      const dVertM = rep.vertBarDia / 1000;
+      const ldVertM = getIS456LdM(rep.vertBarDia, maxFck, fyWall, false);
+      const vCutLen = Math.max(0.5, avgHw + ldVertM);
+      const vBarsPerPanel = curtains * (Math.ceil((avgLw * 1000) / Math.max(75, rep.vertBarSpacingMm)) + 1);
+      const vTotalLen = vCutLen * vBarsPerPanel * panelCount;
+      const vWeight = vTotalLen * vUnitWt;
 
-    const hCutLen = Math.max(0.5, avgB + 2 * Math.max(0, ldMeshM - 2 * dMeshM));
-    const hBarsPerPanel = 2 * (Math.ceil((avgH * 1000) / meshSpMm) + 1); // 2 curtains
-    const hTotalLen = hCutLen * hBarsPerPanel * panelCount;
-    const hWeight = hTotalLen * meshUnitWt;
+      bbsRows.push({
+        member: `Shear Wall Story ${rep.storyTag} Vertical Mesh (${curtainLabel})`,
+        shapeCode: 'Shape Code 24',
+        shapeName: `IS 13920 Cl. 10.1 Vertical Wall Mesh (${rep.rhoVertPct.toFixed(2)}%)`,
+        dia: rep.vertBarDia,
+        spacingOrCount: `@ ${rep.vertBarSpacingMm} mm C/C (${curtains}×face)`,
+        cutLength: vCutLen,
+        membersCount: panelCount,
+        barsPerMember: vBarsPerPanel,
+        totalLength: vTotalLen,
+        unitWeight: vUnitWt,
+        totalWeight: vWeight,
+        is2502ShapeCode: 24,
+        bendingFormula: `L = Hw + ${(ldVertM / dVertM).toFixed(1)}d (IS 13920 Cl.10.1 ${curtains}-curtain)`,
+      });
 
-    bbsRows.push({
-      member: `Shear Wall Story ${sw.storyKey} Horizontal Mesh (2 Curtains)`,
-      shapeCode: 'Shape Code 37',
-      shapeName: 'IS 13920 Cl. 10.2 Horizontal Wall Mesh (0.25%)',
-      dia: meshDia,
-      spacingOrCount: `@ ${meshSpMm} mm C/C (2×face)`,
-      cutLength: hCutLen,
-      membersCount: panelCount,
-      barsPerMember: hBarsPerPanel,
-      totalLength: hTotalLen,
-      unitWeight: meshUnitWt,
-      totalWeight: hWeight,
-      is2502ShapeCode: 37,
-      bendingFormula: `L = Lw + 2*(${ldMeshMult.toFixed(1)}d - 2d) (IS 13920 Cl.10.2 boundary anchorage)`,
-    });
+      // Horizontal web shear mesh matching shearWallDesigns exact dia/spacing/curtains
+      const hUnitWt = getIS1786UnitWeightKgM(rep.horizBarDia);
+      const dHorizM = rep.horizBarDia / 1000;
+      const ldHorizM = getIS456LdM(rep.horizBarDia, maxFck, fyWall, false);
+      const hCutLen = Math.max(0.5, avgLw + 2 * Math.max(0, ldHorizM - 2 * dHorizM));
+      const hBarsPerPanel = curtains * (Math.ceil((avgHw * 1000) / Math.max(75, rep.horizBarSpacingMm)) + 1);
+      const hTotalLen = hCutLen * hBarsPerPanel * panelCount;
+      const hWeight = hTotalLen * hUnitWt;
 
-    const storySwRebar = vWeight + hWeight;
-    for (const entry of sw.memberEntries) {
-      const share = sw.panelVol > 0 ? (entry.vol / sw.panelVol) * storySwRebar : 0;
-      memberRebarMap[entry.id] = share;
-      const md = memberDetailById.get(entry.id);
-      if (md) md.rebarWeight = share;
+      bbsRows.push({
+        member: `Shear Wall Story ${rep.storyTag} Horizontal Mesh (${curtainLabel})`,
+        shapeCode: 'Shape Code 37',
+        shapeName: `IS 13920 Cl. 10.2 Horizontal Wall Mesh (${rep.rhoHorizPct.toFixed(2)}%)`,
+        dia: rep.horizBarDia,
+        spacingOrCount: `@ ${rep.horizBarSpacingMm} mm C/C (${curtains}×face)`,
+        cutLength: hCutLen,
+        membersCount: panelCount,
+        barsPerMember: hBarsPerPanel,
+        totalLength: hTotalLen,
+        unitWeight: hUnitWt,
+        totalWeight: hWeight,
+        is2502ShapeCode: 37,
+        bendingFormula: `L = Lw + 2*(${(ldHorizM / dHorizM).toFixed(1)}d - 2d) (IS 13920 Cl.10.2 anchorage)`,
+      });
+
+      let sbeWeight = 0;
+      if (rep.needsBoundaryElement && rep.beMainBarCount > 0 && rep.beMainBarDiaMm > 0) {
+        const beUnitWt = getIS1786UnitWeightKgM(rep.beMainBarDiaMm);
+        const ldBeM = getIS456LdM(rep.beMainBarDiaMm, maxFck, fyWall, false);
+        const beCutLen = Math.max(0.5, avgHw + ldBeM);
+        const beBarsPerPanel = 2 * rep.beMainBarCount; // both wall ends
+        const beTotalLen = beCutLen * beBarsPerPanel * panelCount;
+        const beMainWeight = beTotalLen * beUnitWt;
+        sbeWeight += beMainWeight;
+
+        bbsRows.push({
+          member: `Shear Wall Story ${rep.storyTag} Boundary Element Main Bars`,
+          shapeCode: 'Shape Code 24',
+          shapeName: `IS 13920 Cl. 10.4 SBE Longitudinal (${rep.beWidthMm}×${rep.beLengthMm} mm)`,
+          dia: rep.beMainBarDiaMm,
+          spacingOrCount: `2×${rep.beMainBars}`,
+          cutLength: beCutLen,
+          membersCount: panelCount,
+          barsPerMember: beBarsPerPanel,
+          totalLength: beTotalLen,
+          unitWeight: beUnitWt,
+          totalWeight: beMainWeight,
+          is2502ShapeCode: 24,
+          bendingFormula: `L = Hw + ${(ldBeM / (rep.beMainBarDiaMm / 1000)).toFixed(1)}d (SBE tension lap)`,
+        });
+
+        if (rep.beTieDiaMm > 0 && rep.beTieSpacingMm > 0) {
+          const beCovM = Math.max(0.025, rep.clearCoverMm / 1000);
+          const beTieM = rep.beTieDiaMm / 1000;
+          const bCoreM = Math.max(0.08, rep.beWidthMm / 1000 - 2 * beCovM - beTieM);
+          const lCoreM = Math.max(0.12, rep.beLengthMm / 1000 - 2 * beCovM - beTieM);
+          const { cutLengthM: beTieCutLen, formula: beTieFormula } = computeMultiLegStirrupCutLengthM({
+            memberType: 'Column',
+            bCoreM,
+            hCoreM: lCoreM,
+            tieDiaM: beTieM,
+            legs: Math.max(2, rep.beTieLegs),
+            isDuctile: true,
+          });
+          const beTiesPerPanel = 2 * (Math.ceil((avgHw * 1000) / Math.max(60, rep.beTieSpacingMm)) + 1);
+          const beTieTotalLen = beTieCutLen * beTiesPerPanel * panelCount;
+          const beTieUnitWt = getIS1786UnitWeightKgM(rep.beTieDiaMm);
+          const beTieWeight = beTieTotalLen * beTieUnitWt;
+          sbeWeight += beTieWeight;
+
+          bbsRows.push({
+            member: `Shear Wall Story ${rep.storyTag} Boundary Element Confining Hoops`,
+            shapeCode: 'Shape Code 61',
+            shapeName: `IS 13920 Cl. 10.4.4 ${rep.beTieLegs}L Confining Hoops`,
+            dia: rep.beTieDiaMm,
+            spacingOrCount: `@ ${rep.beTieSpacingMm} mm C/C (both ends)`,
+            cutLength: beTieCutLen,
+            membersCount: panelCount,
+            barsPerMember: beTiesPerPanel,
+            totalLength: beTieTotalLen,
+            unitWeight: beTieUnitWt,
+            totalWeight: beTieWeight,
+            is2502ShapeCode: 61,
+            bendingFormula: beTieFormula,
+            stirrupLegs: Math.max(2, rep.beTieLegs),
+          });
+        }
+      }
+
+      swStoryRebarTotal.set(
+        rep.storyTag,
+        (swStoryRebarTotal.get(rep.storyTag) || 0) + vWeight + hWeight + sbeWeight
+      );
+    }
+
+    for (const sw of shearWallDesigns) {
+      const storyVol = swStoryVolTotal.get(sw.storyTag) || 1;
+      const storyRebar = swStoryRebarTotal.get(sw.storyTag) || 0;
+      const share = (sw.concreteVolM3 / storyVol) * storyRebar * 0.5; // split equally across _A and _B struts
+      for (const fid of sw.frameIds) {
+        memberRebarMap[fid] = share;
+        const md = memberDetailById.get(fid);
+        if (md) md.rebarWeight = share;
+      }
+    }
+  } else {
+    // Fallback if non-paired SW_* struts ever exist
+    for (const sw of shearWallByStory.values()) {
+      const panelCount = Math.max(1, Math.round(sw.panelCountHalf));
+      const avgB = Math.max(0.5, sw.totalB / panelCount);
+      const avgH = Math.max(0.5, sw.weightedHSum / Math.max(0.01, sw.totalB));
+      const avgT = Math.max(0.15, sw.weightedTSum / Math.max(0.01, sw.panelVol));
+      const twMm = avgT * 1000;
+      const lwMm = avgB * 1000;
+      const meshDia = twMm >= 250 ? 12 : 10;
+      const meshBarArea = (Math.PI * meshDia * meshDia) / 4;
+      const astPerCurtain = 0.00125 * twMm * 1000;
+      const maxSpMm = Math.max(
+        100,
+        Math.min(450, Math.floor((3 * twMm) / 25) * 25 || 300, Math.floor((lwMm / 5) / 25) * 25 || 300)
+      );
+      const meshSpMm = Math.max(100, Math.min(maxSpMm, Math.floor(((meshBarArea * 1000) / astPerCurtain) / 25) * 25));
+      const meshUnitWt = getIS1786UnitWeightKgM(meshDia);
+      const dMeshM = meshDia / 1000;
+      const ldMeshM = getIS456LdM(meshDia, sw.grade, fyRebar, false);
+      const ldMeshMult = ldMeshM / dMeshM;
+
+      const vCutLen = Math.max(0.5, avgH + ldMeshM);
+      const vBarsPerPanel = 2 * (Math.ceil((avgB * 1000) / meshSpMm) + 1);
+      const vTotalLen = vCutLen * vBarsPerPanel * panelCount;
+      const vWeight = vTotalLen * meshUnitWt;
+
+      bbsRows.push({
+        member: `Shear Wall Story ${sw.storyKey} Vertical Mesh (2 Curtains)`,
+        shapeCode: 'Shape Code 24',
+        shapeName: 'IS 13920 Cl. 10.2 Vertical Wall Mesh (0.25%)',
+        dia: meshDia,
+        spacingOrCount: `@ ${meshSpMm} mm C/C (2×face)`,
+        cutLength: vCutLen,
+        membersCount: panelCount,
+        barsPerMember: vBarsPerPanel,
+        totalLength: vTotalLen,
+        unitWeight: meshUnitWt,
+        totalWeight: vWeight,
+        is2502ShapeCode: 24,
+        bendingFormula: `L = H + ${ldMeshMult.toFixed(1)}d (IS 13920 Cl.10.2 double curtain)`,
+      });
+
+      const hCutLen = Math.max(0.5, avgB + 2 * Math.max(0, ldMeshM - 2 * dMeshM));
+      const hBarsPerPanel = 2 * (Math.ceil((avgH * 1000) / meshSpMm) + 1);
+      const hTotalLen = hCutLen * hBarsPerPanel * panelCount;
+      const hWeight = hTotalLen * meshUnitWt;
+
+      bbsRows.push({
+        member: `Shear Wall Story ${sw.storyKey} Horizontal Mesh (2 Curtains)`,
+        shapeCode: 'Shape Code 37',
+        shapeName: 'IS 13920 Cl. 10.2 Horizontal Wall Mesh (0.25%)',
+        dia: meshDia,
+        spacingOrCount: `@ ${meshSpMm} mm C/C (2×face)`,
+        cutLength: hCutLen,
+        membersCount: panelCount,
+        barsPerMember: hBarsPerPanel,
+        totalLength: hTotalLen,
+        unitWeight: meshUnitWt,
+        totalWeight: hWeight,
+        is2502ShapeCode: 37,
+        bendingFormula: `L = Lw + 2*(${ldMeshMult.toFixed(1)}d - 2d) (IS 13920 Cl.10.2 boundary anchorage)`,
+      });
+
+      const storySwRebar = vWeight + hWeight;
+      for (const entry of sw.memberEntries) {
+        const share = sw.panelVol > 0 ? (entry.vol / sw.panelVol) * storySwRebar : 0;
+        memberRebarMap[entry.id] = share;
+        const md = memberDetailById.get(entry.id);
+        if (md) md.rebarWeight = share;
+      }
     }
   }
 
@@ -1102,9 +1313,13 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       `IS 456:2000 Cl. 26.5.1.3 / 26.5.1.7(b): Side-face reinforcement (0.1% b·D split equally on both faces, min T12 @ ≤300 mm c/c) added for ${sideFaceBeamCount} beam(s) (D > 750 mm, or D > 450 mm with torsion).`
     );
   }
-  if (rccShearWallVol > 0) {
+  if (rccShearWallVol > 0 || shearWallDesigns.length > 0) {
+    const swPass = shearWallDesigns.filter((w) => w.status === 'Pass').length;
+    const swFail = shearWallDesigns.filter((w) => w.status === 'Fail').length;
+    const swUn = shearWallDesigns.filter((w) => w.status === 'Unanalyzed').length;
+    const swSbe = shearWallDesigns.filter((w) => w.needsBoundaryElement).length;
     isComplianceNotes.push(
-      `IS 13920:2016 Cl. 10.1.9 / 10.2: Shear wall concrete (${rccShearWallVol.toFixed(2)} m³) separated from beams using physical unit-weight recovery and detailed with 0.25% min double-curtain mesh (s ≤ min(Lw/5, 3tw, 450 mm)).`
+      `IS 13920:2016 Cl. 10: ${shearWallDesigns.length} shear wall panel(s) designed separately (${rccShearWallVol.toFixed(2)} m³; ${swPass} Pass, ${swFail} Fail, ${swUn} Unanalyzed; ${swSbe} requiring Special Boundary Elements); BBS matches wall mesh & SBE detailing.`
     );
   }
 
@@ -1288,36 +1503,86 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
   let footingFormworkArea = 0;
   let pccBlindingVol = 0;
   let starterDowelCount = 0;
-  const footingDepthEffectiveMm = fdnReport.selectedType === 'Raft' ? fdnReport.raft.D_mm : footingDepth;
+  const overrideDepthMm =
+    customFoundationBbsOverride?.depthMm ??
+    customFoundationBbsOverride?.designMetrics?.depthMm ??
+    customFoundationBbsOverride?.modelSync?.depthMm;
+  const footingDepthEffectiveMm =
+    overrideDepthMm && overrideDepthMm > 0
+      ? overrideDepthMm
+      : fdnReport.selectedType === 'Raft'
+        ? fdnReport.raft.D_mm
+        : footingDepth;
 
-  const overrideLabelLower = (customFoundationBbsOverride?.label || '').toLowerCase();
+  const overrideModuleKey = (customFoundationBbsOverride?.moduleKey || '').trim();
+  const overrideCombinedLower = [
+    customFoundationBbsOverride?.moduleKey || '',
+    customFoundationBbsOverride?.foundationTypeLabel || '',
+    customFoundationBbsOverride?.label || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
   const isWholeBuildingOverride = Boolean(
     customFoundationBbsOverride &&
-      /\b(raft|mat|pile\s*plan|piledraft|whole|all|building)\b/i.test(overrideLabelLower)
+      (['Raft', 'PiledRaft', 'PiledRaftFEM', 'Pile', 'PilePlan'].includes(overrideModuleKey) ||
+        /\b(raft|mat)\b|piled[\s_-]*raft|pile[\s_-]*plan|pile[\s_-]*studio|\b(whole|all\s*footings?|building)\b/i.test(
+          overrideCombinedLower
+        ))
   );
   const overrideHasStarterDowels = Boolean(
     customFoundationBbsOverride?.bbsRows.some((r) => /starter\s*dowel/i.test(r.member))
   );
   const isRetainingWallOverride = Boolean(
-    customFoundationBbsOverride && /retaining\s*wall|retainingwall/i.test(overrideLabelLower)
+    customFoundationBbsOverride &&
+      (overrideModuleKey === 'RetainingWall' || /retaining[\s_-]*wall/i.test(overrideCombinedLower))
   );
   const isPairFootingOverride = Boolean(
-    customFoundationBbsOverride && /\b(combined|strap)\b/i.test(overrideLabelLower)
+    customFoundationBbsOverride &&
+      (['Combined', 'Strap'].includes(overrideModuleKey) ||
+        /\b(combined|strap)\b/i.test(overrideCombinedLower))
   );
   const isSinglePadOverride = Boolean(
-    customFoundationBbsOverride && !isWholeBuildingOverride && !isRetainingWallOverride && !isPairFootingOverride
+    customFoundationBbsOverride &&
+      !isWholeBuildingOverride &&
+      !isRetainingWallOverride &&
+      !isPairFootingOverride
   );
   const overriddenJointIds = new Set<string>();
-  if (customFoundationBbsOverride && !isWholeBuildingOverride && !isRetainingWallOverride && fdnReport.selectedType === 'Isolated') {
-    const pairMatch = customFoundationBbsOverride.label.match(/\(([^),]+)[-,]\s*([^)]+)\)/);
-    if (isPairFootingOverride && pairMatch) {
-      const id1 = pairMatch[1].trim();
-      const id2 = pairMatch[2].trim();
-      if (fdnReport.isolated.designs.some((d) => d.jointId === id1)) overriddenJointIds.add(id1);
-      if (fdnReport.isolated.designs.some((d) => d.jointId === id2)) overriddenJointIds.add(id2);
+  const knownJointIds = new Set<string>([
+    ...fdnReport.isolated.designs.map((d) => d.jointId),
+    ...fdnReport.strip.designs.flatMap((sd) => sd.joints),
+  ]);
+  if (customFoundationBbsOverride && !isWholeBuildingOverride && !isRetainingWallOverride) {
+    const labelAndType = [
+      customFoundationBbsOverride.label,
+      customFoundationBbsOverride.foundationTypeLabel || '',
+    ].join(' ');
+    const parenMatch =
+      customFoundationBbsOverride.label.match(/\(([^)]+)\)/) ??
+      (customFoundationBbsOverride.foundationTypeLabel || '').match(/\(([^)]+)\)/);
+    if (isPairFootingOverride && parenMatch) {
+      const inner = parenMatch[1].trim();
+      const tokens = inner
+        .split(/[\s,&–-]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      // Prefer exact known jointId matches; also scan known IDs contained in inner text (handles IDs containing hyphens like "J-1")
+      for (const jid of knownJointIds) {
+        if (inner === jid || tokens.includes(jid) || new RegExp(`(^|[^A-Za-z0-9_])${jid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_]|$)`).test(inner)) {
+          overriddenJointIds.add(jid);
+        }
+      }
     } else if (isSinglePadOverride) {
-      const named = fdnReport.isolated.designs.find((d) => customFoundationBbsOverride.label.includes(d.jointId));
-      const targetId = named?.jointId ?? fdnReport.isolated.criticalDesign?.jointId ?? fdnReport.isolated.designs[0]?.jointId;
+      const named = Array.from(knownJointIds).find((jid) =>
+        new RegExp(`(^|[^A-Za-z0-9_])${jid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_]|$)`).test(
+          labelAndType
+        )
+      );
+      const targetId =
+        named ??
+        fdnReport.isolated.criticalDesign?.jointId ??
+        fdnReport.isolated.designs[0]?.jointId;
       if (targetId) overriddenJointIds.add(targetId);
     }
   }
@@ -1360,8 +1625,26 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         });
       });
     } else if (fdnReport.selectedType === 'Strip') {
-      rccFootingVol = fdnReport.strip.totalConcreteVol;
-      fdnReport.strip.designs.forEach((sd) => {
+      const replacedJointsFromStrips = new Set<string>();
+      const shouldReplaceStrips = Boolean(
+        customFoundationBbsOverride && isPairFootingOverride
+      );
+      const keptStrips = shouldReplaceStrips
+        ? fdnReport.strip.designs.filter((sd) => {
+            if (overriddenJointIds.size === 0) return false;
+            const overlaps = sd.joints.some((jid) => overriddenJointIds.has(jid));
+            if (overlaps) {
+              sd.joints.forEach((jid) => {
+                if (!overriddenJointIds.has(jid)) replacedJointsFromStrips.add(jid);
+              });
+              return false;
+            }
+            return true;
+          })
+        : fdnReport.strip.designs;
+
+      rccFootingVol = keptStrips.reduce((s, sd) => s + sd.concreteVol, 0);
+      keptStrips.forEach((sd) => {
         totalExcavationVolume += sd.area * 1.5;
         footingFormworkArea += 2 * (sd.length + sd.widthProvided) * (footingDepth / 1000);
         pccBlindingVol += (sd.length + 0.30) * (sd.widthProvided + 0.30) * 0.10;
@@ -1404,6 +1687,37 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
           bendingFormula: 'L = Length - 2*Cover + Hooks',
         });
       });
+
+      // Preserve untouched non-overridden joints if they shared a strip row with the overridden pair
+      if (replacedJointsFromStrips.size > 0) {
+        fdnReport.isolated.designs
+          .filter((fd) => replacedJointsFromStrips.has(fd.jointId))
+          .forEach((fd) => {
+            rccFootingVol += fd.concreteVol;
+            totalExcavationVolume += fd.area * 1.5;
+            footingFormworkArea += 4 * fd.sideRounded * (footingDepth / 1000);
+            pccBlindingVol += (fd.sideRounded + 0.30) * (fd.sideRounded + 0.30) * 0.10;
+            const lenBar = Math.max(0.5, fd.sideRounded - 0.1 + 0.3);
+            const numBarsDir = Math.ceil((fd.sideRounded * 1000) / fd.spacingRounded) + 1;
+            const totLen = lenBar * (numBarsDir * 2);
+            const unitWt = getIS1786UnitWeightKgM(footingRebarDia);
+            bbsRows.push({
+              member: `Isolated Footing ${fd.jointId} Mesh`,
+              shapeCode: 'Shape Code 41',
+              shapeName: 'Footing Mesh (Both Ways)',
+              dia: footingRebarDia,
+              spacingOrCount: `${fd.spacingRounded} mm C/C`,
+              cutLength: lenBar,
+              membersCount: 1,
+              barsPerMember: numBarsDir * 2,
+              totalLength: totLen,
+              unitWeight: unitWt,
+              totalWeight: totLen * unitWt,
+              is2502ShapeCode: 41,
+              bendingFormula: 'L = B - 2*Cover + 2*Hook',
+            });
+          });
+      }
     } else if (fdnReport.selectedType === 'Raft') {
       const rd = fdnReport.raft;
       rccFootingVol = rd.concreteVol;
@@ -1659,6 +1973,8 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     concreteBeams,
     concreteColumns,
     slabDesign,
+    modeledSlabDesigns,
+    shearWallDesigns,
     hasModeledSlabs,
     numSlabPanels,
     totalSlabArea,

@@ -11,6 +11,9 @@ import {
   type SlabDesignResult,
 } from '../lib/designEngine';
 import { AnalysisResults, Frame, Joint, Material, Section } from '../types';
+import type { ShearWallDesignResult } from '../lib/shearWallDesignEngine';
+import { ShearWallDetailing } from './ShearWallDetailing';
+import type { SyncedFoundationOverride } from './FoundationWorkspace';
 
 export interface DetailingBarPos {
   xMm: number;
@@ -322,6 +325,8 @@ interface DetailingProps {
   footingRebarDia?: number;
   clearCoverBeam?: number;
   clearCoverColumn?: number;
+  shearWallDesigns?: ShearWallDesignResult[];
+  syncedFoundationOverride?: SyncedFoundationOverride | null;
   foundationOverrideSummary?: {
     label: string;
     dimensionsText: string;
@@ -351,9 +356,16 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   footingRebarDia = 12,
   clearCoverBeam = 25,
   clearCoverColumn = 40,
+  shearWallDesigns = [],
+  syncedFoundationOverride = null,
   foundationOverrideSummary,
 }) => {
-  const [selectedMemberType, setSelectedMemberType] = useState<'Column' | 'Beam' | 'Steel' | 'Slab' | 'Foundation'>(
+  const activeFdnSummary = syncedFoundationOverride?.detailingSummary ?? foundationOverrideSummary;
+  const effectiveFootingDepthMm =
+    syncedFoundationOverride?.designMetrics?.depthMm ??
+    syncedFoundationOverride?.modelSync?.depthMm ??
+    (fdnReport.selectedType === 'Raft' ? fdnReport.raft.D_mm : footingDepth);
+  const [selectedMemberType, setSelectedMemberType] = useState<'Column' | 'Beam' | 'ShearWall' | 'Steel' | 'Slab' | 'Foundation'>(
     columns.length === 0 && beams.length === 0 && steelMembers.length > 0 ? 'Steel' : 'Column'
   );
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
@@ -375,6 +387,12 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       } else if (beams.length === 0) {
         setSelectedMemberId('');
       }
+    } else if (selectedMemberType === 'ShearWall') {
+      if (shearWallDesigns.length > 0 && (!selectedMemberId || !shearWallDesigns.find((w) => w.id === selectedMemberId))) {
+        setSelectedMemberId(shearWallDesigns[0].id);
+      } else if (shearWallDesigns.length === 0) {
+        setSelectedMemberType(columns.length > 0 ? 'Column' : beams.length > 0 ? 'Beam' : steelMembers.length > 0 ? 'Steel' : 'Foundation');
+      }
     } else if (selectedMemberType === 'Steel') {
       if (steelMembers.length > 0 && (!selectedMemberId || !steelMembers.find((s) => s.id === selectedMemberId))) {
         setSelectedMemberId(steelMembers[0].id);
@@ -382,7 +400,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
         setSelectedMemberId('');
       }
     }
-  }, [selectedMemberType, columns, beams, steelMembers, selectedMemberId]);
+  }, [selectedMemberType, columns, beams, steelMembers, shearWallDesigns, selectedMemberId]);
 
   const getLength = (member: Frame | undefined) => {
     if (!member) return 3;
@@ -684,7 +702,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     : fdnReport.selectedType === 'Raft'
       ? fdnReport.raft.width
       : fdnCritical.sideRounded;
-  const footingDepthM = (fdnReport.selectedType === 'Raft' ? fdnReport.raft.D_mm : footingDepth) / 1000;
+  const footingDepthM = effectiveFootingDepthMm / 1000;
   const footingSpacingMm = fdnReport.selectedType === 'Strip'
     ? (fdnReport.strip.designs[0]?.spacingTransverse || 150)
     : fdnReport.selectedType === 'Raft'
@@ -1171,8 +1189,19 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     drawLabel(fW + 0.3, yOffset - fD / 2 + 0.35, `STARTER DOWELS: ${fdnStarterCount}-T${fdnStarterDia} (Ld=${fdnStarterLdMm}mm LAP, L-BEND=300mm, IS 456 Cl. 34.4)`, 0.1);
     drawLabel(fW + 0.3, yOffset - fD / 2 + 0.12, `BOTTOM MESH: ${fdnBarsAlongB}-T${footingRebarDia}@${footingSpacingMm} c/c (X) / ${fdnBarsAlongL}-T${footingRebarDia}@${footingSpacingMm} c/c (Y), COVER=50mm`, 0.1);
     drawLabel(fW + 0.3, yOffset - fD - 0.08, 'PCC BLINDING: 100mm THK M10 (1:4:8), +150mm EACH SIDE', 0.1);
-    if (foundationOverrideSummary) {
-      drawLabel(fW + 0.3, yOffset - fD - 0.28, `ACTIVE DESIGN: ${foundationOverrideSummary.label} | ${foundationOverrideSummary.dimensionsText}`, 0.1);
+    if (activeFdnSummary) {
+      const modeTag = syncedFoundationOverride
+        ? syncedFoundationOverride.isManualEdit
+          ? ' [MANUAL PRIORITY]'
+          : ' [OPTIMIZED]'
+        : '';
+      const statusTag = syncedFoundationOverride?.designStatus ? ` [${syncedFoundationOverride.designStatus}]` : '';
+      drawLabel(fW + 0.3, yOffset - fD - 0.28, `ACTIVE DESIGN: ${activeFdnSummary.label}${modeTag}${statusTag} | ${activeFdnSummary.dimensionsText}`, 0.1);
+      drawLabel(fW + 0.3, yOffset - fD - 0.46, `STEEL: ${activeFdnSummary.steelText}`, 0.09);
+      if (syncedFoundationOverride?.pileSchedule && syncedFoundationOverride.pileSchedule.length > 0) {
+        const totalPiles = syncedFoundationOverride.pileSchedule.reduce((s, g) => s + g.pileCount, 0);
+        drawLabel(fW + 0.3, yOffset - fD - 0.64, `PILE GROUPS: ${syncedFoundationOverride.pileSchedule.length} (${totalPiles} piles) | CONC: ${syncedFoundationOverride.concreteVolM3.toFixed(2)} m3`, 0.09);
+      }
     }
 
     drawDim(0, yOffset - fD - 0.1, fW, yOffset - fD - 0.1, `${(fW * 1000).toFixed(0)} mm`, -0.5);
@@ -1281,6 +1310,80 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
         drawLabel(plateX + bpW + 0.3, yOffset - 0.61, `Weld: ${sdata.weldSizeMm}mm continuous fillet (E70XX)`, 0.12);
 
         yOffset -= Math.max(hh, bpL) + 1.2;
+      });
+    }
+
+    // SHEAR WALLS (IS 13920:2016 Cl. 10)
+    if (shearWallDesigns.length > 0) {
+      dxf.addLayer('SW_BOUNDARY', 5, 'CONTINUOUS');
+      yOffset -= fW + 3.0;
+      drawLabel(0, yOffset, 'SHEAR WALL DETAILING SCHEDULE (IS 13920:2016 Cl. 10)', 0.3);
+      yOffset -= 0.9;
+
+      shearWallDesigns.forEach((w) => {
+        const Lw = Math.max(0.5, w.Lw_m);
+        const Hw = Math.max(0.5, w.Hw_m);
+        const tw = Math.max(0.15, w.tw_mm / 1000);
+        const cov = Math.max(0.025, w.clearCoverMm / 1000);
+        const beLen = w.needsBoundaryElement ? Math.min(Lw * 0.35, Math.max(0.3, w.beLengthMm / 1000)) : 0;
+
+        drawLabel(
+          0,
+          yOffset,
+          `${w.id} (${w.storyTag}, Dir ${w.orientation}) | ${Lw.toFixed(2)}m x ${Hw.toFixed(2)}m x ${w.tw_mm}mm | M${w.fck}/Fe${w.fy} | ${w.status.toUpperCase()}`,
+          0.18
+        );
+        yOffset -= 0.45;
+
+        // Elevation outline
+        dxf.setActiveLayer('CONCRETE');
+        dxf.drawRect(0, yOffset - Hw, Lw, yOffset);
+        if (beLen > 0) {
+          dxf.setActiveLayer('SW_BOUNDARY');
+          dxf.drawRect(0, yOffset - Hw, beLen, yOffset);
+          dxf.drawRect(Lw - beLen, yOffset - Hw, Lw, yOffset);
+        }
+
+        // Distributed curtains in elevation
+        dxf.setActiveLayer('REBAR_MAIN');
+        const vStep = Math.max(0.15, w.vertBarSpacingMm / 1000);
+        for (let vx = cov; vx <= Lw - cov + 1e-4; vx += vStep) {
+          dxf.drawLine(vx, yOffset - Hw + cov, vx, yOffset - cov);
+        }
+        dxf.setActiveLayer('REBAR_SHEAR');
+        const hStep = Math.max(0.15, w.horizBarSpacingMm / 1000);
+        for (let hy = cov; hy <= Hw - cov + 1e-4; hy += hStep) {
+          dxf.drawLine(cov, yOffset - hy, Lw - cov, yOffset - hy);
+        }
+
+        // Plan cross-section alongside elevation (scaled thicker in thickness for legibility if thin)
+        const planX = Lw + 1.0;
+        const planY = yOffset - Hw * 0.35;
+        const planThickVis = Math.max(tw, 0.35);
+        dxf.setActiveLayer('CONCRETE');
+        dxf.drawRect(planX, planY - planThickVis, planX + Lw, planY);
+        if (beLen > 0) {
+          dxf.setActiveLayer('SW_BOUNDARY');
+          dxf.drawRect(planX + cov, planY - planThickVis + cov, planX + beLen - cov, planY - cov);
+          dxf.drawRect(planX + Lw - beLen + cov, planY - planThickVis + cov, planX + Lw - cov, planY - cov);
+        }
+        dxf.setActiveLayer('REBAR_MAIN');
+        const curtains = w.curtains === 2 ? [planY - cov, planY - planThickVis + cov] : [planY - planThickVis * 0.5];
+        curtains.forEach((cy) => {
+          for (let vx = cov; vx <= Lw - cov + 1e-4; vx += Math.max(0.2, vStep)) {
+            dxf.drawCircle(planX + vx, cy, Math.max(0.008, w.vertBarDia / 2000));
+          }
+        });
+
+        drawLabel(
+          planX,
+          planY + 0.18,
+          `PLAN: ${w.curtains}C Vert T${w.vertBarDia}@${w.vertBarSpacingMm} / Horiz T${w.horizBarDia}@${w.horizBarSpacingMm}${w.needsBoundaryElement ? ` | BE ${w.beLengthMm}x${w.beWidthMm}mm (${w.beMainBars}) Ties T${w.beTieDiaMm}@${w.beTieSpacingMm}` : ' | No SBE Req.'}`,
+          0.11
+        );
+        drawDim(0, yOffset - Hw, Lw, yOffset - Hw, `Lw=${(Lw * 1000).toFixed(0)}mm`, -0.4);
+        drawDim(0, yOffset, 0, yOffset - Hw, `Hw=${(Hw * 1000).toFixed(0)}mm`, -0.5);
+        yOffset -= Hw + 1.4;
       });
     }
 
@@ -1412,12 +1515,15 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       <div className="flex flex-col lg:flex-row gap-3 min-h-[500px]">
         {/* Sidebar */}
         <div className="w-full lg:w-1/4 lg:max-h-[680px] bg-white border border-[#D1D1D1] rounded-sm flex flex-col">
-          <div className="flex border-b border-[#D1D1D1] text-[10px] font-bold">
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Column' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Column')}>RC Col</button>
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Beam' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Beam')}>RC Beam</button>
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Steel' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Steel')}>Steel ({steelMembers.length})</button>
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Slab' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Slab')}>Slabs</button>
-            <button className={`flex-1 py-2 cursor-pointer ${selectedMemberType === 'Foundation' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Foundation')}>Footings</button>
+          <div className="flex flex-wrap border-b border-[#D1D1D1] text-[10px] font-bold">
+            <button className={`flex-1 min-w-[44px] py-2 cursor-pointer ${selectedMemberType === 'Column' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Column')}>RC Col</button>
+            <button className={`flex-1 min-w-[48px] py-2 cursor-pointer ${selectedMemberType === 'Beam' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Beam')}>RC Beam</button>
+            {shearWallDesigns.length > 0 && (
+              <button className={`flex-1 min-w-[48px] py-2 cursor-pointer ${selectedMemberType === 'ShearWall' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-indigo-700 hover:bg-indigo-50/50'}`} onClick={() => setSelectedMemberType('ShearWall')}>SW ({shearWallDesigns.length})</button>
+            )}
+            <button className={`flex-1 min-w-[52px] py-2 cursor-pointer ${selectedMemberType === 'Steel' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Steel')}>Steel ({steelMembers.length})</button>
+            <button className={`flex-1 min-w-[38px] py-2 cursor-pointer ${selectedMemberType === 'Slab' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Slab')}>Slabs</button>
+            <button className={`flex-1 min-w-[50px] py-2 cursor-pointer ${selectedMemberType === 'Foundation' ? 'bg-[#F4F8FC] text-[#004A99] border-b-2 border-[#004A99]' : 'text-slate-600 hover:bg-slate-50'}`} onClick={() => setSelectedMemberType('Foundation')}>Footings</button>
           </div>
           <div className="flex-1 overflow-auto p-2 space-y-1">
             {selectedMemberType === 'Column' && columns.map((c) => (
@@ -1436,6 +1542,14 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             {selectedMemberType === 'Beam' && beams.length === 0 && (
               <p className="text-[10px] text-slate-400 italic p-2">No RC concrete beams in model.</p>
             )}
+            {selectedMemberType === 'ShearWall' && shearWallDesigns.map((w) => (
+              <button key={w.id} onClick={() => setSelectedMemberId(w.id)} className={`w-full text-left px-2 py-1.5 text-[10px] rounded cursor-pointer flex items-center justify-between gap-1 ${selectedMemberId === w.id ? 'bg-[#004A99] text-white' : 'hover:bg-slate-100 text-slate-700'}`}>
+                <span className="truncate font-semibold">{w.id} ({w.storyTag}, {w.orientation})</span>
+                <span className={`px-1 rounded text-[8.5px] font-bold ${selectedMemberId === w.id ? 'bg-white/20 text-white' : w.status === 'Pass' ? 'bg-emerald-100 text-emerald-800' : w.status === 'Fail' ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-600'}`}>
+                  {w.status}
+                </span>
+              </button>
+            ))}
             {selectedMemberType === 'Steel' && steelMembers.map((sm) => {
               const sec = sections.find((s) => s.id === sm.sectionId);
               return (
@@ -1454,7 +1568,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             )}
             {selectedMemberType === 'Foundation' && (
               <button className="w-full text-left px-2 py-1.5 text-[10px] rounded bg-[#004A99] text-white">
-                {foundationOverrideSummary ? foundationOverrideSummary.label : `${fdnReport.selectedType} Foundation`}
+                {activeFdnSummary ? activeFdnSummary.label : `${fdnReport.selectedType} Foundation`}
               </button>
             )}
           </div>
@@ -1988,6 +2102,13 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             );
           })()}
 
+          {selectedMemberType === 'ShearWall' && shearWallDesigns.length > 0 && (
+            <ShearWallDetailing
+              shearWallDesigns={shearWallDesigns}
+              title="Shear Wall Design & Detailing (IS 13920:2016 Cl. 10)"
+            />
+          )}
+
           {selectedMemberType === 'Steel' && currentSteel && (
             <div className="h-full flex flex-col items-center justify-start w-full gap-4 overflow-auto py-2">
               <div className="w-full flex items-center justify-between border-b border-slate-200 pb-2 px-1">
@@ -2383,17 +2504,99 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                   </span>
                 </div>
 
-                {foundationOverrideSummary && (
-                  <div className="w-full max-w-3xl bg-blue-50 border border-blue-200 rounded px-3 py-2 text-[9.5px] text-slate-800 shadow-sm">
-                    <div className="font-bold text-[#004A99] uppercase tracking-wide">
-                      Foundation Studio Active Design: {foundationOverrideSummary.label}
+                {activeFdnSummary && (
+                  <div className={`w-full max-w-3xl border rounded px-3 py-2 text-[9.5px] text-slate-800 shadow-sm space-y-1.5 ${syncedFoundationOverride?.designStatus === 'FAIL' ? 'bg-rose-50 border-rose-300' : 'bg-blue-50 border-blue-200'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[#004A99] uppercase tracking-wide">
+                          {syncedFoundationOverride?.foundationTypeLabel || activeFdnSummary.label}
+                        </div>
+                        <div className="text-[8.5px] font-semibold text-slate-600">
+                          {syncedFoundationOverride
+                            ? syncedFoundationOverride.isManualEdit
+                              ? 'Synced from Foundation Studio — Manual Priority'
+                              : 'Synced from Foundation Studio — Optimized'
+                            : 'Foundation Studio Active Design'}
+                        </div>
+                      </div>
+                      {syncedFoundationOverride?.designStatus && (
+                        <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${syncedFoundationOverride.designStatus === 'PASS' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>
+                          {syncedFoundationOverride.designStatus}
+                        </span>
+                      )}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5">
-                      <span><span className="font-semibold">Dims:</span> {foundationOverrideSummary.dimensionsText}</span>
-                      <span><span className="font-semibold">Steel:</span> {foundationOverrideSummary.steelText}</span>
+                    <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                      <span><span className="font-semibold">Dims:</span> {activeFdnSummary.dimensionsText}</span>
+                      <span><span className="font-semibold">Steel:</span> {activeFdnSummary.steelText}</span>
                     </div>
-                    {foundationOverrideSummary.notes && (
-                      <div className="text-[8.5px] text-slate-600 mt-0.5">{foundationOverrideSummary.notes}</div>
+                    {syncedFoundationOverride?.keyDimensions && syncedFoundationOverride.keyDimensions.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
+                        {syncedFoundationOverride.keyDimensions.map((kd, idx) => (
+                          <div key={idx} className="bg-white/90 border border-blue-100 rounded px-2 py-1">
+                            <span className="text-[8px] text-slate-500 block">{kd.label}</span>
+                            <span className="font-mono font-bold text-[9.5px]">{kd.value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {syncedFoundationOverride?.designMetrics && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[8.5px] font-mono text-slate-700">
+                        {syncedFoundationOverride.designMetrics.concreteGrade && <span>M{syncedFoundationOverride.designMetrics.concreteGrade}</span>}
+                        {syncedFoundationOverride.designMetrics.steelGrade && <span>Fe{syncedFoundationOverride.designMetrics.steelGrade}</span>}
+                        {syncedFoundationOverride.designMetrics.sbcKPa !== undefined && <span>SBC {syncedFoundationOverride.designMetrics.sbcKPa} kPa</span>}
+                        {syncedFoundationOverride.designMetrics.maxPressureKPa !== undefined && <span>Max q={syncedFoundationOverride.designMetrics.maxPressureKPa.toFixed(1)} kPa</span>}
+                        {syncedFoundationOverride.designMetrics.maxSettlementMm !== undefined && <span>s={syncedFoundationOverride.designMetrics.maxSettlementMm.toFixed(1)} mm</span>}
+                        {syncedFoundationOverride.designMetrics.punchingStressMPa !== undefined && (
+                          <span>Punch={syncedFoundationOverride.designMetrics.punchingStressMPa.toFixed(2)}{syncedFoundationOverride.designMetrics.punchingLimitMPa !== undefined ? `/${syncedFoundationOverride.designMetrics.punchingLimitMPa.toFixed(2)}` : ''} MPa</span>
+                        )}
+                      </div>
+                    )}
+                    {syncedFoundationOverride?.pileSchedule && syncedFoundationOverride.pileSchedule.length > 0 && (
+                      <div className="overflow-x-auto bg-white/90 border border-blue-100 rounded">
+                        <table className="w-full text-[8.5px] font-mono text-left">
+                          <thead className="bg-slate-100 text-slate-700">
+                            <tr>
+                              <th className="px-1.5 py-1">Group</th>
+                              <th className="px-1.5 py-1 text-right">Piles</th>
+                              <th className="px-1.5 py-1 text-right">Ø (mm)</th>
+                              <th className="px-1.5 py-1 text-right">L (m)</th>
+                              <th className="px-1.5 py-1">Cap (m)</th>
+                              <th className="px-1.5 py-1 text-right">D (mm)</th>
+                              <th className="px-1.5 py-1 text-right">Max C / T (kN)</th>
+                              <th className="px-1.5 py-1 text-center">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {syncedFoundationOverride.pileSchedule.map((ps) => (
+                              <tr key={ps.groupId} className="border-t border-slate-100">
+                                <td className="px-1.5 py-0.5 font-bold">{ps.groupId}</td>
+                                <td className="px-1.5 py-0.5 text-right">{ps.pileCount}</td>
+                                <td className="px-1.5 py-0.5 text-right">{ps.pileDiaMm}</td>
+                                <td className="px-1.5 py-0.5 text-right">{ps.pileLengthM.toFixed(1)}</td>
+                                <td className="px-1.5 py-0.5">{ps.capSizeM}</td>
+                                <td className="px-1.5 py-0.5 text-right">{ps.capDepthMm}</td>
+                                <td className="px-1.5 py-0.5 text-right">{ps.maxCompKN.toFixed(0)} / {ps.maxTensKN.toFixed(0)}</td>
+                                <td className={`px-1.5 py-0.5 text-center font-bold ${ps.status === 'PASS' ? 'text-emerald-700' : 'text-rose-700'}`}>{ps.status}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {syncedFoundationOverride?.checksSummary && syncedFoundationOverride.checksSummary.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[8.5px]">
+                        {syncedFoundationOverride.checksSummary.map((ch, idx) => (
+                          <div key={idx} className="flex justify-between bg-white/80 border border-blue-100 rounded px-1.5 py-0.5 gap-2">
+                            <span className="truncate">{ch.label}</span>
+                            <span className={`font-mono font-bold shrink-0 ${ch.status === 'PASS' ? 'text-emerald-700' : ch.status === 'WARN' ? 'text-amber-700' : 'text-rose-700'}`}>
+                              {ch.demand} / {ch.limit} ({ch.status})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {activeFdnSummary.notes && (
+                      <div className="text-[8.5px] text-slate-600 mt-0.5">{activeFdnSummary.notes}</div>
                     )}
                   </div>
                 )}
@@ -2691,6 +2894,24 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Separate Shear Wall Design & Detailing Section (IS 13920:2016 Cl. 10) */}
+      {shearWallDesigns.length > 0 && selectedMemberType !== 'ShearWall' && (
+        <div className="bg-white border border-indigo-200 rounded-sm shadow-sm p-3 space-y-2">
+          <div className="flex items-center justify-between border-b border-indigo-100 pb-1.5">
+            <div className="font-bold text-indigo-900 uppercase text-[10.5px]">
+              Shear Wall Design &amp; Detailing ({shearWallDesigns.length} Panel(s) · IS 13920:2016 Cl. 10)
+            </div>
+            <button
+              onClick={() => setSelectedMemberType('ShearWall')}
+              className="text-[9.5px] font-bold text-[#004A99] hover:underline cursor-pointer"
+            >
+              Open Full Shear Wall View →
+            </button>
+          </div>
+          <ShearWallDetailing shearWallDesigns={shearWallDesigns} compact />
         </div>
       )}
     </div>

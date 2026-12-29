@@ -58,6 +58,48 @@ export interface SyncedFoundationOverride {
     steelText: string;
     notes?: string;
   };
+  // Additive optional fields (backward-compatible)
+  moduleKey?: string;
+  foundationTypeLabel?: string;
+  designStatus?: 'PASS' | 'FAIL';
+  isManualEdit?: boolean;
+  updatedAtIso?: string;
+  keyDimensions?: { label: string; value: string }[];
+  checksSummary?: { label: string; demand: string; limit: string; status: 'PASS' | 'FAIL' | 'WARN' }[];
+  pileSchedule?: {
+    groupId: string;
+    pileCount: number;
+    pileDiaMm: number;
+    pileLengthM: number;
+    capSizeM: string;
+    capDepthMm: number;
+    maxCompKN: number;
+    maxTensKN: number;
+    status: 'PASS' | 'FAIL';
+  }[];
+  designMetrics?: {
+    concreteGrade?: number;
+    steelGrade?: number;
+    sbcKPa?: number;
+    depthMm?: number;
+    maxPressureKPa?: number;
+    maxSettlementMm?: number;
+    punchingStressMPa?: number;
+    punchingLimitMPa?: number;
+    rebarDiaMm?: number;
+    mainSteelText?: string;
+  };
+  modelSync?: {
+    sbc?: number;
+    depthMm?: number;
+    fck?: number;
+    rebarDia?: number;
+    foundationType?: string;
+    isolatedWidthM?: number;
+    stripWidthM?: number;
+    raftLengthM?: number;
+    raftWidthM?: number;
+  };
 }
 
 export interface FoundationWorkspaceProps {
@@ -185,11 +227,30 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
           : 'Isolated';
 
   const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [visitedTabs, setVisitedTabs] = useState<Set<StudioTab>>(() => new Set([initialTab]));
   const [syncFlash, setSyncFlash] = useState<string | null>(null);
+  const flashTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  const selectTab = (next: StudioTab) => {
+    setTab(next);
+    setVisitedTabs((prev) => {
+      if (prev.has(next)) return prev;
+      const copy = new Set(prev);
+      copy.add(next);
+      return copy;
+    });
+  };
 
   const triggerSyncFlash = (msg: string) => {
     setSyncFlash(msg);
-    setTimeout(() => setSyncFlash(null), 2800);
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setSyncFlash(null), 2800);
   };
 
   // Shared geotechnical soil profile initialized from App SBC
@@ -418,22 +479,36 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       : modLower.includes('combined') || modLower.includes('strap')
         ? 'Strip'
         : 'Isolated';
-    onSyncToApp?.({ foundationType: mappedType, ...(p.modelSync || {}) });
+    const modelSyncPayload = { foundationType: mappedType, ...(p.modelSync || {}) };
+    onSyncToApp?.(modelSyncPayload);
     onSyncFoundationTakeoff({
       bbsRows,
       concreteVolM3: p.concreteVol_m3,
       excavationVolM3: p.excavationVol_m3,
       formworkAreaM2: p.formworkArea_m2 ?? 0,
       pccVolM3: p.pccVol_m3 ?? 0,
-      label: p.module,
+      label: p.module === 'Isolated Pad' && p.foundationTypeLabel ? p.foundationTypeLabel : p.module,
       detailingSummary: {
-        label: p.module,
+        label: p.foundationTypeLabel || p.module,
         dimensionsText: `Conc=${p.concreteVol_m3.toFixed(2)} m³, Exc=${p.excavationVol_m3.toFixed(2)} m³${p.pccVol_m3 ? `, PCC=${p.pccVol_m3.toFixed(2)} m³` : ''}`,
         steelText: `Total Rebar = ${p.rebarWeightKg.toFixed(1)} kg (${bbsRows.length} BBS line items)`,
         notes: p.summary,
       },
+      moduleKey: p.moduleKey || mappedType,
+      foundationTypeLabel: p.foundationTypeLabel || p.module,
+      designStatus: p.designStatus,
+      isManualEdit: p.isManualEdit,
+      updatedAtIso: new Date().toISOString(),
+      keyDimensions: p.keyDimensions,
+      checksSummary: p.checksSummary,
+      designMetrics: p.designMetrics,
+      modelSync: modelSyncPayload,
     });
-    triggerSyncFlash(`Applied ${p.module} to Model, BOQ & BIM`);
+    if (!p.silent) {
+      triggerSyncFlash(
+        `Synced ${p.module}${p.isManualEdit ? ' (Manual)' : ''} to Report & BIM`
+      );
+    }
   };
 
   const handleAdvancedTakeoff = (p: AdvancedTakeoffPayload) => {
@@ -458,28 +533,53 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             bendingFormula: 'Synced from Foundation Studio',
           },
         ];
-    if (p.source === 'PiledRaftFEM') {
-      onSyncToApp?.({ foundationType: 'Raft', ...(p.modelSync || {}) });
-    } else if (p.source === 'SlopedFooting') {
-      onSyncToApp?.({ foundationType: 'Isolated', ...(p.modelSync || {}) });
-    } else if (p.modelSync) {
-      onSyncToApp?.(p.modelSync);
+    const mappedType =
+      p.source === 'PiledRaftFEM'
+        ? 'Raft'
+        : p.source === 'SlopedFooting'
+          ? 'Isolated'
+          : p.modelSync?.foundationType;
+    const modelSyncPayload =
+      mappedType || p.modelSync
+        ? { ...(mappedType ? { foundationType: mappedType } : {}), ...(p.modelSync || {}) }
+        : undefined;
+    if (modelSyncPayload) {
+      onSyncToApp?.(modelSyncPayload);
     }
+    const excVol = p.excavationVolM3 ?? totalConc * 1.35;
+    const fwArea = p.formworkAreaM2 ?? p.concreteVolM3 * 1.8;
+    const pccVol = p.pccVolM3 ?? p.concreteVolM3 * 0.14;
     onSyncFoundationTakeoff({
       bbsRows,
       concreteVolM3: totalConc,
-      excavationVolM3: totalConc * 1.35,
-      formworkAreaM2: p.concreteVolM3 * 1.8,
-      pccVolM3: p.concreteVolM3 * 0.14,
+      excavationVolM3: excVol,
+      formworkAreaM2: fwArea,
+      pccVolM3: pccVol,
       label: `${p.source}: ${p.label}`,
       detailingSummary: {
-        label: p.source,
+        label: p.foundationTypeLabel || p.source,
         dimensionsText: `${p.label} — Total Conc=${totalConc.toFixed(2)} m³${p.pileConcreteVolM3 ? ` (incl. ${p.pileConcreteVolM3.toFixed(2)} m³ piles)` : ''}`,
         steelText: `Total Rebar = ${p.rebarWeightKg.toFixed(1)} kg (${bbsRows.length} BBS line items)`,
-        notes: 'Synced directly from Foundation Studio IS-code solver.',
+        notes: p.isManualEdit
+          ? 'Synced from Foundation Studio (Manual Override Active).'
+          : 'Synced directly from Foundation Studio IS-code solver.',
       },
+      moduleKey: p.moduleKey || p.source,
+      foundationTypeLabel: p.foundationTypeLabel || p.source,
+      designStatus: p.designStatus,
+      isManualEdit: p.isManualEdit,
+      updatedAtIso: new Date().toISOString(),
+      keyDimensions: p.keyDimensions,
+      checksSummary: p.checksSummary,
+      pileSchedule: p.pileSchedule,
+      designMetrics: p.designMetrics,
+      modelSync: modelSyncPayload,
     });
-    triggerSyncFlash(`Synced ${p.source} BOQ & BBS to Master Report`);
+    if (!p.silent) {
+      triggerSyncFlash(
+        `Synced ${p.source}${p.isManualEdit ? ' (Manual)' : ''} to Master Report`
+      );
+    }
   };
 
   const handlePileTakeoff = (p: PilePlanTakeoffPayload) => {
@@ -487,22 +587,37 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     const bbsRows = p.bbsRows && p.bbsRows.length > 0
       ? convertExporterBbsRows(p.bbsRows, 'Pile Plan')
       : [];
-    onSyncToApp?.({ foundationType: 'Pile', ...(p.modelSync || {}) });
+    const modelSyncPayload = { foundationType: 'Pile', ...(p.modelSync || {}) };
+    onSyncToApp?.(modelSyncPayload);
     onSyncFoundationTakeoff({
       bbsRows,
       concreteVolM3: p.concreteVol_m3,
       excavationVolM3: p.excavationVol_m3,
-      formworkAreaM2: p.capConcreteVol_m3 * 2.2,
-      pccVolM3: p.capConcreteVol_m3 * 0.14,
-      label: `Pile Plan (${p.capCount} Caps, ${p.totalPiles} Piles)`,
+      formworkAreaM2: p.formworkArea_m2 ?? p.capConcreteVol_m3 * 2.2,
+      pccVolM3: p.pccVol_m3 ?? p.capConcreteVol_m3 * 0.14,
+      label: `Pile Plan (${p.capCount} Caps, ${p.totalPiles} Piles)${p.isManualEdit ? ' [Manual]' : ''}`,
       detailingSummary: {
-        label: 'IS 2911 Pile Plan Studio',
+        label: p.foundationTypeLabel || 'IS 2911 Pile Plan Studio',
         dimensionsText: `${p.capCount} Caps, ${p.totalPiles} Piles · Piles=${p.pileConcreteVol_m3.toFixed(2)} m³, Caps=${p.capConcreteVol_m3.toFixed(2)} m³`,
         steelText: `Total Rebar = ${p.rebarWeightKg.toFixed(1)} kg (${bbsRows.length} BBS rows) · Est. ₹${Math.round(p.totalCostINR).toLocaleString('en-IN')}`,
         notes: p.summary,
       },
+      moduleKey: 'Pile',
+      foundationTypeLabel: p.foundationTypeLabel || 'IS 2911 Pile Foundation',
+      designStatus: p.designStatus,
+      isManualEdit: p.isManualEdit,
+      updatedAtIso: new Date().toISOString(),
+      keyDimensions: p.keyDimensions,
+      checksSummary: p.checksSummary,
+      pileSchedule: p.pileSchedule,
+      designMetrics: p.designMetrics,
+      modelSync: modelSyncPayload,
     });
-    triggerSyncFlash(`Synced Pile Plan (${p.totalPiles} piles, ${bbsRows.length} BBS rows)`);
+    if (!p.silent) {
+      triggerSyncFlash(
+        `Synced Pile Plan (${p.totalPiles} piles${p.isManualEdit ? ', Manual' : ''})`
+      );
+    }
   };
 
   const tabs: Array<{ id: StudioTab; label: string; code: string; icon: React.ReactNode }> = [
@@ -544,7 +659,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             <button
               key={t.id}
               id={`fdn-studio-tab-${t.id}`}
-              onClick={() => setTab(t.id)}
+              onClick={() => selectTab(t.id)}
               className={`flex items-center gap-1 px-1.5 py-1 rounded-sm text-[9px] font-bold cursor-pointer transition whitespace-nowrap ${
                 tab === t.id
                   ? 'bg-[#004A99] text-white shadow-xs'
@@ -596,9 +711,10 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Active Studio Sub-View */}
+      {/* Active Studio Sub-View (preserve mounted tab state so manual edits are never lost!) */}
       <div className={`flex-1 flex flex-col min-h-0 min-w-0 ${tab === 'Pile' ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'}`}>
-        {tab === 'Isolated' && (
+        {visitedTabs.has('Isolated') && (
+          <div className={tab === 'Isolated' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <IsolatedPadView
             selectedJointLabel={activeSupport?.label || 'Custom Column'}
             initialP={activeSupport?.P_kN ?? footingP}
@@ -629,9 +745,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
               })
             }
           />
+          </div>
         )}
 
-        {tab === 'CombinedStrap' && (
+        {visitedTabs.has('CombinedStrap') && (
+          <div className={tab === 'CombinedStrap' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <CombinedStrapView
             fck={footingConcreteGrade}
             fy={rcSteelGrade}
@@ -640,9 +758,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             supportOptions={supportOptions}
             onExportTakeoff={handleShallowTakeoff}
           />
+          </div>
         )}
 
-        {tab === 'SlopedRetaining' && (
+        {visitedTabs.has('SlopedRetaining') && (
+          <div className={tab === 'SlopedRetaining' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <SlopedRetainingView
             fck={footingConcreteGrade}
             fy={rcSteelGrade}
@@ -653,9 +773,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             initialColHmm={(activeSupport && colDimsById[activeSupport.id]?.h) || 400}
             onExportTakeoff={handleAdvancedTakeoff}
           />
+          </div>
         )}
 
-        {tab === 'Raft' && (
+        {visitedTabs.has('Raft') && (
+          <div className={tab === 'Raft' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <RaftMatView
             initialColumns={raftColumns}
             fck={footingConcreteGrade}
@@ -665,9 +787,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             onSoilChange={setSoil}
             onExportTakeoff={handleShallowTakeoff}
           />
+          </div>
         )}
 
-        {tab === 'PiledRaft' && (
+        {visitedTabs.has('PiledRaft') && (
+          <div className={tab === 'PiledRaft' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <PiledRaftView
             initialColumns={raftColumns}
             results={results}
@@ -678,9 +802,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             onSoilChange={setSoil}
             onExportTakeoff={handleAdvancedTakeoff}
           />
+          </div>
         )}
 
-        {tab === 'Pile' && (
+        {visitedTabs.has('Pile') && (
+          <div className={tab === 'Pile' ? 'flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden' : 'hidden'}>
           <PilePlanStudioView
             joints={joints}
             frames={frames}
@@ -691,9 +817,11 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
             defaultSteelGrade={rcSteelGrade}
             onExportTakeoff={handlePileTakeoff}
           />
+          </div>
         )}
 
-        {tab === 'Soil' && (
+        {visitedTabs.has('Soil') && (
+          <div className={tab === 'Soil' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <SoilCodeView
             soil={soil}
             onSoilChange={setSoil}
@@ -701,6 +829,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
               onSyncToApp?.({ sbc: Math.max(25, Math.round(sbc)) })
             }
           />
+          </div>
         )}
       </div>
     </div>

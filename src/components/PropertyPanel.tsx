@@ -2841,6 +2841,77 @@ export default function PropertyPanel({
 
                 return (
                   <div className="space-y-2 mt-2">
+                    {/* Synced Foundation Studio Override Banner (1st Priority) */}
+                    {syncedFoundationOverride && (
+                      <div className={`p-2.5 rounded border text-[10px] space-y-1.5 ${syncedFoundationOverride.designStatus === 'FAIL' ? 'bg-rose-50/90 border-rose-300 text-rose-950' : 'bg-blue-50/90 border-blue-300 text-slate-900'}`}>
+                        <div className="flex items-start justify-between gap-1.5 border-b border-blue-200/80 pb-1">
+                          <div>
+                            <div className="font-bold text-[#004A99] uppercase text-[9px] tracking-wide">
+                              {syncedFoundationOverride.foundationTypeLabel || syncedFoundationOverride.label}
+                            </div>
+                            <div className="text-[8.5px] font-semibold text-slate-600">
+                              {syncedFoundationOverride.isManualEdit
+                                ? 'Synced from Foundation Studio — Manual Priority'
+                                : 'Synced from Foundation Studio — Optimized'}
+                            </div>
+                          </div>
+                          {syncedFoundationOverride.designStatus && (
+                            <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${syncedFoundationOverride.designStatus === 'PASS' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>
+                              {syncedFoundationOverride.designStatus}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[9.5px] leading-snug space-y-0.5">
+                          <div><span className="font-semibold">Dims:</span> {syncedFoundationOverride.detailingSummary.dimensionsText}</div>
+                          <div><span className="font-semibold">Steel:</span> {syncedFoundationOverride.detailingSummary.steelText}</div>
+                        </div>
+                        {syncedFoundationOverride.keyDimensions && syncedFoundationOverride.keyDimensions.length > 0 && (
+                          <div className="grid grid-cols-2 gap-1 pt-0.5">
+                            {syncedFoundationOverride.keyDimensions.slice(0, 6).map((kd, idx) => (
+                              <div key={idx} className="bg-white/80 border border-blue-100 rounded px-1.5 py-0.5">
+                                <span className="text-[8px] text-slate-500 block leading-tight">{kd.label}</span>
+                                <span className="font-mono font-bold text-[9.5px] text-slate-900">{kd.value}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {syncedFoundationOverride.designMetrics && (
+                          <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[8.5px] font-mono text-slate-700 pt-0.5 border-t border-blue-100">
+                            {syncedFoundationOverride.designMetrics.concreteGrade && <span>M{syncedFoundationOverride.designMetrics.concreteGrade}</span>}
+                            {syncedFoundationOverride.designMetrics.steelGrade && <span>Fe{syncedFoundationOverride.designMetrics.steelGrade}</span>}
+                            {syncedFoundationOverride.designMetrics.sbcKPa !== undefined && <span>SBC {syncedFoundationOverride.designMetrics.sbcKPa} kPa</span>}
+                            {syncedFoundationOverride.designMetrics.maxPressureKPa !== undefined && <span>q={syncedFoundationOverride.designMetrics.maxPressureKPa.toFixed(1)} kPa</span>}
+                            {syncedFoundationOverride.designMetrics.maxSettlementMm !== undefined && <span>s={syncedFoundationOverride.designMetrics.maxSettlementMm.toFixed(1)} mm</span>}
+                            {syncedFoundationOverride.designMetrics.punchingStressMPa !== undefined && (
+                              <span>v_p={syncedFoundationOverride.designMetrics.punchingStressMPa.toFixed(2)}{syncedFoundationOverride.designMetrics.punchingLimitMPa !== undefined ? `/${syncedFoundationOverride.designMetrics.punchingLimitMPa.toFixed(2)}` : ''} MPa</span>
+                            )}
+                          </div>
+                        )}
+                        {syncedFoundationOverride.pileSchedule && syncedFoundationOverride.pileSchedule.length > 0 && (
+                          <div className="text-[8.5px] font-mono text-slate-700 bg-white/70 border border-blue-100 rounded px-1.5 py-1">
+                            {syncedFoundationOverride.pileSchedule.length} pile group(s) ·{' '}
+                            {syncedFoundationOverride.pileSchedule.reduce((s, g) => s + g.pileCount, 0)} piles total ·{' '}
+                            Concrete {syncedFoundationOverride.concreteVolM3.toFixed(2)} m³
+                          </div>
+                        )}
+                        {syncedFoundationOverride.checksSummary && syncedFoundationOverride.checksSummary.length > 0 && (
+                          <div className="space-y-0.5 pt-0.5 border-t border-blue-100">
+                            {syncedFoundationOverride.checksSummary.slice(0, 5).map((ch, idx) => (
+                              <div key={idx} className="flex justify-between items-center text-[8.5px] gap-1">
+                                <span className="truncate text-slate-700">{ch.label}</span>
+                                <span className={`font-mono font-bold shrink-0 ${ch.status === 'PASS' ? 'text-emerald-700' : ch.status === 'WARN' ? 'text-amber-700' : 'text-rose-700'}`}>
+                                  {ch.demand}/{ch.limit} {ch.status}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="text-[8px] text-slate-500 italic">
+                          Active in Structural Report, BOQ, BBS &amp; Detailing (takes 1st priority over quick-estimate below).
+                        </div>
+                      </div>
+                    )}
+
                     {/* Dimension Overrides Panel */}
                     <div className="bg-slate-100 border border-slate-200 p-2 rounded text-[10px] space-y-1.5">
                       <div className="font-bold text-slate-700 uppercase text-[9px] flex justify-between items-center">
@@ -3258,9 +3329,12 @@ export default function PropertyPanel({
                                 </div>
                               )}
                               {takeoff.rccFootingVol > 0 && (
-                                <div className="flex justify-between text-[10px] text-slate-500 pl-3">
-                                  <span>• Foundations ({takeoff.fdnReport.selectedType}):</span>
-                                  <span className="font-mono">{takeoff.rccFootingVol.toFixed(2)} m³</span>
+                                <div className="flex justify-between text-[10px] text-slate-500 pl-3 gap-1">
+                                  <span className="truncate">
+                                    • Foundations ({syncedFoundationOverride?.foundationTypeLabel || takeoff.fdnReport.selectedType}
+                                    {syncedFoundationOverride ? (syncedFoundationOverride.isManualEdit ? ' · Manual' : ' · Synced') : ''}):
+                                  </span>
+                                  <span className="font-mono shrink-0">{takeoff.rccFootingVol.toFixed(2)} m³</span>
                                 </div>
                               )}
                               {takeoff.pccBlindingVol > 0 && (

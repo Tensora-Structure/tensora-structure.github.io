@@ -1648,6 +1648,7 @@ export interface PadFootingResult {
     barDiaZ_mm: number;
     soilAbove_m: number;
   };
+  optimizedNotes?: string[];
 }
 
 /**
@@ -2345,7 +2346,8 @@ export function designIsolatedPadIS456(input: PadFootingInput): PadFootingResult
 
 /**
  * Searches economic rounded (L, B, D) pad dimensions meeting every IS 456, IS 6403,
- * IS 8009, and IS 1904 requirement.
+ * IS 8009, and IS 1904 requirement, starting from the user's concrete grade, bar size,
+ * embedment depth, and aspect ratio and escalating only as needed.
  */
 export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResult {
   const { sls } = resolveLoadCases(input);
@@ -2356,13 +2358,18 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
       : clamp(input.colB_mm / Math.max(100, input.colH_mm), 0.75, 1.5);
 
   const baseFck = Math.max(20, input.fck_MPa ?? 25);
-  // Keep isolated footing concrete grades within standard foundation practice (M20..M40) unless the engineer explicitly set a higher grade.
-  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const fckTiers = Array.from(
+    new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))
+  ).sort((a, b) => a - b);
   const baseDiaX = input.barDiaX_mm ?? 12;
   const baseDiaZ = input.barDiaZ_mm ?? 12;
-  const diaTiers = Array.from(new Set([Math.max(baseDiaX, baseDiaZ), 12, 16, 20, 25].filter((d) => d >= Math.min(baseDiaX, baseDiaZ)))).sort((a, b) => a - b);
+  const baseDia = Math.max(baseDiaX, baseDiaZ);
+  const diaTiers = Array.from(
+    new Set([baseDia, 12, 16, 20, 25, 32].filter((d) => d >= baseDia))
+  ).sort((a, b) => a - b);
   // Never silently bury a footing deeper than the engineer's specified foundation depth (Df / soilAbove_m).
   const baseSoilAbove = input.soilAbove_m ?? 0.9;
+  const coverMm = Math.max(50, input.cover_mm ?? 50);
 
   const probeSbc = computeIS6403BearingCapacity(
     input.soil,
@@ -2371,39 +2378,55 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
     input.Df_m ?? baseSoilAbove + 0.45
   ).qAllowableUsed;
   const estArea = (maxP * 1.15) / Math.max(25, probeSbc);
-  const startB = Math.max(input.colH_mm / 1000 + 0.4, Math.sqrt(estArea / aspect) * 0.9);
+  const minB = Math.max(0.6, input.colH_mm / 1000 + 0.4);
+  const startB = Math.max(minB, Math.sqrt(estArea / aspect) * 0.85);
 
   let bestPass: PadFootingResult | null = null;
   let bestFallback: PadFootingResult | null = null;
   let bestFailRatio = Infinity;
 
-  const trySearch = (fck_MPa: number, barDia: number, soilAbove_m: number, maxDim: number, maxD: number) => {
+  const trySearch = (
+    fck_MPa: number,
+    barDiaX: number,
+    barDiaZ: number,
+    soilAbove_m: number,
+    maxDim: number,
+    maxD: number
+  ) => {
     const dfBase = input.Df_m !== undefined ? Math.max(input.Df_m, soilAbove_m + 0.35) : undefined;
-    for (let step = 0; step < 50; step++) {
-      const B = roundUp(startB + step * 0.15, 0.1);
+    let B = roundUp(startB, 0.1);
+    while (B <= maxDim) {
       const L = Math.max(input.colB_mm / 1000 + 0.4, roundUp(B * aspect, 0.1));
-      if (B > maxDim || L > maxDim) break;
+      if (L > maxDim) break;
 
-      for (let D = 250; D <= maxD; D += 50) {
+      const dStart = 250;
+      for (let D = dStart; D <= maxD; D += D >= 1200 ? 100 : 50) {
         const trial: PadFootingInput = {
           ...input,
           L_m: L,
           B_m: B,
           D_mm: D,
           fck_MPa,
-          barDiaX_mm: barDia,
-          barDiaZ_mm: barDia,
+          barDiaX_mm: barDiaX,
+          barDiaZ_mm: barDiaZ,
           soilAbove_m,
           Df_m: dfBase,
-          cover_mm: Math.max(50, input.cover_mm ?? 50),
+          cover_mm: coverMm,
         };
         const res = designIsolatedPadIS456(trial);
         const maxRatio = Math.max(...res.checks.map((c) => c.ratio));
 
         if (res.overallStatus === 'PASS') {
+          const notes: string[] = [];
+          if (fck_MPa !== baseFck) notes.push(`Concrete grade upgraded M${baseFck} → M${fck_MPa}`);
+          if (barDiaX !== baseDiaX || barDiaZ !== baseDiaZ) {
+            notes.push(`Bar size updated Ø${baseDiaX}/${baseDiaZ} → Ø${barDiaX}/${barDiaZ} mm`);
+          }
+          notes.push(`Sized to ${L.toFixed(2)} × ${B.toFixed(2)} × ${D} mm (overall PASS).`);
           const decorated: PadFootingResult = {
             ...res,
-            optimizedParams: { fck_MPa, barDiaX_mm: barDia, barDiaZ_mm: barDia, soilAbove_m },
+            optimizedParams: { fck_MPa, barDiaX_mm: barDiaX, barDiaZ_mm: barDiaZ, soilAbove_m },
+            optimizedNotes: notes,
           };
           if (!bestPass || decorated.quantities.concreteVol_m3 < bestPass.quantities.concreteVol_m3) {
             bestPass = decorated;
@@ -2414,33 +2437,68 @@ export function autoSizePadFootingIS456(input: PadFootingInput): PadFootingResul
           bestFailRatio = maxRatio;
           bestFallback = {
             ...res,
-            optimizedParams: { fck_MPa, barDiaX_mm: barDia, barDiaZ_mm: barDia, soilAbove_m },
+            optimizedParams: { fck_MPa, barDiaX_mm: barDiaX, barDiaZ_mm: barDiaZ, soilAbove_m },
           };
         }
 
-        const geoFail = res.checks.some(
-          (c) => (c.id === 'pad-sbc' || c.id === 'pad-settlement' || c.id === 'pad-contact') && c.status === 'FAIL'
+        // Only break out of D early on pure SBC/settlement failure when stability checks already pass;
+        // thicker pads add stabilizing dead weight that can fix overturning, contact ratio, and sliding.
+        const stabFail = res.checks.some(
+          (c) =>
+            (c.id === 'pad-contact' ||
+              c.id === 'pad-overturn-x' ||
+              c.id === 'pad-overturn-z' ||
+              c.id === 'pad-sliding') &&
+            c.status === 'FAIL'
         );
-        if (geoFail && D >= 450) break;
+        const geoFail = res.checks.some(
+          (c) => (c.id === 'pad-sbc' || c.id === 'pad-settlement') && c.status === 'FAIL'
+        );
+        if (geoFail && !stabFail && D >= 450) break;
       }
 
       if (bestPass && L * B * 0.25 > bestPass.quantities.concreteVol_m3) break;
+      const bStep = B < 4.0 ? 0.15 : B < 8.0 ? 0.25 : 0.4;
+      B = roundUp(B + bStep, 0.1);
     }
   };
 
-  trySearch(fckTiers[0], Math.max(baseDiaX, baseDiaZ), baseSoilAbove, 12, 1800);
+  // Pass 1: Respect user's concrete grade and bar sizes
+  trySearch(baseFck, baseDiaX, baseDiaZ, baseSoilAbove, 12, 1800);
+  // Pass 2: Escalate bar sizes while keeping user's concrete grade
+  if (!bestPass) {
+    for (const dia of diaTiers) {
+      if (dia === baseDiaX && dia === baseDiaZ) continue;
+      trySearch(baseFck, dia, dia, baseSoilAbove, 14, 2000);
+      if (bestPass) break;
+    }
+  }
+  // Pass 3: Escalate concrete grade (M25..M60) and bar sizes (up to Ø32) with wider plan/depth bounds
   if (!bestPass) {
     for (const fck of fckTiers) {
+      if (fck === baseFck) continue;
       for (const dia of diaTiers) {
-        if (fck === fckTiers[0] && dia === Math.max(baseDiaX, baseDiaZ)) continue;
-        trySearch(fck, dia, baseSoilAbove, 14, 2000);
+        trySearch(fck, dia, dia, baseSoilAbove, 16, 2400);
         if (bestPass) break;
       }
       if (bestPass) break;
     }
   }
 
-  return bestPass ?? bestFallback ?? designIsolatedPadIS456(input);
+  if (bestPass) return bestPass;
+
+  const fallback = bestFallback ?? designIsolatedPadIS456(input);
+  const failingLabels = fallback.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    ...fallback,
+    optimizedNotes: [
+      `No passing isolated pad found within 16m × 16m × 2400mm / M60 / Ø32 limits.`,
+      `Remaining failing checks: ${failingLabels.join('; ') || 'see check table'}.`,
+      `Remediation: consider deeper Df_m, shear key/ground improvement, Combined/Raft footing, or Pile Foundation (IS 2911).`,
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2552,6 +2610,7 @@ export interface CombinedFootingResult {
     leftOverhang_m: number;
     rightOverhang_m: number;
   };
+  optimizedNotes?: string[];
 }
 
 function designShearStirrups(
@@ -3103,31 +3162,43 @@ export function designCombinedFootingIS456(input: CombinedFootingInput): Combine
 
 /**
  * CoG-alignment optimizer for a rectangular two-column combined footing.
- * Aligns footing centroid with the resultant SLS column load while respecting boundary overhang.
+ * Aligns footing centroid with the resultant SLS column load (including moments & base shear arm)
+ * while respecting boundary overhang and starting from user concrete grade / bar diameters.
  */
 export function optimizeCombinedFootingLayout(input: CombinedFootingInput): CombinedFootingResult {
   const c1 = input.col1;
   const c2 = input.col2;
   const spacing = Math.max(0.5, input.colSpacing_m);
   const pTot = Math.max(10, c1.P_kN + c2.P_kN);
-  const xCog = Math.max(
-    c1.colB_mm / 2000,
-    Math.min(spacing - c2.colB_mm / 2000, (c2.P_kN * spacing + (c1.Mx_kNm ?? 0) + (c2.Mx_kNm ?? 0)) / pTot)
-  );
+  const sumHx = (c1.Hx_kN ?? 0) + (c2.Hx_kN ?? 0);
+  const dApprox = Math.max(0.4, (input.D_mm || 600) / 1000);
+  const xCogForD = (dM: number) =>
+    Math.max(
+      c1.colB_mm / 2000,
+      Math.min(
+        spacing - c2.colB_mm / 2000,
+        (c2.P_kN * spacing + (c1.Mx_kNm ?? 0) + (c2.Mx_kNm ?? 0) + sumHx * dM) / pTot
+      )
+    );
   const leftMin = roundUp(c1.colB_mm / 2000 + 0.1, 0.05);
   const rightMin = roundUp(c2.colB_mm / 2000 + 0.15, 0.05);
+  const userLeft = roundUp(Math.max(leftMin, input.leftOverhang_m ?? 0.5), 0.05);
 
   const leftCandidates = Array.from(
     new Set([
+      userLeft,
       roundUp(Math.max(leftMin, 0.45), 0.05),
       roundUp(Math.max(leftMin, 0.8), 0.05),
       roundUp(Math.max(leftMin, 1.2), 0.05),
-      roundUp(Math.max(leftMin, input.leftOverhang_m ?? 0.5), 0.05),
+      roundUp(Math.max(leftMin, 1.8), 0.05),
+      roundUp(Math.max(leftMin, 2.5), 0.05),
     ])
-  ).sort((a, b) => a - b);
+  );
 
   const baseFck = Math.max(20, input.fck_MPa ?? 25);
-  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const fckTiers = Array.from(
+    new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))
+  ).sort((a, b) => a - b);
   const baseDiaX = input.barDiaX_mm ?? 16;
   const baseDiaZ = input.barDiaZ_mm ?? 12;
   const diaPairs: Array<[number, number]> = [
@@ -3135,24 +3206,34 @@ export function optimizeCombinedFootingLayout(input: CombinedFootingInput): Comb
     [16, 16],
     [20, 16],
     [25, 20],
+    [25, 25],
+    [32, 25],
+    [32, 32],
   ];
 
   let bestPass: CombinedFootingResult | null = null;
   let bestFallback: CombinedFootingResult | null = null;
   let bestRatio = Infinity;
 
-  const tryPass = (fck_MPa: number, diaX: number, diaZ: number, leftOHList: number[], maxB: number, maxD: number) => {
+  const tryPass = (
+    fck_MPa: number,
+    diaX: number,
+    diaZ: number,
+    leftOHList: number[],
+    maxB: number,
+    maxD: number
+  ) => {
     for (const leftOH of leftOHList) {
+      const xCog = xCogForD(dApprox);
       const L_ideal = 2 * (leftOH + xCog);
       const rightOH = Math.max(rightMin, roundUp(L_ideal - leftOH - spacing, 0.1));
       const L_try = leftOH + spacing + rightOH;
       const probeSbc = computeIS6403BearingCapacity(input.soil, 2.0, L_try, input.Df_m ?? 1.5).qAllowableUsed;
       const startB = Math.max(1.2, roundUp((pTot * 1.15) / Math.max(25, probeSbc * L_try), 0.1));
 
-      for (let bStep = 0; bStep < 45; bStep++) {
-        const B = roundUp(startB + bStep * 0.2, 0.1);
-        if (B > maxB) break;
-        for (let D = 400; D <= maxD; D += 50) {
+      let B = startB;
+      while (B <= maxB) {
+        for (let D = 400; D <= maxD; D += D >= 1400 ? 100 : 50) {
           const res = designCombinedFootingIS456({
             ...input,
             leftOverhang_m: leftOH,
@@ -3164,9 +3245,22 @@ export function optimizeCombinedFootingLayout(input: CombinedFootingInput): Comb
             barDiaZ_mm: diaZ,
           });
           if (res.overallStatus === 'PASS') {
+            const notes: string[] = [];
+            if (fck_MPa !== baseFck) notes.push(`Concrete grade upgraded M${baseFck} → M${fck_MPa}`);
+            if (diaX !== baseDiaX || diaZ !== baseDiaZ) {
+              notes.push(`Bar sizes updated Ø${baseDiaX}/${baseDiaZ} → Ø${diaX}/${diaZ} mm`);
+            }
+            notes.push(`Sized to ${L_try.toFixed(2)} × ${B.toFixed(2)} × ${D} mm (left OH ${leftOH.toFixed(2)}m, right OH ${rightOH.toFixed(2)}m).`);
             const decorated: CombinedFootingResult = {
               ...res,
-              optimizedParams: { fck_MPa, barDiaX_mm: diaX, barDiaZ_mm: diaZ, leftOverhang_m: leftOH, rightOverhang_m: rightOH },
+              optimizedParams: {
+                fck_MPa,
+                barDiaX_mm: diaX,
+                barDiaZ_mm: diaZ,
+                leftOverhang_m: leftOH,
+                rightOverhang_m: rightOH,
+              },
+              optimizedNotes: notes,
             };
             if (!bestPass || decorated.quantities.concreteVol_m3 < bestPass.quantities.concreteVol_m3) {
               bestPass = decorated;
@@ -3178,29 +3272,65 @@ export function optimizeCombinedFootingLayout(input: CombinedFootingInput): Comb
             bestRatio = maxR;
             bestFallback = {
               ...res,
-              optimizedParams: { fck_MPa, barDiaX_mm: diaX, barDiaZ_mm: diaZ, leftOverhang_m: leftOH, rightOverhang_m: rightOH },
+              optimizedParams: {
+                fck_MPa,
+                barDiaX_mm: diaX,
+                barDiaZ_mm: diaZ,
+                leftOverhang_m: leftOH,
+                rightOverhang_m: rightOH,
+              },
             };
           }
-          const geoFail = res.checks.some((c) => (c.id === 'comb-sbc' || c.id === 'comb-settlement') && c.status === 'FAIL');
-          if (geoFail && D >= 600) break;
+          const stabFail = res.checks.some(
+            (c) => (c.id === 'comb-contact' || c.id === 'comb-slide') && c.status === 'FAIL'
+          );
+          const geoFail = res.checks.some(
+            (c) => (c.id === 'comb-sbc' || c.id === 'comb-settlement') && c.status === 'FAIL'
+          );
+          if (geoFail && !stabFail && D >= 600) break;
         }
+        if (bestPass && L_try * B * 0.4 > bestPass.quantities.concreteVol_m3) break;
+        B = roundUp(B + (B < 6.0 ? 0.2 : 0.4), 0.1);
       }
       if (bestPass) return;
     }
   };
 
-  tryPass(fckTiers[0], baseDiaX, baseDiaZ, leftCandidates.slice(0, 2), 9.0, 1600);
+  // Pass 1: respect user overhang, concrete grade, and bar sizes
+  tryPass(baseFck, baseDiaX, baseDiaZ, leftCandidates.slice(0, 3), 10.0, 1800);
+  // Pass 2: allow wider overhang & larger bars while keeping user's concrete grade
+  if (!bestPass) {
+    for (const [dx, dz] of diaPairs) {
+      tryPass(baseFck, dx, dz, leftCandidates, 14.0, 2200);
+      if (bestPass) break;
+    }
+  }
+  // Pass 3: escalate concrete grade up to M60 and plan/depth bounds
   if (!bestPass) {
     for (const fck of fckTiers) {
+      if (fck === baseFck) continue;
       for (const [dx, dz] of diaPairs) {
-        if (fck === fckTiers[0] && dx === baseDiaX && dz === baseDiaZ) continue;
-        tryPass(fck, dx, dz, leftCandidates, 14.0, 2200);
+        tryPass(fck, dx, dz, leftCandidates, 16.0, 2600);
         if (bestPass) break;
       }
       if (bestPass) break;
     }
   }
-  return bestPass ?? bestFallback ?? designCombinedFootingIS456(input);
+
+  if (bestPass) return bestPass;
+
+  const fallback = bestFallback ?? designCombinedFootingIS456(input);
+  const failingLabels = fallback.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    ...fallback,
+    optimizedNotes: [
+      `No passing combined footing found within B≤16m, D≤2600mm, M60, Ø32 limits.`,
+      `Remaining failing checks: ${failingLabels.join('; ') || 'see check table'}.`,
+      `Remediation: consider Strap/Raft foundation, deeper embedment Df_m, or Pile Foundation (IS 2911).`,
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -3300,6 +3430,7 @@ export interface StrapFootingResult {
     strapDepth_mm: number;
     fck_MPa: number;
   };
+  optimizedNotes?: string[];
 }
 
 /**
@@ -3722,99 +3853,216 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
 
 /**
  * Optimizes exterior Pad 1, interior Pad 2, rigid strap beam dimensions, and concrete grade
- * so that all IS 456 / IS 6403 bearing, punching, shear, flexure & equilibrium checks PASS.
+ * independently so all IS 456 / IS 6403 bearing, punching, shear, flexure & equilibrium checks PASS.
  */
 export function optimizeStrapFootingIS456(input: StrapFootingInput): StrapFootingResult {
   const baseFck = Math.max(20, input.fck_MPa ?? 25);
-  const fckTiers = Array.from(new Set([baseFck, 25, 30, 35, 40, 50].filter((g) => g >= baseFck))).sort((a, b) => a - b);
+  const fckTiers = Array.from(
+    new Set([baseFck, 25, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))
+  ).sort((a, b) => a - b);
   const spacing = Math.max(1.0, input.colSpacing_m);
   const c1 = input.col1;
   const c2 = input.col2;
   const pTot = Math.max(20, c1.P_kN + c2.P_kN);
-  const probeSbc = computeIS6403BearingCapacity(input.soil, 2.0, 2.5, input.Df_m ?? 1.5).qAllowableUsed;
+  const xCol1 = c1.colB_mm / 2000;
+  const xCol2 = xCol1 + spacing;
+  const DfEst = input.Df_m ?? (input.soilAbove_m ?? 0.9) + 0.6;
+  const probeSbc = computeIS6403BearingCapacity(input.soil, 2.0, 2.5, DfEst).qAllowableUsed;
+
+  const pad1LMin = Math.max(1.0, roundUp(c1.colB_mm / 1000 + 0.5, 0.1));
+  const pad1LMax = Math.min(5.0, Math.max(pad1LMin + 0.4, roundUp(spacing * 0.65, 0.1)));
+  const round2 = (v: number) => Number(v.toFixed(2));
+  const pad1LCandidates: number[] = [];
+  for (let l1 = pad1LMin; l1 <= pad1LMax + 1e-6; l1 = round2(roundUp(l1 + 0.25, 0.1))) {
+    pad1LCandidates.push(l1);
+  }
+  const strapSizes: Array<[number, number]> = [
+    [Math.max(350, input.strapWidth_mm), Math.max(600, input.strapDepth_mm)],
+    [450, 900],
+    [550, 1100],
+    [650, 1300],
+    [750, 1550],
+    [850, 1800],
+    [1000, 2100],
+  ];
+  const padDepths = [450, 550, 650, 750, 900, 1050, 1250, 1450, 1650];
 
   let bestFallback: StrapFootingResult | null = null;
   let bestRatio = Infinity;
 
   for (const fck_MPa of fckTiers) {
-    for (let pad1L = Math.max(1.2, roundUp(c1.colB_mm / 1000 + 0.6, 0.1)); pad1L <= Math.min(4.2, spacing * 0.6); pad1L = roundUp(pad1L + 0.2, 0.1)) {
-      const estR1 = (c1.P_kN * spacing) / Math.max(0.5, spacing - (pad1L / 2 - c1.colB_mm / 2000));
-      const estR2 = Math.max(10, pTot - estR1);
-      const startB1 = Math.max(c1.colH_mm / 1000 + 0.6, roundUp((estR1 * 1.15) / Math.max(25, probeSbc * pad1L), 0.1));
-      const startS2 = Math.max(c2.colB_mm / 1000 + 0.6, roundUp(Math.sqrt((estR2 * 1.15) / Math.max(25, probeSbc)), 0.1));
+    for (const pad1L of pad1LCandidates) {
+      const lever = Math.max(0.5, xCol2 - pad1L / 2);
+      const estR1Raw =
+        (c1.P_kN * spacing - (c1.Mx_kNm ?? 0) - (c2.Mx_kNm ?? 0)) / lever;
+      const estR1 = Math.max(20, estR1Raw * 1.15);
+      const estR2 = Math.max(20, (pTot - Math.max(0, estR1Raw)) * 1.15);
+      const minB1 = Math.max(c1.colH_mm / 1000 + 0.5, roundUp(estR1 / Math.max(25, probeSbc * pad1L), 0.1));
+      const minS2 = Math.max(
+        c2.colB_mm / 1000 + 0.5,
+        c2.colH_mm / 1000 + 0.5,
+        roundUp(Math.sqrt(estR2 / Math.max(25, probeSbc)), 0.1)
+      );
 
-      for (let bGrow = 0; bGrow <= 2.8; bGrow += 0.2) {
-        const pad1B = roundUp(startB1 + bGrow, 0.1);
-        const pad2L = roundUp(startS2 + bGrow, 0.1);
-        const pad2B = pad2L;
-        if (pad1B > 8.5 || pad2L > 8.5) break;
-
-        for (const padD of [500, 600, 700, 800, 950, 1100, 1300]) {
-          for (const [sw, sd] of [
-            [Math.max(400, input.strapWidth_mm), Math.max(750, input.strapDepth_mm)],
-            [500, 950],
-            [600, 1150],
-            [700, 1350],
-            [800, 1600],
-          ]) {
-            const res = designStrapFootingIS456({
-              ...input,
+      // Step 1: Size Pad 1 B and Pad 2 square side independently to pass SBC & R2 > 0
+      let pad1B = Math.min(10.0, minB1);
+      let pad2S = Math.min(10.0, minS2);
+      let sbcOk = false;
+      for (let g = 0; g < 35; g++) {
+        const probe = designStrapFootingIS456({
+          ...input,
+          pad1L_m: pad1L,
+          pad1B_m: pad1B,
+          pad1D_mm: 600,
+          pad2L_m: pad2S,
+          pad2B_m: pad2S,
+          pad2D_mm: 600,
+          strapWidth_mm: strapSizes[0][0],
+          strapDepth_mm: Math.max(600, strapSizes[0][1]),
+          fck_MPa,
+        });
+        const sbc1Fail = probe.checks.some((c) => c.id === 'strap-sbc-1' && c.status === 'FAIL');
+        const sbc2Fail = probe.checks.some((c) => c.id === 'strap-sbc-2' && c.status === 'FAIL');
+        const r2Fail = probe.equilibrium.R2_sls_kN <= 0;
+        const maxR = Math.max(...probe.checks.map((c) => c.ratio));
+        if (maxR < bestRatio) {
+          bestRatio = maxR;
+          bestFallback = {
+            ...probe,
+            optimizedParams: {
               pad1L_m: pad1L,
               pad1B_m: pad1B,
-              pad1D_mm: padD,
-              pad2L_m: pad2L,
-              pad2B_m: pad2B,
-              pad2D_mm: padD,
-              strapWidth_mm: sw,
-              strapDepth_mm: sd,
+              pad1D_mm: 600,
+              pad2L_m: pad2S,
+              pad2B_m: pad2S,
+              pad2D_mm: 600,
+              strapWidth_mm: strapSizes[0][0],
+              strapDepth_mm: Math.max(600, strapSizes[0][1]),
               fck_MPa,
-            });
-            if (res.overallStatus === 'PASS') {
-              return {
-                ...res,
-                optimizedParams: {
-                  pad1L_m: pad1L,
-                  pad1B_m: pad1B,
-                  pad1D_mm: padD,
-                  pad2L_m: pad2L,
-                  pad2B_m: pad2B,
-                  pad2D_mm: padD,
-                  strapWidth_mm: sw,
-                  strapDepth_mm: sd,
-                  fck_MPa,
-                },
-              };
-            }
-            const maxR = Math.max(...res.checks.map((c) => c.ratio));
-            if (maxR < bestRatio) {
-              bestRatio = maxR;
-              bestFallback = {
-                ...res,
-                optimizedParams: {
-                  pad1L_m: pad1L,
-                  pad1B_m: pad1B,
-                  pad1D_mm: padD,
-                  pad2L_m: pad2L,
-                  pad2B_m: pad2B,
-                  pad2D_mm: padD,
-                  strapWidth_mm: sw,
-                  strapDepth_mm: sd,
-                  fck_MPa,
-                },
-              };
-            }
-            const sbcFail = res.checks.some((c) => (c.id === 'strap-sbc-1' || c.id === 'strap-sbc-2') && c.status === 'FAIL');
-            if (sbcFail) break;
+            },
+          };
+        }
+        if (r2Fail) break; // R2 uplift needs smaller pad1L (longer lever)
+        if (!sbc1Fail && !sbc2Fail) {
+          sbcOk = true;
+          break;
+        }
+        if (sbc1Fail) pad1B = round2(roundUp(pad1B + 0.25, 0.1));
+        if (sbc2Fail) pad2S = round2(roundUp(pad2S + 0.25, 0.1));
+        if (pad1B > 10.5 || pad2S > 10.5) break;
+      }
+      if (!sbcOk) continue;
+
+      // Step 2: Independently step pad depths (with small extra plan margin if needed) and strap beam size
+      for (const extraPlan of [0, 0.4, 0.8]) {
+        const p1B = round2(roundUp(pad1B + extraPlan, 0.1));
+        const p2S = round2(roundUp(pad2S + extraPlan, 0.1));
+        if (p1B > 11.5 || p2S > 11.5) continue;
+
+        let p1D = padDepths[0];
+        let p2D = padDepths[0];
+        for (let di = 0; di < padDepths.length; di++) {
+          const dTry = padDepths[di];
+          const pCheck = designStrapFootingIS456({
+            ...input,
+            pad1L_m: pad1L,
+            pad1B_m: p1B,
+            pad1D_mm: p1D,
+            pad2L_m: p2S,
+            pad2B_m: p2S,
+            pad2D_mm: p2D,
+            strapWidth_mm: strapSizes[0][0],
+            strapDepth_mm: Math.max(Math.max(p1D, p2D), strapSizes[0][1]),
+            fck_MPa,
+          });
+          const p1Fail = pCheck.checks.some(
+            (c) => (c.id === 'strap-p1-1way' || c.id === 'strap-p1-punch') && c.status === 'FAIL'
+          );
+          const p2Fail = pCheck.checks.some(
+            (c) => (c.id === 'strap-p2-1way' || c.id === 'strap-p2-punch') && c.status === 'FAIL'
+          );
+          if (!p1Fail && !p2Fail) break;
+          if (p1Fail) p1D = dTry;
+          if (p2Fail) p2D = dTry;
+        }
+
+        for (const [sw0, sd0] of strapSizes) {
+          const sw = sw0;
+          const sd = Math.max(Math.max(p1D, p2D), sd0);
+          const res = designStrapFootingIS456({
+            ...input,
+            pad1L_m: pad1L,
+            pad1B_m: p1B,
+            pad1D_mm: p1D,
+            pad2L_m: p2S,
+            pad2B_m: p2S,
+            pad2D_mm: p2D,
+            strapWidth_mm: sw,
+            strapDepth_mm: sd,
+            fck_MPa,
+          });
+          if (res.overallStatus === 'PASS') {
+            const notes: string[] = [];
+            if (fck_MPa !== baseFck) notes.push(`Concrete grade upgraded M${baseFck} → M${fck_MPa}`);
+            notes.push(
+              `Pad 1: ${pad1L.toFixed(2)}×${p1B.toFixed(2)}×${p1D}mm, Pad 2: ${p2S.toFixed(2)}×${p2S.toFixed(2)}×${p2D}mm, Strap: ${sw}×${sd}mm.`
+            );
+            return {
+              ...res,
+              optimizedParams: {
+                pad1L_m: pad1L,
+                pad1B_m: p1B,
+                pad1D_mm: p1D,
+                pad2L_m: p2S,
+                pad2B_m: p2S,
+                pad2D_mm: p2D,
+                strapWidth_mm: sw,
+                strapDepth_mm: sd,
+                fck_MPa,
+              },
+              optimizedNotes: notes,
+            };
           }
-          if (bestFallback && bestFallback.checks.some((c) => (c.id === 'strap-sbc-1' || c.id === 'strap-sbc-2') && c.status === 'FAIL') && padD >= 600) {
-            break;
+          const maxR = Math.max(...res.checks.map((c) => c.ratio));
+          if (maxR < bestRatio) {
+            bestRatio = maxR;
+            bestFallback = {
+              ...res,
+              optimizedParams: {
+                pad1L_m: pad1L,
+                pad1B_m: p1B,
+                pad1D_mm: p1D,
+                pad2L_m: p2S,
+                pad2B_m: p2S,
+                pad2D_mm: p2D,
+                strapWidth_mm: sw,
+                strapDepth_mm: sd,
+                fck_MPa,
+              },
+            };
           }
+          // Current iteration's SBC check (NOT stale bestFallback!)
+          const curSbcFail = res.checks.some(
+            (c) => (c.id === 'strap-sbc-1' || c.id === 'strap-sbc-2') && c.status === 'FAIL'
+          );
+          if (curSbcFail && sd >= 1100) break;
         }
       }
     }
   }
 
-  return bestFallback ?? designStrapFootingIS456(input);
+  const fallback = bestFallback ?? designStrapFootingIS456(input);
+  const failingLabels = fallback.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    ...fallback,
+    optimizedNotes: [
+      `No passing strap footing found within Pad≤11.5m, D≤1650mm, Strap≤1000×2100mm, M60 limits.`,
+      `Remaining failing checks: ${failingLabels.join('; ') || 'see check table'}.`,
+      `Remediation: increase column spacing/offset, deepen Df_m, or switch to Combined/Raft/Pile Foundation.`,
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -4855,5 +5103,190 @@ export function solveRaftWinklerFEM(input: RaftWinklerInput): RaftWinklerResult 
     bbsRows,
     checks,
     overallStatus: checks.every((c) => c.status !== 'FAIL') && !slsSol.unstable ? 'PASS' : 'FAIL',
+  };
+}
+
+export interface RaftOptimizationResult {
+  input: RaftWinklerInput;
+  result: RaftWinklerResult;
+  changed: boolean;
+  notes: string[];
+}
+
+/**
+ * Optimizes a Raft / Mat foundation starting from the user's current (L, B, D, fck, fy, cover):
+ *  1) Thickens D_mm to solve punching, flexure, rigidity, and uplift.
+ *  2) Expands plan dimensions (L, B) symmetrically to solve SBC, settlement, and uplift.
+ *  3) Escalates concrete grade fck_MPa (up to M60) only if still failing.
+ * Always re-solves the final candidate on the user's original FEM mesh resolution.
+ */
+export function optimizeRaftFoundationIS456(input: RaftWinklerInput): RaftOptimizationResult {
+  const initial = solveRaftWinklerFEM(input);
+  if (initial.overallStatus === 'PASS') {
+    return {
+      input,
+      result: initial,
+      changed: false,
+      notes: ['Current raft already satisfies all IS 2950 / IS 456 / IS 8009 checks.'],
+    };
+  }
+
+  const baseL = Math.max(1.0, input.L_m);
+  const baseB = Math.max(1.0, input.B_m);
+  const baseD = Math.max(250, Math.round(input.D_mm / 50) * 50);
+  const baseFck = Math.max(20, input.fck_MPa ?? 25);
+  const fy = Math.max(250, input.fy_MPa ?? 500);
+  const cover = Math.max(50, input.cover_mm ?? 50);
+  const fullNx = Math.round(clamp(input.nx ?? 16, 8, 24));
+  const fullNz = Math.round(clamp(input.nz ?? 16, 8, 24));
+  const searchNx = Math.min(fullNx, 12);
+  const searchNz = Math.min(fullNz, 12);
+
+  const fckTiers = Array.from(
+    new Set([baseFck, 30, 35, 40, 45, 50, 60].filter((g) => g >= baseFck))
+  ).sort((a, b) => a - b);
+  const planDeltas = [0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+  const depthCandidates: number[] = [];
+  for (let d = baseD; d <= 2400; d += d < 1200 ? 100 : 150) {
+    depthCandidates.push(d);
+  }
+  if (depthCandidates[depthCandidates.length - 1] < 2400) depthCandidates.push(2400);
+
+  let bestInput: RaftWinklerInput = input;
+  let bestRatio = Math.max(...initial.checks.map((c) => c.ratio), initial.summary.overturningUnstable ? 99 : 0);
+
+  const verifyFullMesh = (cand: RaftWinklerInput): RaftWinklerResult =>
+    solveRaftWinklerFEM({
+      ...cand,
+      nx: fullNx,
+      nz: fullNz,
+    });
+
+  const buildNotes = (win: RaftWinklerInput): string[] => {
+    const out: string[] = [];
+    if (win.D_mm !== input.D_mm) out.push(`Slab thickness: ${input.D_mm} → ${win.D_mm} mm`);
+    if (Math.abs(win.L_m - baseL) > 1e-3 || Math.abs(win.B_m - baseB) > 1e-3) {
+      out.push(`Plan dimensions: ${baseL.toFixed(1)}×${baseB.toFixed(1)}m → ${win.L_m.toFixed(1)}×${win.B_m.toFixed(1)}m`);
+    }
+    if ((win.fck_MPa ?? baseFck) !== baseFck) {
+      out.push(`Concrete grade: M${baseFck} → M${win.fck_MPa}`);
+    }
+    out.push('All IS 2950 / IS 456 / IS 8009 raft checks PASS on full FEM mesh.');
+    return out;
+  };
+
+  for (const fck of fckTiers) {
+    for (const dPlan of planDeltas) {
+      const L = Number((baseL + dPlan).toFixed(2));
+      const B = Number((baseB + dPlan).toFixed(2));
+      for (const D_mm of depthCandidates) {
+        const Df_m = input.Df_m !== undefined ? Math.max(input.Df_m, D_mm / 1000) : undefined;
+        const fastTrial: RaftWinklerInput = {
+          ...input,
+          L_m: L,
+          B_m: B,
+          D_mm,
+          Df_m,
+          fck_MPa: fck,
+          fy_MPa: fy,
+          cover_mm: cover,
+          nx: searchNx,
+          nz: searchNz,
+        };
+        const fastRes = solveRaftWinklerFEM(fastTrial);
+        const fastMaxR = Math.max(
+          ...fastRes.checks.map((c) => c.ratio),
+          fastRes.summary.overturningUnstable ? 99 : 0
+        );
+
+        if (fastRes.overallStatus === 'PASS') {
+          const fullCand: RaftWinklerInput = {
+            ...input,
+            L_m: L,
+            B_m: B,
+            D_mm,
+            Df_m,
+            fck_MPa: fck,
+            fy_MPa: fy,
+            cover_mm: cover,
+            nx: fullNx,
+            nz: fullNz,
+          };
+          const fullRes = verifyFullMesh(fullCand);
+          if (fullRes.overallStatus === 'PASS') {
+            return {
+              input: fullCand,
+              result: fullRes,
+              changed: true,
+              notes: buildNotes(fullCand),
+            };
+          }
+          // Borderline pass on coarse mesh failed full mesh: bump depth up to +300mm to confirm
+          for (let bump = 100; bump <= 300; bump += 100) {
+            const bumpedD = Math.min(2600, D_mm + bump);
+            const bumpedCand: RaftWinklerInput = {
+              ...fullCand,
+              D_mm: bumpedD,
+              Df_m: input.Df_m !== undefined ? Math.max(input.Df_m, bumpedD / 1000) : undefined,
+            };
+            const bumpedRes = verifyFullMesh(bumpedCand);
+            if (bumpedRes.overallStatus === 'PASS') {
+              return {
+                input: bumpedCand,
+                result: bumpedRes,
+                changed: true,
+                notes: buildNotes(bumpedCand),
+              };
+            }
+          }
+        }
+
+        if (fastMaxR < bestRatio) {
+          bestRatio = fastMaxR;
+          bestInput = {
+            ...input,
+            L_m: L,
+            B_m: B,
+            D_mm,
+            Df_m,
+            fck_MPa: fck,
+            fy_MPa: fy,
+            cover_mm: cover,
+            nx: fullNx,
+            nz: fullNz,
+          };
+        }
+
+        // If SBC/settlement-8009 fails at larger D without uplift/instability, move to wider (L, B)
+        const geoOnlyFail =
+          !fastRes.summary.overturningUnstable &&
+          fastRes.checks.some(
+            (c) => (c.id === 'raft-sbc' || c.id === 'raft-settlement-8009') && c.status === 'FAIL'
+          ) &&
+          !fastRes.checks.some(
+            (c) => (c.id === 'raft-punch-max' || c.id === 'raft-flex' || c.id === 'raft-uplift') && c.status === 'FAIL'
+          );
+        if (geoOnlyFail && D_mm >= baseD + 200) break;
+      }
+    }
+  }
+
+  const finalFallback = verifyFullMesh(bestInput);
+  const failing = finalFallback.checks
+    .filter((c) => c.status === 'FAIL')
+    .map((c) => `${c.name} (ratio ${c.ratio.toFixed(2)})`);
+  return {
+    input: bestInput,
+    result: finalFallback,
+    changed:
+      bestInput.L_m !== input.L_m ||
+      bestInput.B_m !== input.B_m ||
+      bestInput.D_mm !== input.D_mm ||
+      (bestInput.fck_MPa ?? baseFck) !== baseFck,
+    notes: [
+      `Could not achieve full PASS for shallow raft within +12m overhang, D≤2400mm, M60.`,
+      `Remaining failing checks: ${failing.join('; ') || (finalFallback.summary.overturningUnstable ? 'Overturning instability' : 'see checks')}.`,
+      `Remediation: switch to Piled-Raft (optimizePiledRaftIS2950), Pile Foundation (IS 2911), or deepen Df_m / improve subgrade.`,
+    ],
   };
 }
