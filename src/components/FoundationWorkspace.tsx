@@ -145,10 +145,10 @@ function getColumnDimsMm(jointId: string, frames: Frame[], sections: Section[]):
 
 function shapeCodeFromBbs(shape?: string): { shapeCode: string; is2502: number } {
   const s = (shape || '').toLowerCase();
-  if (s.includes('stirrup') || s.includes('61')) return { shapeCode: 'Shape Code 61', is2502: 61 };
-  if (s.includes('l-bar') || s.includes('41')) return { shapeCode: 'Shape Code 41', is2502: 41 };
-  if (s.includes('u-bar') || s.includes('37')) return { shapeCode: 'Shape Code 37', is2502: 37 };
-  if (s.includes('dowel') || s.includes('24')) return { shapeCode: 'Shape Code 24', is2502: 24 };
+  if (s.includes('stirrup') || s.includes('61') || /\b51\b/.test(s)) return { shapeCode: 'Shape Code 61', is2502: 61 };
+  if (s.includes('dowel') || /\b24\b/.test(s)) return { shapeCode: 'Shape Code 24', is2502: 24 };
+  if (s.includes('l-bar') || s.includes('41') || /\b11\b/.test(s)) return { shapeCode: 'Shape Code 41', is2502: 41 };
+  if (s.includes('u-bar') || s.includes('37') || /\b21\b/.test(s)) return { shapeCode: 'Shape Code 37', is2502: 37 };
   return { shapeCode: 'Shape Code 20', is2502: 20 };
 }
 

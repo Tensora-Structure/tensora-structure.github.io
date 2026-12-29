@@ -202,20 +202,25 @@ function expandBbox(target: Aabb3, other: Aabb3) {
   target.max.z = Math.max(target.max.z, other.max.z);
 }
 
-function memberBbox(start: Vec3, end: Vec3, w: number, d: number): Aabb3 {
+function memberBbox(start: Vec3, end: Vec3, w: number, d: number, rollAngleDeg = 0): Aabb3 {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const dz = end.z - start.z;
   const L = Math.hypot(dx, dy, dz) || 1;
-  const padX = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dx / L) * (dx / L)));
-  const padZ = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dz / L) * (dz / L)));
-  // Exact rectangular/cylindrical extents for pure axis-aligned members
+  const rollRad = (rollAngleDeg * Math.PI) / 180;
+  const cR = Math.abs(Math.cos(rollRad));
+  const sR = Math.abs(Math.sin(rollRad));
+  // Effective cross-section extents accounting for rollAngleDeg (aligned with solver3D: vertical column depth -> X, width -> Z)
   const isVert = Math.abs(dx) < 1e-4 && Math.abs(dz) < 1e-4;
   const isHorizX = Math.abs(dy) < 1e-4 && Math.abs(dz) < 1e-4;
   const isHorizZ = Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4;
-  const rx = isVert ? w * 0.5 : isHorizX ? 0 : padX;
-  const ry = isVert ? 0 : d * 0.5;
-  const rz = isVert ? d * 0.5 : isHorizZ ? 0 : isHorizX ? w * 0.5 : padZ;
+  const effW = cR * w + sR * d;
+  const effD = cR * d + sR * w;
+  const padX = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dx / L) * (dx / L)));
+  const padZ = Math.max(w, d) * 0.5 * Math.sqrt(Math.max(0.05, 1 - (dz / L) * (dz / L)));
+  const rx = isVert ? effD * 0.5 : isHorizX ? 0 : isHorizZ ? effW * 0.5 : padX;
+  const ry = isVert ? 0 : effD * 0.5;
+  const rz = isVert ? effW * 0.5 : isHorizZ ? 0 : isHorizX ? effW * 0.5 : padZ;
 
   return {
     min: {
@@ -534,7 +539,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     const weightKgExact = Number.isFinite(weightKg) && weightKg > 0 ? weightKg : volumeM3 * defaultDensity;
     const ff = results.isAnalyzed ? results.frameForces[f.id] : undefined;
     const design = ff?.design;
-    const bbox = memberBbox(start, end, w, d);
+    const bbox = memberBbox(start, end, w, d, f.rollAngleDeg || 0);
 
     const psets: BimPropertySet[] = [
       {
@@ -636,7 +641,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     if (pts.length < 3) continue;
     const sec = sectionById.get(slab.sectionId);
     const mat = sec ? matById.get(sec.materialId) : undefined;
-    const thickness = Math.max(0.075, sec?.depth ?? 0.15);
+    const thickness = Math.max(0.075, slab.overrides?.thicknessMm ? slab.overrides.thicknessMm / 1000 : (sec?.depth ?? 0.15));
     const avgY = pts.reduce((s, p) => s + p.y, 0) / pts.length;
     const polygonXZ = pts.map((p) => ({ x: p.x, z: p.z || 0 }));
     const areaM2 = polygonAreaXZ(polygonXZ);
@@ -900,10 +905,12 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       };
       baseStorey.elementIds.push(el.id);
       elements.push(el);
-    } else if (fdnReport.selectedType === 'Pile' && !archElements.some((a) => a.kind === 'pile' && a.pileCenter)) {
+    } else if (fdnReport.selectedType === 'Pile') {
+      const hasArchPiles = archElements.some((a) => a.kind === 'pile' && a.pileCenter);
       const supportPts = joints.filter((j) => j.support && j.support !== 'Free');
       const pilePlans = computePileCapPlans(fdnReport, footingDepthMm, supportPts);
       const pileGrade = Math.max(25, fdnConcreteGrade);
+      void hasArchPiles;
       for (const pp of pilePlans) {
         const capCenter: Vec3 = { x: pp.x, y: -pp.capDepthM * 0.5, z: pp.z };
         const capBbox: Aabb3 = {
@@ -1045,9 +1052,11 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
   for (const a of archElements) {
     if ((a.kind === 'door' || a.kind === 'window') && a.hostWallId && archWallById.has(a.hostWallId)) {
       const list = openingsByWall.get(a.hostWallId) || [];
+      const host = archWallById.get(a.hostWallId);
+      const hostLen = host && host.start && host.end ? Math.hypot(host.end.x - host.start.x, host.end.z - host.start.z) : 3.0;
       list.push({
         id: a.id,
-        uCenter: a.offsetAlongWall ?? 1.5,
+        uCenter: a.offsetAlongWall ?? hostLen * 0.5,
         vBottom: a.kind === 'door' ? 0 : (a.sillHeight ?? 0.9),
         width: Math.max(0.4, a.width ?? (a.kind === 'door' ? 1.0 : 1.5)),
         height: Math.max(0.5, a.openingHeight ?? (a.kind === 'door' ? 2.1 : 1.2)),
@@ -1076,12 +1085,13 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const openArea = openings.reduce((s, op) => s + op.width * op.height, 0);
       const grossArea = len * height;
       const netArea = Math.max(0.1, grossArea - openArea);
-      const vol = netArea * thick;
       const isCW = a.kind === 'curtainWall';
       const category: BimCategory = isCW ? 'IfcCurtainWall' : 'IfcWall';
 
       const asm = a.assemblyId ? assemblyById.get(a.assemblyId) : undefined;
       const asmProps = asm ? computeAssemblyProps(asm, bimMaterials) : null;
+      const effWallThick = asmProps ? asmProps.totalThicknessM : thick;
+      const effVol = netArea * effWallThick;
       const el: BimElement = {
         id: `BIM_${a.id}`,
         globalId: generateIfcGlobalId(`ARCH:${a.id}`),
@@ -1101,7 +1111,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         wallStart: { x: a.start.x, y: a.storeyElevation, z: a.start.z },
         wallEnd: { x: a.end.x, y: a.storeyElevation, z: a.end.z },
         wallHeight: height,
-        wallThickness: asmProps ? asmProps.totalThicknessM : thick,
+        wallThickness: effWallThick,
         openings,
         bbox,
         centroid: bboxCentroid(bbox),
@@ -1126,14 +1136,14 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
             properties: {
               Length: Number(len.toFixed(3)),
               Height: Number(height.toFixed(3)),
-              Width: Number(thick.toFixed(3)),
+              Width: Number(effWallThick.toFixed(3)),
               GrossSideArea: Number(grossArea.toFixed(3)),
               NetSideArea: Number(netArea.toFixed(3)),
-              NetVolume: Number(vol.toFixed(3)),
+              NetVolume: Number(effVol.toFixed(3)),
             },
           },
         ],
-        quantities: { lengthM: len, areaM2: netArea, volumeM3: vol },
+        quantities: { lengthM: len, areaM2: netArea, volumeM3: effVol },
       };
       storey.elementIds.push(el.id);
       elements.push(el);
@@ -1286,6 +1296,15 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const asm = a.assemblyId ? assemblyById.get(a.assemblyId) : undefined;
       const asmProps = asm ? computeAssemblyProps(asm, bimMaterials) : null;
       const isInsulatedMetalRoof = a.assemblyId === 'ASM_ROOF_INSUL' || (!asm && style === 'gable');
+      const overlapsModeledSlab =
+        !isInsulatedMetalRoof &&
+        style === 'flat' &&
+        slabs.some((sl) => {
+          const sPts = sl.nodeIds.map((nid) => jointById.get(nid)).filter((j): j is Joint => Boolean(j));
+          if (sPts.length < 3) return false;
+          const sy = sPts.reduce((acc, p) => acc + p.y, 0) / sPts.length;
+          return Math.abs(sy - a.storeyElevation) < 0.25;
+        });
       const roofWeightKg = asmProps
         ? Number((asmProps.arealWeightKNm2 * 100 * roofArea).toFixed(1))
         : Number((vol * (isInsulatedMetalRoof ? 250 : 2400)).toFixed(1));
@@ -1330,6 +1349,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
               PitchHeightM: Number(pitchH.toFixed(2)),
               OverhangM: Number(ovh.toFixed(2)),
               FireRating: asm?.fireRating || a.fireRating || 'REI 90',
+              OverlapsModeledSlab: overlapsModeledSlab,
               ...(asmProps ? { UValueWm2K: asmProps.uValueWm2K } : {}),
             },
           },
@@ -1364,7 +1384,8 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const numRisers = Math.max(6, Math.round(rise / 0.17));
       const riserMm = Math.round((rise / numRisers) * 1000);
       const treadMm = Math.round((run / Math.max(1, numRisers - 1)) * 1000);
-      const vol = w * Math.hypot(rise, run) * 0.18;
+      const shapeMult = shape === 'u-shape' ? 1.9 : shape === 'l-shape' ? 1.4 : 1.0;
+      const vol = w * Math.hypot(rise, run) * 0.18 * shapeMult;
       const el: BimElement = {
         id: `BIM_${a.id}`,
         globalId: generateIfcGlobalId(`ARCH:${a.id}`),
@@ -1420,9 +1441,10 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
       const len = Math.max(2.0, a.pileLength ?? 8.0);
       const r = d * 0.5;
       const vol = Math.PI * r * r * len;
+      const pileTopY = a.storeyElevation;
       const bbox: Aabb3 = {
-        min: { x: a.pileCenter.x - r, y: -len, z: a.pileCenter.z - r },
-        max: { x: a.pileCenter.x + r, y: 0, z: a.pileCenter.z + r },
+        min: { x: a.pileCenter.x - r, y: pileTopY - len, z: a.pileCenter.z - r },
+        max: { x: a.pileCenter.x + r, y: pileTopY, z: a.pileCenter.z + r },
       };
       const el: BimElement = {
         id: `BIM_${a.id}`,
@@ -1442,10 +1464,10 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
         pileCenter: a.pileCenter,
         pileDiameter: d,
         pileLength: len,
-        boxCenter: { x: a.pileCenter.x, y: -len * 0.5, z: a.pileCenter.z },
+        boxCenter: { x: a.pileCenter.x, y: pileTopY - len * 0.5, z: a.pileCenter.z },
         boxSize: { x: d, y: len, z: d },
         bbox,
-        centroid: { x: a.pileCenter.x, y: -len * 0.5, z: a.pileCenter.z },
+        centroid: { x: a.pileCenter.x, y: pileTopY - len * 0.5, z: a.pileCenter.z },
         loadBearing: true,
         fireRating: 'REI 180',
         propertySets: [
@@ -1893,13 +1915,20 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     if (el.estimatedCostINR !== undefined) {
       totalEstimatedCostINR += el.estimatedCostINR;
     } else if (el.materialType === 'Concrete') {
-      totalEstimatedCostINR += vol * concreteRate + (el.fabrication?.rebarKg ?? 0) * rebarRate;
+      const skipDupRoof = el.category === 'IfcRoof' && Boolean(el.propertySets?.some((ps) => ps.properties.OverlapsModeledSlab === true));
+      if (!skipDupRoof) {
+        totalEstimatedCostINR += vol * concreteRate + (el.fabrication?.rebarKg ?? 0) * rebarRate;
+      }
     } else if (el.materialType === 'Steel') {
       totalEstimatedCostINR += wt * steelRate;
     } else if (el.materialType === 'Masonry') {
       totalEstimatedCostINR += vol * 4200;
     } else if (el.materialType === 'Glass') {
       totalEstimatedCostINR += (el.quantities.areaM2 || 0) * 3800;
+    } else if (el.category === 'IfcDoor') {
+      totalEstimatedCostINR += (el.quantities.areaM2 || 2.1) * 6500;
+    } else if (el.category === 'IfcWindow') {
+      totalEstimatedCostINR += (el.quantities.areaM2 || 1.8) * 4800;
     }
   }
 

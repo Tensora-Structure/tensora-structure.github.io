@@ -84,9 +84,9 @@ export function getDetailingBarLayout(params: {
   const snapLegs = (n: number): 2 | 4 | 6 | 8 => (n >= 7 ? 8 : n >= 5 ? 6 : n >= 3 ? 4 : 2);
 
   if (kind === 'Column' && isCircular) {
-    const dMm = Math.min(bMm, hMm);
-    const cx = bMm / 2;
-    const cy = hMm / 2;
+    const dMm = hMm;
+    const cx = dMm / 2;
+    const cy = dMm / 2;
     const r = Math.max(15, dMm / 2 - coverMm - tieDiaMm - mainBarDiaMm / 2);
     const nCirc = Math.max(4, totalCount);
     const bars: DetailingBarPos[] = [];
@@ -261,12 +261,26 @@ export function getDetailingBarLayout(params: {
     });
   };
 
-  if (snappedBeamLegs === 4 && nRef >= 3) {
-    if (nRef === 3) addBeamRect(1, 1);
-    else {
-      const i1 = Math.max(1, Math.round((nRef - 1) / 3));
-      const i2 = Math.min(nRef - 2, nRef - 1 - i1);
-      addBeamRect(Math.min(i1, i2), Math.max(i1, i2));
+  if (snappedBeamLegs === 4) {
+    if (nRef >= 4) {
+      addBeamRect(1, nRef - 2);
+    } else if (nRef === 3) {
+      // Closed inner loop enclosing center bar gives 2 inner legs -> 4L total
+      innerTies.push({
+        kind: 'rect',
+        x1Mm: Math.max(tieOffMm + 4, refXs[1] - barPad),
+        x2Mm: Math.min(bMm - tieOffMm - 4, refXs[1] + barPad),
+        y1Mm: tieOffMm,
+        y2Mm: hMm - tieOffMm,
+      });
+    } else {
+      innerTies.push({
+        kind: 'rect',
+        x1Mm: bMm * 0.32,
+        x2Mm: bMm * 0.68,
+        y1Mm: tieOffMm,
+        y2Mm: hMm - tieOffMm,
+      });
     }
   } else if (snappedBeamLegs === 6 && nRef >= 5) {
     const i1 = Math.max(1, Math.round((nRef - 1) * 0.2));
@@ -425,8 +439,9 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     if (!col) return null;
     const sec = getSection(col.sectionId);
     const L = parseFloat((getLength(col) * 1000).toFixed(0));
-    const B = parseFloat(((sec.width || 0.3) * 1000).toFixed(0));
     const D = parseFloat(((sec.depth || 0.3) * 1000).toFixed(0));
+    const isCircular = (sec as Section).shape === 'Circular';
+    const B = isCircular ? D : parseFloat(((sec.width || 0.3) * 1000).toFixed(0));
     const mainBar = bbsRows.find((r) => r.member.startsWith(`${col.id} (`) && r.member.includes('Column Main'));
     const confTie = bbsRows.find(
       (r) => r.member.startsWith(col.id + ' Column Ties') && r.member.toLowerCase().includes('confin')
@@ -458,7 +473,6 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const lapLenMm = Math.round(lapMult * mainDia);
     const lapSourceText = lapFormula || `IS 456 Cl. 26.2.1 / 26.2.5.1 (M${getConcreteGrade()} / Fe${steelGrade}: ${lapMult.toFixed(1)}d)`;
 
-    const isCircular = (sec as Section).shape === 'Circular';
     const resolvedTie = resolveStirrupConfigurationIS({
       memberType: 'Column',
       bMm: B,
@@ -536,12 +550,16 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const botCount = botBar ? botBar.barsPerMember : 3;
     const designRes = results?.frameForces[beam.id]?.design;
     const stirrupDia = stirrup ? stirrup.dia : (designRes?.stirrupDia ?? 8);
-    const stirrupSpacing = designRes?.stirrupSpacingMm ?? parseSpacingMm(stirrup?.spacingOrCount, 150);
     const hasConfiningZone = Boolean(confStirrup || designRes?.confiningSpacingMm != null);
+    const dEffMm = Math.max(50, D - clearCoverBeam - stirrupDia - Math.max(topDia, botDia) / 2);
+    const rawStirrupSpacing = designRes?.stirrupSpacingMm ?? parseSpacingMm(stirrup?.spacingOrCount, 150);
+    // IS 13920 Cl. 6.3.5.3: ductile beam mid-zone stirrup spacing shall not exceed d/2
+    const stirrupSpacing = hasConfiningZone
+      ? Math.min(rawStirrupSpacing, Math.max(50, Math.floor(dEffMm / 2)))
+      : rawStirrupSpacing;
     const confStirrupSpacing = designRes?.confiningSpacingMm ?? (confStirrup
       ? parseSpacingMm(confStirrup.spacingOrCount, Math.min(100, Math.max(50, Math.round(stirrupSpacing / 2))))
       : null);
-    const dEffMm = Math.max(50, D - clearCoverBeam - stirrupDia - Math.max(topDia, botDia) / 2);
     const confZoneRefMm = Math.round(Math.min(L / 2, 2 * dEffMm));
     const confZoneMatch = confStirrup?.member.match(/2d\s*=\s*(\d+)\s*mm/i);
     const confZoneMm = designRes?.confiningZoneLengthMm ?? (confZoneMatch ? Math.min(L / 2, parseInt(confZoneMatch[1], 10)) : confZoneRefMm);
@@ -555,10 +573,11 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     const sfSpacingMatch = sideFace?.spacingOrCount.match(/@\s*(\d+)\s*mm/i);
     const astSfPerFace = (designRes?.sideFaceSteelReqMm2 ?? 0.001 * B * D) / 2;
     const sfBarArea = (Math.PI * sfDia * sfDia) / 4;
+    const maxSfPitchMm = Math.min(300, Math.max(100, B));
     const fallbackBarsPerFace = Math.max(
       1,
       Math.ceil(astSfPerFace / sfBarArea),
-      Math.max(1, Math.ceil(webClearMm / 300) - 1)
+      Math.max(1, Math.ceil(webClearMm / maxSfPitchMm) - 1)
     );
     const sfBarsPerFace = sfPerFaceMatch
       ? Math.max(1, parseInt(sfPerFaceMatch[1], 10))
@@ -730,8 +749,10 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   const fdnStarterLdMm = Math.round(fdnStarterLdMult * fdnStarterDia);
   const fdnCoverMm = 50; // IS 456:2000 Cl. 26.4.2.2
   const fdnDepthMm = Math.round(footingDepthM * 1000);
-  const fdnEdgeMm = fdnDepthMm >= 300 ? Math.max(150, Math.round(fdnDepthMm * 0.45)) : fdnDepthMm;
-  const fdnEdgeCheckPass = fdnEdgeMm >= 150; // IS 456:2000 Cl. 34.1.2
+  const fdnIsSlopedPad = fdnReport.selectedType === 'Isolated';
+  const fdnEdgeMm = fdnIsSlopedPad && fdnDepthMm >= 300 ? Math.max(150, Math.round(fdnDepthMm * 0.45)) : fdnDepthMm;
+  const fdnMinEdgeReqMm = fdnReport.selectedType === 'Pile' ? 300 : 150;
+  const fdnEdgeCheckPass = fdnEdgeMm >= fdnMinEdgeReqMm; // IS 456 Cl. 34.1.2 (150 mm soil / 300 mm on piles)
   const fdnBarsAlongL = Math.max(2, Math.ceil(Math.max(0, footingWidM * 1000 - 2 * fdnCoverMm) / Math.max(50, footingSpacingMm)) + 1);
   const fdnBarsAlongB = Math.max(2, Math.ceil(Math.max(0, footingLenM * 1000 - 2 * fdnCoverMm) / Math.max(50, footingSpacingMm)) + 1);
   const fdnIsRect = Math.abs(footingLenM - footingWidM) > 0.01;
@@ -894,9 +915,8 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
       }
 
       dxf.setActiveLayer('REBAR_MAIN');
-      const secCxOff = data.isCircular ? (D - B) / 2 : 0;
       colLayout.bars.forEach((bar) => {
-        dxf.drawCircle(xX + secCxOff + bar.xMm / 1000, yOffset - bar.yMm / 1000, bar.diaMm / 2000);
+        dxf.drawCircle(xX + bar.xMm / 1000, yOffset - bar.yMm / 1000, bar.diaMm / 2000);
       });
       void mainOff;
 
@@ -1602,12 +1622,13 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             }
             const lapTopY = colBotY - Math.min(colHpx * 0.45, Math.max(56, (c.lapLenMm / Math.max(1, c.L)) * colHpx));
 
-            const maxSecDim = Math.max(c.B, c.D, 1);
-            const secW = Math.max(66, Math.round((c.B / maxSecDim) * 116));
+            const colDispB = c.isCircular ? c.D : c.B;
+            const maxSecDim = Math.max(colDispB, c.D, 1);
+            const secW = Math.max(66, Math.round((colDispB / maxSecDim) * 116));
             const secH = Math.max(66, Math.round((c.D / maxSecDim) * 116));
             const sx0 = Math.round((260 - secW) / 2);
             const sy0 = Math.round((204 - secH) / 2) + 4;
-            const covPx = Math.max(8, Math.min(14, (c.cover / Math.max(150, Math.min(c.B, c.D))) * Math.min(secW, secH)));
+            const covPx = Math.max(8, Math.min(14, (c.cover / Math.max(150, Math.min(colDispB, c.D))) * Math.min(secW, secH)));
             const tieX = sx0 + covPx;
             const tieY = sy0 + covPx;
             const tieW = secW - 2 * covPx;
@@ -1619,7 +1640,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const byMax = tieY + tieH - barPad;
             const colLayout = getDetailingBarLayout({
               kind: 'Column',
-              bMm: c.B,
+              bMm: colDispB,
               hMm: c.D,
               coverMm: c.cover,
               tieDiaMm: c.tieDia,
@@ -1628,7 +1649,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
               isCircular: c.isCircular,
               stirrupLegs: c.stirrupLegs,
             });
-            const colMapX = (xMm: number) => sx0 + (xMm / Math.max(1, c.B)) * secW;
+            const colMapX = (xMm: number) => sx0 + (xMm / Math.max(1, colDispB)) * secW;
             const colMapY = (yMm: number) => sy0 + (yMm / Math.max(1, c.D)) * secH;
             const colBars = colLayout.bars.map((bar) => ({ cx: colMapX(bar.xMm), cy: colMapY(bar.yMm) }));
             void bxMin; void bxMax; void byMin; void byMax; void barPad;
@@ -2500,7 +2521,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                     {fdnReport.selectedType.toUpperCase()} FOUNDATION DETAILING (IS 456 / SP 34) — {(footingLenM * 1000).toFixed(0)} × {(footingWidM * 1000).toFixed(0)} × {fdnDepthMm} mm
                   </h4>
                   <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${fdnEdgeCheckPass ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-red-50 text-red-700 border-red-300'}`}>
-                    Edge D={fdnEdgeMm} mm {fdnEdgeCheckPass ? '≥ 150 mm ✓' : '< 150 mm ✕'} (Cl. 34.1.2)
+                    {fdnIsSlopedPad ? 'Edge D' : 'Depth'}={fdnEdgeMm} mm {fdnEdgeCheckPass ? `≥ ${fdnMinEdgeReqMm} mm ✓` : `< ${fdnMinEdgeReqMm} mm ✕`} (Cl. 34.1.2)
                   </span>
                 </div>
 

@@ -1075,7 +1075,7 @@ export function applyTypologyToExistingModel(
   for (const st of profile.storeys) {
     const iy = st.index;
     const elev = st.elevation;
-    const wallH = Math.max(2.2, st.height - (isSteelPreset ? 0.25 : 0.18));
+    const wallH = Math.max(2.0, st.height - Math.max(isSteelPreset ? 0.35 : d.beamDepthM + 0.02, 0.45));
     const sMinX = st.minX;
     const sMaxX = st.maxX;
     const sMinZ = st.minZ;
@@ -1147,13 +1147,15 @@ export function applyTypologyToExistingModel(
       if (includeOpenings && targetLod >= 300) {
         if (iy === 0) {
           const isWideDoor = isSteelPreset || preset === 'rural_shop_g1' || preset === 'showroom_g3' || preset === 'mall_retail_g4';
+          const nDoorBaysX = Math.max(1, st.xLines.length > 1 ? st.xLines.length - 1 : 1);
+          const doorCenterOff = nDoorBaysX % 2 === 0 ? sW / (2 * nDoorBaysX) : sW * 0.5;
           archElements.push({
             id: `${stamp}_DOOR_MAIN`,
             kind: 'door',
             name: isSteelPreset ? 'Loading Bay Shutter Door' : isWideDoor ? 'Main Wide Entry / Shutter' : 'Main Entrance Door',
             storeyElevation: elev,
             hostWallId: southId,
-            offsetAlongWall: sW * 0.5,
+            offsetAlongWall: doorCenterOff,
             width: Math.min(sW * 0.6, isSteelPreset ? 3.4 : isWideDoor ? 2.8 : 1.8),
             openingHeight: Math.min(wallH - 0.2, isSteelPreset ? 3.8 : 2.2),
             fireRating: 'FD 60',
@@ -1611,14 +1613,22 @@ export function generateParametricBuilding(
           nodeJ: jid(ix, iy, iz + 1),
           type: 'Beam',
           sectionId: activeBmSec,
-          loads: [],
+          loads: [{ id: `LP_B${bmIdx}_D`, type: 'UDL', direction: 'GlobalY', value: d.beamDeadUdlKNm, loadCaseId: 'LC1' }],
         });
       }
     }
 
+    const hasCoreStairBay =
+      targetLod >= 300 &&
+      stories > 1 &&
+      (baysX > 1 || baysZ > 1) &&
+      Boolean(placeStairInBounds('straight', Math.max(0, totalX - bayW), totalX, 0, bayD, 0.35));
+
     if (d.hasSlabs) {
       for (let ix = 0; ix < baysX; ix++) {
         for (let iz = 0; iz < baysZ; iz++) {
+          // Leave structural stairwell opening in the rear-east core bay on elevated floors
+          if (hasCoreStairBay && ix === baysX - 1 && iz === 0) continue;
           slabs.push({
             id: `Slab_S${slIdx++}`,
             nodeIds: [jid(ix, iy, iz), jid(ix + 1, iy, iz), jid(ix + 1, iy, iz + 1), jid(ix, iy, iz + 1)],
@@ -1639,7 +1649,7 @@ export function generateParametricBuilding(
 
   for (let iy = 0; iy < stories; iy++) {
     const elev = Number((iy * storyH).toFixed(3));
-    const wallH = Math.max(2.4, storyH - (isSteelPreset ? 0.25 : 0.18));
+    const wallH = Math.max(2.0, storyH - Math.max(isSteelPreset ? 0.35 : d.beamDepthM + 0.02, 0.45));
     const southId = `P_${stamp}_WS_${iy}`;
     const northId = `P_${stamp}_WN_${iy}`;
     const eastId = `P_${stamp}_WE_${iy}`;
@@ -1702,23 +1712,30 @@ export function generateParametricBuilding(
 
     if (iy === 0 && targetLod >= 300) {
       const isWideDoor = isSteelPreset || preset === 'rural_shop_g1' || preset === 'showroom_g3' || preset === 'mall_retail_g4';
+      const doorOffX =
+        d.braced && baysX >= 2
+          ? (baysX >= 3 ? 1.5 : 1.5) * bayW
+          : baysX % 2 === 0
+            ? totalX / (2 * Math.max(1, baysX))
+            : totalX * 0.5;
       archElements.push({
         id: `P_${stamp}_DOOR_MAIN`,
         kind: 'door',
         name: isSteelPreset ? 'Loading Bay Shutter Door' : isWideDoor ? 'Main Wide Entry / Shutter' : 'Main Entrance Door',
         storeyElevation: 0,
         hostWallId: southId,
-        offsetAlongWall: totalX * 0.5,
-        width: isSteelPreset ? 3.4 : isWideDoor ? 2.8 : 1.8,
-        openingHeight: isSteelPreset ? 3.8 : 2.2,
+        offsetAlongWall: doorOffX,
+        width: isSteelPreset ? Math.min(3.4, bayW * 0.75) : isWideDoor ? Math.min(2.8, bayW * 0.7) : Math.min(1.8, bayW * 0.6),
+        openingHeight: Math.min(isSteelPreset ? 3.8 : 2.2, Math.max(2.0, wallH - 0.1)),
         fireRating: 'FD 60',
       });
     }
 
-    // Ribbon windows along north wall if opaque masonry (LOD 300+)
+    // Ribbon windows along north wall if opaque masonry (LOD 300+); skip braced bays so diagonals don't cross glazing
     if (targetLod >= 300 && !isGlazed('north')) {
       const winCount = Math.max(1, baysX);
       for (let w = 0; w < winCount; w++) {
+        if (d.braced && (w === 0 || (stories >= 4 && w === baysX - 1)) && baysX >= 2) continue;
         archElements.push({
           id: `P_${stamp}_WIN_${iy}_${w}`,
           kind: 'window',
@@ -1767,12 +1784,21 @@ export function generateParametricBuilding(
       }
     }
 
-    // Horizontal per-floor MEP mains & diffusers (LOD 350+)
+    // Horizontal per-floor MEP mains & diffusers (LOD 350+; routed outside the rear-east stair bay & center column row)
     if (targetLod >= 350) {
-      const midZ = totalZ * 0.5;
-      const runY = Number((elev + Math.min(storyH - 0.5, Math.max(1.85, storyH - 0.6))).toFixed(3));
+      const hasCoreStairBayFloor =
+        stories > 1 &&
+        (baysX > 1 || baysZ > 1) &&
+        Boolean(placeStairInBounds('straight', Math.max(0, totalX - bayW), totalX, 0, bayD, 0.35));
+      const midZ =
+        baysZ >= 2
+          ? baysZ % 2 === 0
+            ? Math.max(bayD + 1.0, Math.min(totalZ - 1.0, bayD * 1.5))
+            : Math.max(bayD + 1.0, Math.min(totalZ - 1.0, totalZ * 0.5))
+          : Math.max(1.0, totalZ * 0.5);
+      const runY = Number((elev + Math.min(storyH - 0.65, Math.max(1.85, storyH - 0.72))).toFixed(3));
       const xMin = 0.6;
-      const xMax = Math.max(1.6, totalX - 0.6);
+      const xMax = Math.max(1.6, hasCoreStairBayFloor && baysZ === 1 ? totalX - bayW - 0.6 : totalX - 0.6);
       const isHeavyMep = preset === 'data_center_g4' || preset === 'hospital_g6' || preset === 'mall_retail_g4' || preset === 'airport_terminal_shell';
       archElements.push(
         {
@@ -1801,14 +1827,15 @@ export function generateParametricBuilding(
           kind: 'cableTray',
           name: `Electrical Cable Tray L${iy}`,
           storeyElevation: elev,
-          mepStart: { x: xMin, y: Number((runY + 0.05).toFixed(3)), z: Math.max(0.5, midZ - 0.85) },
-          mepEnd: { x: xMax, y: Number((runY + 0.05).toFixed(3)), z: Math.max(0.5, midZ - 0.85) },
+          mepStart: { x: xMin, y: Number((runY + 0.05).toFixed(3)), z: Math.max(baysZ >= 2 ? bayD + 0.5 : 0.5, midZ - 0.85) },
+          mepEnd: { x: xMax, y: Number((runY + 0.05).toFixed(3)), z: Math.max(baysZ >= 2 ? bayD + 0.5 : 0.5, midZ - 0.85) },
           mepSystem: 'Electrical Tray',
           mepWidth: isHeavyMep ? 0.55 : 0.35,
           mepHeight: isHeavyMep ? 0.12 : 0.08,
         }
       );
       for (let b = 0; b < baysX; b++) {
+        if (hasCoreStairBayFloor && baysZ === 1 && b === baysX - 1) continue;
         archElements.push({
           id: `P_${stamp}_DIFF_${iy}_${b}`,
           kind: 'airTerminal',
@@ -1822,10 +1849,21 @@ export function generateParametricBuilding(
     }
   }
 
-  // Vertical core MEP risers linking every storey (LOD 350+)
+  // Vertical core MEP risers linking every storey (LOD 350+; in dedicated service bay clear of stair core)
   if (targetLod >= 350) {
-    const shaftX = Number(Math.max(0.8, totalX - 0.9).toFixed(3));
-    const shaftZ = Number(Math.max(0.8, totalZ * 0.5).toFixed(3));
+    const hasCoreStairBayGlobal =
+      stories > 1 &&
+      (baysX > 1 || baysZ > 1) &&
+      Boolean(placeStairInBounds('straight', Math.max(0, totalX - bayW), totalX, 0, bayD, 0.35));
+    const shaftX = Number((hasCoreStairBayGlobal && baysZ === 1 ? 0.9 : Math.max(0.8, totalX - 0.9)).toFixed(3));
+    const shaftZ = Number(
+      (baysZ >= 2
+        ? baysZ % 2 === 0
+          ? Math.max(bayD + 1.0, Math.min(totalZ - 1.0, bayD * 1.5))
+          : Math.max(bayD + 1.0, Math.min(totalZ - 1.0, totalZ * 0.5))
+        : Math.max(0.8, totalZ * 0.5)
+      ).toFixed(3)
+    );
     const topY = Number(Math.max(2.6, stories * storyH - 0.5).toFixed(3));
     archElements.push(
       {
@@ -1854,8 +1892,8 @@ export function generateParametricBuilding(
         kind: 'cableTray',
         name: 'Vertical Electrical Busbar Riser',
         storeyElevation: 0,
-        mepStart: { x: shaftX, y: 0.1, z: Math.max(0.4, shaftZ - 0.85) },
-        mepEnd: { x: shaftX, y: topY, z: Math.max(0.4, shaftZ - 0.85) },
+        mepStart: { x: shaftX, y: 0.1, z: Math.max(baysZ >= 2 ? bayD + 0.4 : 0.4, shaftZ - 0.85) },
+        mepEnd: { x: shaftX, y: topY, z: Math.max(baysZ >= 2 ? bayD + 0.4 : 0.4, shaftZ - 0.85) },
         mepSystem: 'Electrical Tray',
         mepWidth: 0.4,
         mepHeight: 0.1,

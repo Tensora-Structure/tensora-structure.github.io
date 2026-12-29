@@ -50,6 +50,13 @@ export function generateBimSheet(
 
   const isPlan = kind === 'plan';
   const isEastWest = kind === 'elev_east' || kind === 'elev_west' || kind === 'section_z';
+  const isNorth = kind === 'elev_north';
+  const isWest = kind === 'elev_west';
+  const isSecX = kind === 'section_x';
+  const isSecZ = kind === 'section_z';
+  const midX = (bb.min.x + bb.max.x) * 0.5;
+  const midZ = (bb.min.z + bb.max.z) * 0.5;
+  const secHalfBand = 2.0;
 
   const uMin = isEastWest ? minZ : minX;
   const uMax = isEastWest ? maxZ : maxX;
@@ -62,8 +69,10 @@ export function generateBimSheet(
   const offX = padL + (drawW - worldW * pxPerM) * 0.5;
   const offY = padT + (drawH - worldH * pxPerM) * 0.5;
 
-  const sx = (u: number) => offX + (u - uMin) * pxPerM;
-  const sy = (v: number) => offY + (vMax - v) * pxPerM;
+  // Mirror horizontal axis for opposite elevations (North vs South, West vs East)
+  const sx = (u: number) => (isNorth || isWest ? offX + (uMax - u) * pxPerM : offX + (u - uMin) * pxPerM);
+  // In plan view, put minZ (North) at top of sheet to match North arrow pointing up
+  const sy = (v: number) => (isPlan ? offY + (v - vMin) * pxPerM : offY + (vMax - v) * pxPerM);
 
   const svgParts: string[] = [];
   const dxf = new DxfWriter();
@@ -113,14 +122,20 @@ export function generateBimSheet(
     const xGrid = Array.from(new Set(model.elements.filter((e) => e.category === 'IfcColumn').map((e) => Number(e.centroid.x.toFixed(2))))).sort((a, b) => a - b);
     const zGrid = Array.from(new Set(model.elements.filter((e) => e.category === 'IfcColumn').map((e) => Number(e.centroid.z.toFixed(2))))).sort((a, b) => a - b);
     xGrid.forEach((xg, i) => {
+      const bubbleLbl = String.fromCharCode(65 + i);
       drawLine(xg, vMin + 0.2, xg, vMax - 0.2, '#cbd5e1', 'GRID', 0.8, '5,4');
-      svgParts.push(`<circle cx="${sx(xg).toFixed(1)}" cy="${(sy(vMax) - 14).toFixed(1)}" r="9" fill="#ffffff" stroke="#004A99" stroke-width="1.2" />`);
-      svgParts.push(`<text x="${sx(xg).toFixed(1)}" y="${(sy(vMax) - 11).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-weight="bold">${String.fromCharCode(65 + i)}</text>`);
+      svgParts.push(`<circle cx="${sx(xg).toFixed(1)}" cy="${(sy(vMin) - 14).toFixed(1)}" r="9" fill="#ffffff" stroke="#004A99" stroke-width="1.2" />`);
+      svgParts.push(`<text x="${sx(xg).toFixed(1)}" y="${(sy(vMin) - 11).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-weight="bold">${bubbleLbl}</text>`);
+      dxf.setActiveLayer('TEXT');
+      dxf.drawText(xg, vMin - 0.5, 0.22, 0, bubbleLbl, 'center');
     });
     zGrid.forEach((zg, i) => {
+      const bubbleLbl = String(i + 1);
       drawLine(uMin + 0.2, zg, uMax - 0.2, zg, '#cbd5e1', 'GRID', 0.8, '5,4');
       svgParts.push(`<circle cx="${(sx(uMin) - 14).toFixed(1)}" cy="${sy(zg).toFixed(1)}" r="9" fill="#ffffff" stroke="#004A99" stroke-width="1.2" />`);
-      svgParts.push(`<text x="${(sx(uMin) - 14).toFixed(1)}" y="${(sy(zg) + 3).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-weight="bold">${i + 1}</text>`);
+      svgParts.push(`<text x="${(sx(uMin) - 14).toFixed(1)}" y="${(sy(zg) + 3).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-weight="bold">${bubbleLbl}</text>`);
+      dxf.setActiveLayer('TEXT');
+      dxf.drawText(uMin - 0.5, zg, 0.22, 0, bubbleLbl, 'center');
     });
   } else {
     // Elevation storey level markers
@@ -132,16 +147,48 @@ export function generateBimSheet(
     drawLine(uMin, 0, uMax, 0, '#0f172a', 'STRUCTURE', 2.0);
   }
 
-  // Project elements onto sheet plane
+  // Project elements onto sheet plane (painter's order back-to-front for opposite elevations & real section slicing)
   const shouldDrawInPlan = (el: BimElement) =>
     el.bbox.min.y <= cutY + 0.05 && el.bbox.max.y >= (storey?.elevation ?? 0) - 0.2;
+  const shouldDrawInSection = (el: BimElement) => {
+    if (isSecX) return el.bbox.min.z <= midZ + secHalfBand && el.bbox.max.z >= midZ - secHalfBand;
+    if (isSecZ) return el.bbox.min.x <= midX + secHalfBand && el.bbox.max.x >= midX - secHalfBand;
+    return true;
+  };
+  const sortedElements = [...model.elements].sort((a, b) => {
+    if (kind === 'elev_south') return a.centroid.z - b.centroid.z;
+    if (kind === 'elev_north') return b.centroid.z - a.centroid.z;
+    if (kind === 'elev_east') return a.centroid.x - b.centroid.x;
+    if (kind === 'elev_west') return b.centroid.x - a.centroid.x;
+    return 0;
+  });
 
-  for (const el of model.elements) {
-    if (isPlan && !shouldDrawInPlan(el)) continue;
+  for (const el of sortedElements) {
+    if (isPlan && !shouldDrawInPlan(el) && el.category !== 'IfcFooting' && el.category !== 'IfcPile') continue;
+    if (isPlan && (el.category === 'IfcFooting' || el.category === 'IfcPile') && (storey?.elevation ?? 0) > 0.5) continue;
+    if (!isPlan && !shouldDrawInSection(el)) continue;
 
     if (isPlan) {
-      if (el.category === 'IfcSlab') {
-        drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#f8fafc', '#cbd5e1', 'STRUCTURE', 0.6);
+      if (el.category === 'IfcFooting') {
+        drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, 'rgba(214,211,209,0.22)', '#78350f', 'STRUCTURE', 0.8, '4,3');
+      } else if (el.category === 'IfcPile' && el.pileCenter) {
+        const rPx = Math.max(3, (el.pileDiameter ?? 0.5) * 0.5 * pxPerM);
+        svgParts.push(`<circle cx="${sx(el.pileCenter.x).toFixed(1)}" cy="${sy(el.pileCenter.z).toFixed(1)}" r="${rPx.toFixed(1)}" fill="rgba(120,53,15,0.2)" stroke="#78350f" stroke-width="0.9" stroke-dasharray="3,2" />`);
+        dxf.setActiveLayer('STRUCTURE');
+        dxf.drawCircle(el.pileCenter.x, el.pileCenter.z, (el.pileDiameter ?? 0.5) * 0.5);
+      } else if (el.category === 'IfcSlab') {
+        if (el.polygonXZ && el.polygonXZ.length >= 3) {
+          const ptsStr = el.polygonXZ.map((p) => `${sx(p.x).toFixed(1)},${sy(p.z).toFixed(1)}`).join(' ');
+          svgParts.push(`<polygon points="${ptsStr}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.6" />`);
+          dxf.setActiveLayer('STRUCTURE');
+          for (let i = 0; i < el.polygonXZ.length; i++) {
+            const p1 = el.polygonXZ[i];
+            const p2 = el.polygonXZ[(i + 1) % el.polygonXZ.length];
+            dxf.drawLine(p1.x, p1.z, p2.x, p2.z);
+          }
+        } else {
+          drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#f8fafc', '#cbd5e1', 'STRUCTURE', 0.6);
+        }
       } else if (el.category === 'IfcSpace') {
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, 'rgba(168,85,247,0.06)', '#c084fc', 'TEXT', 0.7, '4,3');
         const area = el.quantities.areaM2 ?? 0;
@@ -184,14 +231,20 @@ export function generateBimSheet(
       } else if (el.category === 'IfcWindow') {
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#bae6fd', '#0369a1', 'OPENINGS', 1.3);
       } else if (el.category === 'IfcStair') {
-        drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#fef9c3', '#475569', 'STRUCTURE', 1.0);
+        const angRad = ((el.stairAngleDeg ?? 0) * Math.PI) / 180;
+        svgParts.push(`<g transform="translate(${sx(el.centroid.x).toFixed(1)},${sy(el.centroid.z).toFixed(1)}) rotate(${(el.stairAngleDeg ?? 0).toFixed(1)})">`);
+        const wPx = Math.max(8, (el.stairWidth ?? 1.2) * pxPerM);
+        const rPx = Math.max(12, (el.stairRun ?? 3.0) * pxPerM);
+        svgParts.push(`<rect x="${(-wPx * 0.5).toFixed(1)}" y="${(-rPx * 0.5).toFixed(1)}" width="${wPx.toFixed(1)}" height="${rPx.toFixed(1)}" fill="#fef9c3" stroke="#475569" stroke-width="1.0" />`);
         const steps = 8;
         for (let i = 1; i < steps; i++) {
-          const t = i / steps;
-          const zStep = el.bbox.min.z + (el.bbox.max.z - el.bbox.min.z) * t;
-          drawLine(el.bbox.min.x, zStep, el.bbox.max.x, zStep, '#64748b', 'STRUCTURE', 0.6);
+          const yStep = -rPx * 0.5 + (rPx * i) / steps;
+          svgParts.push(`<line x1="${(-wPx * 0.5).toFixed(1)}" y1="${yStep.toFixed(1)}" x2="${(wPx * 0.5).toFixed(1)}" y2="${yStep.toFixed(1)}" stroke="#64748b" stroke-width="0.6" />`);
         }
-        drawText(el.centroid.x, el.centroid.z, 'UP ↑', 8, '#0f172a', 'middle', true);
+        svgParts.push(`<text x="0" y="3" font-size="8" fill="#0f172a" text-anchor="middle" font-weight="bold">UP ↑</text></g>`);
+        void angRad;
+        dxf.setActiveLayer('STRUCTURE');
+        dxf.drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z);
       } else if (el.category === 'IfcDuctSegment' || el.category === 'IfcPipeSegment' || el.category === 'IfcCableCarrierSegment') {
         if (el.start && el.end) {
           const stroke = el.category === 'IfcPipeSegment' ? '#16a34a' : el.category === 'IfcCableCarrierSegment' ? '#d97706' : '#0284c7';
@@ -235,6 +288,15 @@ export function generateBimSheet(
           dxf.drawLine(u1, v1, midU, ridgeV);
           dxf.drawLine(midU, ridgeV, u2, v1);
           dxf.drawLine(u1, v1, u2, v1);
+        } else if (el.roofStyle === 'shed' && isEastWest) {
+          const ridgeV = v1 + (el.roofPitchHeight ?? 1.4);
+          svgParts.push(
+            `<polygon points="${sx(u1).toFixed(1)},${sy(v1).toFixed(1)} ${sx(u2).toFixed(1)},${sy(ridgeV).toFixed(1)} ${sx(u2).toFixed(1)},${sy(v1).toFixed(1)}" fill="#cbd5e1" stroke="#0f172a" stroke-width="1.5" />`
+          );
+          dxf.setActiveLayer('STRUCTURE');
+          dxf.drawLine(u1, v1, u2, ridgeV);
+          dxf.drawLine(u2, ridgeV, u2, v1);
+          dxf.drawLine(u1, v1, u2, v1);
         } else {
           drawRect(u1, v1, u2, v2, '#cbd5e1', '#0f172a', 'STRUCTURE', 1.4);
         }
@@ -257,13 +319,15 @@ export function generateBimSheet(
   const dimU1 = isEastWest ? bb.min.z : bb.min.x;
   const dimU2 = isEastWest ? bb.max.z : bb.max.x;
   const dimLabel = `${(dimU2 - dimU1).toFixed(2)} m`;
-  const dimLineY = Math.min(tbY - 18, sy(vMin + 0.1));
+  const dimLineY = Math.min(tbY - 18, sy(isPlan ? vMax : vMin + 0.1));
   const dimX1 = sx(dimU1);
   const dimX2 = sx(dimU2);
   svgParts.push(`<line x1="${dimX1.toFixed(1)}" y1="${dimLineY.toFixed(1)}" x2="${dimX2.toFixed(1)}" y2="${dimLineY.toFixed(1)}" stroke="#004A99" stroke-width="0.9" />`);
   svgParts.push(`<line x1="${dimX1.toFixed(1)}" y1="${(dimLineY - 4).toFixed(1)}" x2="${dimX1.toFixed(1)}" y2="${(dimLineY + 4).toFixed(1)}" stroke="#004A99" stroke-width="0.9" />`);
   svgParts.push(`<line x1="${dimX2.toFixed(1)}" y1="${(dimLineY - 4).toFixed(1)}" x2="${dimX2.toFixed(1)}" y2="${(dimLineY + 4).toFixed(1)}" stroke="#004A99" stroke-width="0.9" />`);
   svgParts.push(`<text x="${((dimX1 + dimX2) * 0.5).toFixed(1)}" y="${Math.min(tbY - 6, dimLineY + 11).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-family="monospace" font-weight="bold">${escXml(dimLabel)}</text>`);
+  dxf.setActiveLayer('TEXT');
+  dxf.drawText((dimU1 + dimU2) * 0.5, isPlan ? vMax + 0.4 : vMin - 0.3, 0.25, 0, dimLabel, 'center');
 
   const labels: Record<DrawingSheetKind, { title: string; num: string }> = {
     plan: { title: `FLOOR PLAN — ${storey?.name || 'Level 0'}`, num: 'A-101' },

@@ -249,7 +249,7 @@ interface RecoveredDemand {
   usedBoundaryCouple: boolean;
 }
 
-function recoverPanelDemand(params: {
+function recoverAllPanelDemands(params: {
   panel: ShearWallPanelInfo;
   Lw_m: number;
   Hw_m: number;
@@ -257,12 +257,12 @@ function recoverPanelDemand(params: {
   colI?: Frame;
   colJ?: Frame;
   results: AnalysisResults;
-}): RecoveredDemand | null {
+}): RecoveredDemand[] {
   const { panel, Lw_m, Hw_m, tw_mm, colI, colJ, results } = params;
-  if (!results.isAnalyzed) return null;
+  if (!results.isAnalyzed) return [];
 
   const Ld = Math.hypot(Lw_m, Hw_m);
-  if (Ld < 1e-3) return null;
+  if (Ld < 1e-3) return [];
   const cosT = Lw_m / Ld;
   const sinT = Hw_m / Ld;
   const [idA, idB] = panel.frameIds;
@@ -371,16 +371,11 @@ function recoverPanelDemand(params: {
 
   if (candidates.length === 0) {
     const fallback = evalFromForces(results.frameForces, 'Active Envelope', true);
-    if (!fallback) return null;
-    return fallback;
+    if (!fallback) return [];
+    return [fallback];
   }
 
-  // Pick worst-case demand across all ULS combos combining shear stress & edge compression
-  return candidates.reduce((worst, cur) => {
-    const wScore = Math.max(worst.Vu_kN / Math.max(1, Lw_m), worst.edgeCompStress_MPa * 40);
-    const cScore = Math.max(cur.Vu_kN / Math.max(1, Lw_m), cur.edgeCompStress_MPa * 40);
-    return cScore > wScore ? cur : worst;
-  });
+  return candidates;
 }
 
 function chooseDistributedBarAndSpacing(params: {
@@ -498,7 +493,7 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
     const fck = Math.max(20, mat?.f_yield_or_c || rcDesignSpecs.concreteGrade || 30);
 
     const { colI, colJ, ids: boundaryColumnIds } = findBoundaryColumns(panel, frames);
-    const demand = recoverPanelDemand({
+    const allDemands = recoverAllPanelDemands({
       panel,
       Lw_m,
       Hw_m,
@@ -507,6 +502,14 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
       colJ,
       results,
     });
+    const fyShear = Math.min(415, fy); // IS 456:2000 Cl. 40.4 cap on shear reinforcement yield strength
+    const shearDemand = allDemands.length > 0
+      ? allDemands.reduce((w, c) => (c.Vu_kN > w.Vu_kN ? c : w))
+      : null;
+    const edgeDemand = allDemands.length > 0
+      ? allDemands.reduce((w, c) => (c.edgeCompStress_MPa > w.edgeCompStress_MPa ? c : w))
+      : null;
+    const demand = allDemands.length > 0 ? shearDemand : null;
 
     const codeNotes: string[] = [];
     const thicknessOk = tw_mm >= 150;
@@ -554,11 +557,11 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
     // Concrete shear strength tau_c (IS 456 Table 19) using actual distributed vertical steel %
     let tauC_MPa = getIS456TauC(fck, vert.rhoPct);
 
-    // Horizontal web shear reinforcement (IS 13920 Cl. 10.2.3)
+    // Horizontal web shear reinforcement (IS 13920 Cl. 10.2.3, IS 456 Cl. 40.4 fy <= 415 MPa)
     let reqHorizAsPerMeter = minAsPerMeterMm2;
-    if (demand && tauV_MPa !== null && tauV_MPa > tauC_MPa) {
-      const Vus_N = Math.max(0, demand.Vu_kN * 1000 - tauC_MPa * tw_mm * dw_mm);
-      const AswPerM = (Vus_N * 1000) / Math.max(1, 0.87 * fy * dw_mm);
+    if (shearDemand && tauV_MPa !== null && tauV_MPa > tauC_MPa) {
+      const Vus_N = Math.max(0, shearDemand.Vu_kN * 1000 - tauC_MPa * tw_mm * dw_mm);
+      const AswPerM = (Vus_N * 1000) / Math.max(1, 0.87 * fyShear * dw_mm);
       reqHorizAsPerMeter = Math.max(minAsPerMeterMm2, AswPerM);
     }
 
@@ -582,8 +585,8 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
       tauC_MPa = getIS456TauC(fck, vert.rhoPct);
     }
 
-    // Special Boundary Elements (IS 13920:2016 Cl. 10.4)
-    const edgeCompStress_MPa = demand ? demand.edgeCompStress_MPa : null;
+    // Special Boundary Elements (IS 13920:2016 Cl. 10.4) — evaluated on peak edge compression across ALL ULS combos
+    const edgeCompStress_MPa = edgeDemand ? edgeDemand.edgeCompStress_MPa : null;
     const sbeTriggerMPa = 0.2 * fck;
     const needsBoundaryElement = edgeCompStress_MPa !== null && edgeCompStress_MPa > sbeTriggerMPa;
 
@@ -625,8 +628,23 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
       let agBe = beWidthMm * beLengthMm;
       let targetBeSteel = 0.008 * agBe;
       let muCap = tryFlexureCap(beLengthMm, targetBeSteel);
-      if (demand.Mu_kNm > muCap) {
-        // First grow boundary element length up to 0.25*Lw if flexural demand is high
+      const worstFlexDemandOk = (lenMm: number, beAs: number) =>
+        allDemands.every((dCand) => {
+          const cap = computeWallFlexuralCapacityKNm({
+            Lw_mm,
+            tw_mm,
+            fck,
+            fy,
+            Pu_kN: dCand.Pu_kN,
+            coverMm,
+            rhoVertRatio: vert.rhoPct / 100,
+            beLengthMm: lenMm,
+            beSteelAreaEachMm2: beAs,
+          });
+          return Math.abs(dCand.Mu_kNm) <= cap;
+        });
+      if (!worstFlexDemandOk(beLengthMm, targetBeSteel)) {
+        // First grow boundary element length up to 0.25*Lw if flexural demand is high across ANY ULS combo (incl. 0.9DL±1.5EQ)
         const lenSteps = [beLengthMm, maxBeLenMm];
         let solved = false;
         for (const candLen of lenSteps) {
@@ -637,7 +655,7 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
             beLengthMm = candLen;
             agBe = candAg;
             targetBeSteel = candAs;
-            if (muCap >= demand.Mu_kNm) {
+            if (worstFlexDemandOk(candLen, candAs)) {
               solved = true;
               break;
             }
@@ -645,6 +663,7 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
           if (solved) break;
         }
       }
+      void muCap;
 
       // Select clean even bar count (min 4) and diameter (16..32 mm) staying <= 6% gross area
       const maxSteelMm2 = 0.06 * agBe;
@@ -669,8 +688,8 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
         codeNotes.push(`SBE steel ratio ${(((beMainBarCount * barAreaMm2(beMainBarDiaMm)) / agBe) * 100).toFixed(2)}% > 4%: mechanical couplers recommended (IS 16172 / IS 456 Amd. 5).`);
       }
 
-      // Confining hoop spacing per IS 13920:2016 Cl. 10.4.4 & Cl. 7.6.1
-      beTieSpacingMm = Math.max(60, Math.min(100, Math.floor(Math.min(beWidthMm / 3, 6 * beMainBarDiaMm) / 5) * 5));
+      // Confining hoop spacing per IS 13920:2016 Cl. 10.4.4 & Cl. 7.6.1 (min(b/4, 6*db, 100))
+      beTieSpacingMm = Math.max(60, Math.min(100, Math.floor(Math.min(beWidthMm / 4, 6 * beMainBarDiaMm) / 5) * 5));
       const dTieEst = 10;
       const bCore = Math.max(100, beWidthMm - 2 * coverMm);
       const lCore = Math.max(150, beLengthMm - 2 * coverMm);
@@ -678,18 +697,19 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
       const ak = bCore * lCore;
       const hLong = Math.max(bCore, lCore) - dTieEst;
 
-      // IS 13920 Cl. 10.4.4 / Cl. 7.6.1(c) confining reinforcement area A_sh
+      // IS 13920 Cl. 10.4.4 / Cl. 7.6.1(c) confining reinforcement area A_sh (parallel leg area)
       const ashEq1 = 0.18 * beTieSpacingMm * Math.max(50, hLong) * (fck / fy) * Math.max(0, ag / Math.max(1, ak) - 1);
       const ashEq2 = 0.05 * beTieSpacingMm * Math.max(50, hLong) * (fck / fy);
       beAshReqMm2 = Math.max(ashEq1, ashEq2);
 
-      // Select tie diameter & leg count meeting beAshReqMm2
+      // Select tie diameter & leg count meeting beAshReqMm2 using parallel effective legs in governing direction
       beTieLegs = beLengthMm > 600 ? 4 : 2;
       beTieDiaMm = 8;
-      for (const legs of beLengthMm > 600 ? [4, 6] : [2, 4, 6]) {
+      for (const legs of beLengthMm > 600 ? [4, 6, 8] : [2, 4, 6]) {
+        const effParallelLegs = legs === 2 ? 2 : legs === 4 ? 3 : Math.floor(legs / 2) + 1;
         let matched = false;
-        for (const td of [8, 10, 12]) {
-          if (legs * barAreaMm2(td) >= beAshReqMm2) {
+        for (const td of [8, 10, 12, 16]) {
+          if (effParallelLegs * barAreaMm2(td) >= beAshReqMm2) {
             beTieLegs = legs;
             beTieDiaMm = td;
             matched = true;
@@ -706,7 +726,38 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
       codeNotes.push(
         `SBE ${beWidthMm}x${beLengthMm} mm: ${beMainBars} each end, ${beTieLegs}L-T${beTieDiaMm} @ ${beTieSpacingMm} mm c/c (A_sh,req=${beAshReqMm2.toFixed(0)} mm²).`
       );
-    } else if (edgeCompStress_MPa !== null) {
+    } else if (edgeCompStress_MPa !== null && allDemands.length > 0) {
+      // HIGH-04: When SBE is NOT triggered, step up distributed vertical steel (up to 4% max, IS 13920 Cl. 10.1.4/10.3) if flexure governs!
+      const checkVertRatioOk = (rhoRatio: number) =>
+        allDemands.every((dCand) => {
+          const cap = computeWallFlexuralCapacityKNm({
+            Lw_mm,
+            tw_mm,
+            fck,
+            fy,
+            Pu_kN: dCand.Pu_kN,
+            coverMm,
+            rhoVertRatio: rhoRatio,
+            beLengthMm: 0,
+            beSteelAreaEachMm2: 0,
+          });
+          return Math.abs(dCand.Mu_kNm) <= cap;
+        });
+      if (!checkVertRatioOk(vert.rhoPct / 100)) {
+        for (const targetRho of [0.004, 0.006, 0.008, 0.012, 0.016, 0.02, 0.025, 0.03, 0.04]) {
+          const candVert = chooseDistributedBarAndSpacing({
+            tw_mm,
+            Lw_mm,
+            reqAsPerMeterMm2: targetRho * tw_mm * 1000,
+            curtains,
+            preferredMinDiaMm: preferredMeshDia,
+          });
+          vert = candVert;
+          tauC_MPa = getIS456TauC(fck, vert.rhoPct);
+          if (checkVertRatioOk(vert.rhoPct / 100)) break;
+        }
+        codeNotes.push(`Vertical distributed steel stepped to ${vert.rhoPct.toFixed(2)}% (T${vert.diaMm}@${vert.spacingMm}) to satisfy axial-flexure across all ULS combos without SBE.`);
+      }
       codeNotes.push(
         `IS 13920 Cl. 10.4.1: No Special Boundary Element required (fc_max=${edgeCompStress_MPa.toFixed(2)} MPa <= 0.2*fck=${sbeTriggerMPa.toFixed(2)} MPa).`
       );
@@ -741,30 +792,44 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
       const maxShearResRatio = tauV_MPa / Math.max(0.01, tauCMax_MPa);
       const horizProvAs = horiz.providedAsPerMeterMm2;
       const vCapKN =
-        (Math.min(tauCMax_MPa, tauC_MPa + (0.87 * fy * horizProvAs) / (1000 * tw_mm)) * tw_mm * dw_mm) / 1000;
+        (Math.min(tauCMax_MPa, tauC_MPa + (0.87 * fyShear * horizProvAs) / (1000 * tw_mm)) * tw_mm * dw_mm) / 1000;
       shearRatio = Math.max(maxShearResRatio, demand.Vu_kN / Math.max(1, vCapKN));
 
+      // HIGH-03: Evaluate axial-flexure & axial compression across ALL ULS combinations (catches 0.9DL±1.5EQ uplift!)
       const beAsEach = needsBoundaryElement ? beMainBarCount * barAreaMm2(beMainBarDiaMm) : 0;
-      const muCapKNm = computeWallFlexuralCapacityKNm({
-        Lw_mm,
-        tw_mm,
-        fck,
-        fy,
-        Pu_kN: demand.Pu_kN,
-        coverMm,
-        rhoVertRatio: vert.rhoPct / 100,
-        beLengthMm,
-        beSteelAreaEachMm2: beAsEach,
-      });
-      flexureRatio = muCapKNm > 1 ? Math.abs(demand.Mu_kNm) / muCapKNm : demand.Mu_kNm > 1 ? 9.99 : 0;
-
       const puCapMaxKN = (0.45 * fck * tw_mm * Lw_mm) / 1000;
-      axialStressRatio = demand.Pu_kN > 0 ? demand.Pu_kN / Math.max(1, puCapMaxKN) : 0;
+      let worstFlexRatio = 0;
+      let worstFlexDemand = demand;
+      let muCapKNm = 0;
+      let worstAxialRatio = 0;
+      for (const dCand of allDemands) {
+        const capCand = computeWallFlexuralCapacityKNm({
+          Lw_mm,
+          tw_mm,
+          fck,
+          fy,
+          Pu_kN: dCand.Pu_kN,
+          coverMm,
+          rhoVertRatio: vert.rhoPct / 100,
+          beLengthMm,
+          beSteelAreaEachMm2: beAsEach,
+        });
+        const rFlex = capCand > 1 ? Math.abs(dCand.Mu_kNm) / capCand : dCand.Mu_kNm > 1 ? 9.99 : 0;
+        if (rFlex >= worstFlexRatio) {
+          worstFlexRatio = rFlex;
+          worstFlexDemand = dCand;
+          muCapKNm = capCand;
+        }
+        const rAx = dCand.Pu_kN > 0 ? dCand.Pu_kN / Math.max(1, puCapMaxKN) : 0;
+        if (rAx > worstAxialRatio) worstAxialRatio = rAx;
+      }
+      flexureRatio = worstFlexRatio;
+      axialStressRatio = worstAxialRatio;
 
       unityRatio = Math.max(shearRatio, flexureRatio, axialStressRatio, thicknessOk ? 0 : 150 / Math.max(1, tw_mm));
 
       if (shearRatio === unityRatio) governingCheck = shearStressOk ? 'Shear (IS 13920 Cl. 10.2)' : 'Max Shear Stress (IS 456 T20)';
-      else if (flexureRatio === unityRatio) governingCheck = 'Axial-Flexure (IS 13920 Cl. 10.3)';
+      else if (flexureRatio === unityRatio) governingCheck = `Axial-Flexure (IS 13920 Cl. 10.3 · ${worstFlexDemand.governingComboName})`;
       else if (axialStressRatio === unityRatio) governingCheck = 'Axial Compression Limit';
       else governingCheck = 'Min Thickness (IS 13920 Cl. 10.1.2)';
 

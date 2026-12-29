@@ -10,8 +10,73 @@ import type {
   BimRevisionSnapshot,
   BimValidationResult,
   BimValidationRule,
+  Vec3,
 } from './types';
 import { generateIfcGlobalId } from './modelBuilder';
+
+function segDist3D(a1: Vec3, a2: Vec3, b1: Vec3, b2: Vec3): number {
+  const ux = a2.x - a1.x, uy = a2.y - a1.y, uz = a2.z - a1.z;
+  const vx = b2.x - b1.x, vy = b2.y - b1.y, vz = b2.z - b1.z;
+  const wx = a1.x - b1.x, wy = a1.y - b1.y, wz = a1.z - b1.z;
+  const a = ux * ux + uy * uy + uz * uz;
+  const b = ux * vx + uy * vy + uz * vz;
+  const c = vx * vx + vy * vy + vz * vz;
+  const d = ux * wx + uy * wy + uz * wz;
+  const e = vx * wx + vy * wy + vz * wz;
+  const D = a * c - b * b;
+  let sc: number, sN: number, sD = D;
+  let tc: number, tN: number, tD = D;
+  if (D < 1e-8) {
+    sN = 0; sD = 1; tN = e; tD = c;
+  } else {
+    sN = b * e - c * d;
+    tN = a * e - b * d;
+    if (sN < 0) { sN = 0; tN = e; tD = c; }
+    else if (sN > sD) { sN = sD; tN = e + b; tD = c; }
+  }
+  if (tN < 0) {
+    tN = 0;
+    if (-d < 0) sN = 0;
+    else if (-d > a) sN = sD;
+    else { sN = -d; sD = a; }
+  } else if (tN > tD) {
+    tN = tD;
+    if (-d + b < 0) sN = 0;
+    else if (-d + b > a) sN = sD;
+    else { sN = -d + b; sD = a; }
+  }
+  sc = Math.abs(sN) < 1e-8 ? 0 : sN / sD;
+  tc = Math.abs(tN) < 1e-8 ? 0 : tN / tD;
+  return Math.hypot(wx + sc * ux - tc * vx, wy + sc * uy - tc * vy, wz + sc * uz - tc * vz);
+}
+
+function getLinearEndpointsAndRadius(el: BimElement): { p1: Vec3; p2: Vec3; r: number } | null {
+  if (el.geomType === 'mepSegment' && el.start && el.end) {
+    const r = el.category === 'IfcPipeSegment' ? (el.mepDiameter ?? 0.1) * 0.5 : Math.max(el.mepWidth ?? 0.3, el.mepHeight ?? 0.2) * 0.5;
+    return { p1: el.start, p2: el.end, r };
+  }
+  if (el.geomType === 'extrudedMember' && el.start && el.end) {
+    const r = Math.max(el.profile?.width ?? 0.2, el.profile?.depth ?? 0.2) * 0.5;
+    return { p1: el.start, p2: el.end, r };
+  }
+  return null;
+}
+
+function shareMemberJoint(a: BimElement, b: BimElement): boolean {
+  const ptsA = [a.start, a.end].filter((p): p is Vec3 => Boolean(p));
+  const ptsB = [b.start, b.end].filter((p): p is Vec3 => Boolean(p));
+  for (const pa of ptsA) {
+    for (const pb of ptsB) {
+      if (Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) < 0.25) return true;
+    }
+  }
+  // Slab / wall structural bearing contact check at edge/top/bottom
+  if (a.category === 'IfcSlab' || b.category === 'IfcSlab' || a.category === 'IfcWall' || b.category === 'IfcWall') {
+    const ovY = Math.min(a.bbox.max.y, b.bbox.max.y) - Math.max(a.bbox.min.y, b.bbox.min.y);
+    if (ovY <= 0.35) return true;
+  }
+  return false;
+}
 
 function boxOverlap(a: Aabb3, b: Aabb3, clearanceM: number): { box: Aabb3; dx: number; dy: number; dz: number } | null {
   const minX = Math.max(a.min.x - clearanceM, b.min.x);
@@ -66,32 +131,104 @@ export function detectClashes(
         // Adjacent slabs sharing an edge shouldn't trigger clashes
       }
 
-      // Skip connected structural beam/column/brace/slab/shear-wall joints by default (handled by connection detailing)
+      // Skip connected structural joints by default, while still catching disconnected mid-span intersections
       if (
         !includeStruct &&
         a.discipline === 'Structural' &&
         b.discipline === 'Structural' &&
         (a.category === 'IfcBeam' || a.category === 'IfcColumn' || a.category === 'IfcMember' || a.category === 'IfcSlab' || a.category === 'IfcWall') &&
-        (b.category === 'IfcBeam' || b.category === 'IfcColumn' || b.category === 'IfcMember' || b.category === 'IfcSlab' || b.category === 'IfcWall')
+        (b.category === 'IfcBeam' || b.category === 'IfcColumn' || b.category === 'IfcMember' || b.category === 'IfcSlab' || b.category === 'IfcWall') &&
+        shareMemberJoint(a, b)
       ) {
         continue;
       }
 
-      // Skip column <-> footing / pile direct contact at y=0 base (expected bearing)
+      // Skip connected wall-to-wall corner / T junctions
       if (
-        (a.category === 'IfcColumn' && (b.category === 'IfcFooting' || b.category === 'IfcPile')) ||
-        ((a.category === 'IfcFooting' || a.category === 'IfcPile') && b.category === 'IfcColumn')
+        (a.category === 'IfcWall' || a.category === 'IfcCurtainWall') &&
+        (b.category === 'IfcWall' || b.category === 'IfcCurtainWall') &&
+        a.wallStart && a.wallEnd && b.wallStart && b.wallEnd
       ) {
-        const col = a.category === 'IfcColumn' ? a : b;
-        const ftg = a.category === 'IfcFooting' || a.category === 'IfcPile' ? a : b;
-        if (Math.abs(col.bbox.min.y - ftg.bbox.max.y) < 0.05) continue;
+        const wPtsA = [a.wallStart, a.wallEnd];
+        const wPtsB = [b.wallStart, b.wallEnd];
+        const sharesCorner = wPtsA.some((pa) => wPtsB.some((pb) => Math.hypot(pa.x - pb.x, pa.z - pb.z) < 0.3));
+        if (sharesCorner) continue;
       }
 
-      const ov = boxOverlap(a.bbox, b.bbox, clearanceM);
+      // Skip intentional infill wall <-> column / plinth beam / roof bearing contact when !includeStruct
+      if (!includeStruct) {
+        const isWallA = a.category === 'IfcWall' || a.category === 'IfcCurtainWall';
+        const isWallB = b.category === 'IfcWall' || b.category === 'IfcCurtainWall';
+        if ((isWallA && (b.category === 'IfcColumn' || b.category === 'IfcMember')) || (isWallB && (a.category === 'IfcColumn' || a.category === 'IfcMember'))) {
+          const wall = isWallA ? a : b;
+          const mem = isWallA ? b : a;
+          const memSpan = mem.category === 'IfcMember'
+            ? Math.max(mem.profile?.width ?? 0.2, mem.profile?.depth ?? 0.2)
+            : Math.max(mem.bbox.max.x - mem.bbox.min.x, mem.bbox.max.z - mem.bbox.min.z);
+          if ((wall.wallThickness ?? 0.25) <= memSpan + 0.15) continue;
+        }
+        if ((isWallA && b.category === 'IfcBeam') || (isWallB && a.category === 'IfcBeam')) {
+          const ovY = Math.min(a.bbox.max.y, b.bbox.max.y) - Math.max(a.bbox.min.y, b.bbox.min.y);
+          if (ovY <= 0.45) continue;
+        }
+        if (
+          ((a.category === 'IfcBeam' || a.category === 'IfcMember') && b.category === 'IfcRoof') ||
+          ((b.category === 'IfcBeam' || b.category === 'IfcMember') && a.category === 'IfcRoof')
+        ) {
+          const ovY = Math.min(a.bbox.max.y, b.bbox.max.y) - Math.max(a.bbox.min.y, b.bbox.min.y);
+          if (ovY <= 0.45) continue;
+        }
+      }
+
+      // Skip intentional same-system MEP tee junctions (vertical riser <-> horizontal main, or duct <-> air terminal)
+      if (a.discipline === 'MEP' && b.discipline === 'MEP') {
+        const isDuctTerm =
+          (a.category === 'IfcDuctSegment' && b.category === 'IfcAirTerminal') ||
+          (b.category === 'IfcDuctSegment' && a.category === 'IfcAirTerminal');
+        if (isDuctTerm) continue;
+        if (a.category === b.category && a.start && a.end && b.start && b.end) {
+          const aVert = Math.abs(a.end.y - a.start.y) > Math.hypot(a.end.x - a.start.x, a.end.z - a.start.z);
+          const bVert = Math.abs(b.end.y - b.start.y) > Math.hypot(b.end.x - b.start.x, b.end.z - b.start.z);
+          if (aVert !== bVert) continue;
+        }
+      }
+
+      // Skip column / brace-end <-> footing / pile direct contact at y=0 base (expected bearing)
+      if (
+        ((a.category === 'IfcColumn' || a.category === 'IfcMember') && (b.category === 'IfcFooting' || b.category === 'IfcPile')) ||
+        ((a.category === 'IfcFooting' || a.category === 'IfcPile') && (b.category === 'IfcColumn' || b.category === 'IfcMember'))
+      ) {
+        const col = a.category === 'IfcColumn' || a.category === 'IfcMember' ? a : b;
+        const ftg = a.category === 'IfcFooting' || a.category === 'IfcPile' ? a : b;
+        const endY = col.category === 'IfcMember' && col.start && col.end ? Math.min(col.start.y, col.end.y) : col.bbox.min.y;
+        if (Math.abs(endY - ftg.bbox.max.y) < 0.15) continue;
+      }
+
+      const rawOv = boxOverlap(a.bbox, b.bbox, 0);
+      const ov = rawOv || (clearanceM > 0 ? boxOverlap(a.bbox, b.bbox, clearanceM) : null);
       if (!ov) continue;
 
+      // Exact segment-to-segment distance filter prevents false-positive AABB clashes on skew pipes/braces
+      const linA = getLinearEndpointsAndRadius(a);
+      const linB = getLinearEndpointsAndRadius(b);
+      if (linA && linB) {
+        const segD = segDist3D(linA.p1, linA.p2, linB.p1, linB.p2);
+        const rawPen = linA.r + linB.r - segD;
+        if (rawPen <= -clearanceM) continue;
+        if (rawPen < tolM && (clearanceM <= 0 || rawPen < -1e-4)) continue;
+      }
+
       const minPen = Math.min(ov.dx, ov.dy, ov.dz);
-      if (minPen < tolM) continue;
+      const isClearance = rawOv === null && clearanceM > 0;
+      if (!isClearance && minPen < tolM) continue;
+      if (isClearance) {
+        // Compute true gap between AABBs; ignore flush touching (gap ~ 0)
+        const gx = Math.max(0, a.bbox.min.x - b.bbox.max.x, b.bbox.min.x - a.bbox.max.x);
+        const gy = Math.max(0, a.bbox.min.y - b.bbox.max.y, b.bbox.min.y - a.bbox.max.y);
+        const gz = Math.max(0, a.bbox.min.z - b.bbox.max.z, b.bbox.min.z - a.bbox.max.z);
+        const actualGap = Math.hypot(gx, gy, gz);
+        if (actualGap <= 1e-4 || actualGap > clearanceM + 1e-4) continue;
+      }
 
       // Ignore wall-slab resting flush contact (small vertical seat overlap)
       if (
@@ -101,11 +238,23 @@ export function detectClashes(
         if (ov.dy < 0.25 && minPen === ov.dy) continue;
       }
 
-      const penMm = Math.round(minPen * 1000);
+      const penMm = isClearance
+        ? Math.round(Math.max(0, clearanceM - Math.hypot(Math.max(0, a.bbox.min.x - b.bbox.max.x, b.bbox.min.x - a.bbox.max.x), Math.max(0, a.bbox.min.y - b.bbox.max.y, b.bbox.min.y - a.bbox.max.y), Math.max(0, a.bbox.min.z - b.bbox.max.z, b.bbox.min.z - a.bbox.max.z))) * 1000)
+        : Math.round(minPen * 1000);
       const vol = ov.dx * ov.dy * ov.dz;
-      const isClearance = clearanceM > 0 && boxOverlap(a.bbox, b.bbox, 0) === null;
+      // Vertical MEP riser penetrating a horizontal floor slab requires a fire-stop sleeve (Minor coordination item, not Critical hard clash)
+      const isVerticalRiserSlabSleeve = (() => {
+        if (includeStruct || isClearance) return false;
+        const mep = a.discipline === 'MEP' && b.category === 'IfcSlab' ? a : b.discipline === 'MEP' && a.category === 'IfcSlab' ? b : null;
+        const slab = a.category === 'IfcSlab' ? a : b.category === 'IfcSlab' ? b : null;
+        if (!mep || !slab || !mep.start || !mep.end) return false;
+        const dy = Math.abs(mep.end.y - mep.start.y);
+        const horiz = Math.hypot(mep.end.x - mep.start.x, mep.end.z - mep.start.z);
+        const slabThk = slab.bbox.max.y - slab.bbox.min.y;
+        return dy >= 1.5 && dy > 3 * horiz && slabThk <= 0.35;
+      })();
       const severity: BimClash['severity'] =
-        isClearance ? 'Minor' : penMm >= 100 ? 'Critical' : penMm >= 40 ? 'Major' : 'Minor';
+        isClearance || isVerticalRiserSlabSleeve ? 'Minor' : penMm >= 100 ? 'Critical' : penMm >= 40 ? 'Major' : 'Minor';
 
       clashes.push({
         id: `CLASH_${clashes.length + 1}`,
@@ -370,7 +519,17 @@ export function runIdsValidation(
           const floorArea = el.quantities.areaM2 ?? 0;
           if (floorArea <= 0) { ok = true; break; }
           const winArea = elements
-            .filter((x) => (x.category === 'IfcWindow' || x.category === 'IfcCurtainWall') && Math.abs(x.storeyElevation - el.storeyElevation) < 0.5)
+            .filter((x) => {
+              if (x.category !== 'IfcWindow' && x.category !== 'IfcCurtainWall') return false;
+              if (Math.abs(x.storeyElevation - el.storeyElevation) >= 0.5) return false;
+              const pad = 1.0;
+              return (
+                x.centroid.x >= el.bbox.min.x - pad &&
+                x.centroid.x <= el.bbox.max.x + pad &&
+                x.centroid.z >= el.bbox.min.z - pad &&
+                x.centroid.z <= el.bbox.max.z + pad
+              );
+            })
             .reduce((s, x) => s + (x.quantities.areaM2 ?? 0), 0);
           ok = winArea / floorArea >= 0.1;
           break;
@@ -410,10 +569,14 @@ export function runIdsValidation(
   });
 }
 
+let issueSeqCounter = 0;
+
 export function createIssueFromClash(clash: BimClash): BimIssue {
+  issueSeqCounter++;
+  const uniq = `${Date.now().toString(36).slice(-4)}_${issueSeqCounter.toString(36)}`.toUpperCase();
   return {
-    id: `ISS_${Date.now().toString(36).slice(-5).toUpperCase()}`,
-    guid: generateIfcGlobalId(`ISSUE:${clash.id}:${Date.now()}`),
+    id: `ISS_${uniq}`,
+    guid: generateIfcGlobalId(`ISSUE:${clash.id}:${Date.now()}:${issueSeqCounter}`),
     title: `${clash.severity} Clash: ${clash.pairLabel} (${clash.penetrationDepthMm}mm)`,
     description: `${clash.elementAName} intersects ${clash.elementBName} with ${clash.penetrationDepthMm} mm overlap (${clash.overlapVolumeM3} m³).`,
     status: 'Open',

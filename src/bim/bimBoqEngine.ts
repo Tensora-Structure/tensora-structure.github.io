@@ -1,6 +1,6 @@
 import type { BBSRecord } from '../lib/projectReportEngine';
 import { getIS1786UnitWeightKgM } from '../lib/projectReportEngine';
-import type { BimCategory, BimModel } from './types';
+import type { BimCategory, BimElement, BimModel } from './types';
 
 export interface BimBoqRates {
   concreteRate: number;        // INR / m³
@@ -103,8 +103,10 @@ export function buildBimBoqReport(
   let mepPipeLengthM = 0;
   let mepDuctLengthM = 0;
   let mepTrayLengthM = 0;
+  let mepAirTerminalCount = 0;
   let mepHangersCount = 0;
   let mepFlangesCount = 0;
+  let nonBbsConcreteRebarKg = 0;
   let archExtraCostINR = 0;
   let metalRoofAreaM2 = 0;
   let metalRoofCostINR = 0;
@@ -118,43 +120,50 @@ export function buildBimBoqReport(
     const wt = el.quantities.weightKg || 0;
 
     if (el.materialType === 'Concrete') {
-      const bucket = concreteBuckets.get(el.category) || {
-        count: 0,
-        netVolM3: 0,
-        formworkAreaM2: 0,
-      };
-      bucket.count++;
-      bucket.netVolM3 += vol;
-      // Approximate shuttering/formwork area from BIM quantities
-      if (el.category === 'IfcSlab') {
-        bucket.formworkAreaM2 += area;
-      } else if (el.category === 'IfcColumn') {
-        bucket.formworkAreaM2 += area;
-      } else if (el.category === 'IfcBeam') {
-        // 3-sided beam shuttering (soffit + 2 sides, excluding top face under slab)
-        const w = el.profile?.width ?? 0;
-        const d = el.profile?.depth ?? 0;
-        if (w > 0 && d > 0 && len > 0) {
-          bucket.formworkAreaM2 += (w + 2 * d) * len;
-        } else if (w > 0 && d > 0) {
-          bucket.formworkAreaM2 += area * ((w + 2 * d) / (2 * (w + d)));
-        } else {
-          bucket.formworkAreaM2 += area * 0.75;
+      const overlapsModeledSlab =
+        el.category === 'IfcRoof' && Boolean(el.propertySets?.some((ps) => ps.properties.OverlapsModeledSlab === true));
+      if (!overlapsModeledSlab) {
+        const bucket = concreteBuckets.get(el.category) || {
+          count: 0,
+          netVolM3: 0,
+          formworkAreaM2: 0,
+        };
+        bucket.count++;
+        bucket.netVolM3 += vol;
+        // Approximate shuttering/formwork area from BIM quantities
+        if (el.category === 'IfcSlab' || el.category === 'IfcRoof') {
+          bucket.formworkAreaM2 += area;
+        } else if (el.category === 'IfcColumn') {
+          bucket.formworkAreaM2 += area;
+        } else if (el.category === 'IfcBeam') {
+          // 3-sided beam shuttering (soffit + 2 sides, excluding top face under slab)
+          const w = el.profile?.width ?? 0;
+          const d = el.profile?.depth ?? 0;
+          if (w > 0 && d > 0 && len > 0) {
+            bucket.formworkAreaM2 += (w + 2 * d) * len;
+          } else if (w > 0 && d > 0) {
+            bucket.formworkAreaM2 += area * ((w + 2 * d) / (2 * (w + d)));
+          } else {
+            bucket.formworkAreaM2 += area * 0.75;
+          }
+        } else if (el.category === 'IfcFooting') {
+          if (el.boxSize && el.boxSize.x > 0 && el.boxSize.y > 0 && el.boxSize.z > 0) {
+            const p = el.quantities.perimeterM ?? 2 * (el.boxSize.x + el.boxSize.z);
+            bucket.formworkAreaM2 += p * el.boxSize.y;
+          } else {
+            const p = el.quantities.perimeterM ?? (4 * Math.sqrt(Math.max(0.1, area)));
+            const d = vol / Math.max(0.1, area);
+            bucket.formworkAreaM2 += p * d;
+          }
+        } else if (el.category === 'IfcWall' || el.category === 'IfcStair') {
+          bucket.formworkAreaM2 += area * 2;
         }
-      } else if (el.category === 'IfcFooting') {
-        if (el.boxSize && el.boxSize.x > 0 && el.boxSize.y > 0 && el.boxSize.z > 0) {
-          const p = el.quantities.perimeterM ?? 2 * (el.boxSize.x + el.boxSize.z);
-          bucket.formworkAreaM2 += p * el.boxSize.y;
-        } else {
-          const p = el.quantities.perimeterM ?? (4 * Math.sqrt(Math.max(0.1, area)));
-          const d = vol / Math.max(0.1, area);
-          bucket.formworkAreaM2 += p * d;
+        concreteBuckets.set(el.category, bucket);
+        bimEstRebarKg += el.fabrication?.rebarKg ?? 0;
+        if (!(el as BimElement & { isExactRebar?: boolean }).isExactRebar && (el.fabrication?.rebarKg ?? 0) > 0) {
+          nonBbsConcreteRebarKg += el.fabrication?.rebarKg ?? 0;
         }
-      } else if (el.category === 'IfcWall' || el.category === 'IfcStair') {
-        bucket.formworkAreaM2 += area * 2;
       }
-      concreteBuckets.set(el.category, bucket);
-      bimEstRebarKg += el.fabrication?.rebarKg ?? 0;
     } else if (el.materialType === 'Steel' && el.category === 'IfcRoof') {
       metalRoofAreaM2 += area;
       metalRoofCostINR += el.estimatedCostINR ?? area * 1800;
@@ -177,6 +186,7 @@ export function buildBimBoqReport(
     if (el.category === 'IfcPipeSegment') mepPipeLengthM += len;
     if (el.category === 'IfcDuctSegment') mepDuctLengthM += len;
     if (el.category === 'IfcCableCarrierSegment') mepTrayLengthM += len;
+    if (el.category === 'IfcAirTerminal') mepAirTerminalCount++;
     if (el.fabrication?.hangerCount) mepHangersCount += el.fabrication.hangerCount;
     if (el.fabrication?.flangeCount) mepFlangesCount += el.fabrication.flangeCount;
   }
@@ -208,6 +218,13 @@ export function buildBimBoqReport(
       cur.len += r.totalLength;
       cur.wt += r.totalWeight;
       rebarByDiaMap.set(r.dia, cur);
+    }
+    if (nonBbsConcreteRebarKg > 0) {
+      const u12 = getIS1786UnitWeightKgM(12);
+      const cur12 = rebarByDiaMap.get(12) || { len: 0, wt: 0 };
+      cur12.len += nonBbsConcreteRebarKg / u12;
+      cur12.wt += nonBbsConcreteRebarKg;
+      rebarByDiaMap.set(12, cur12);
     }
   } else if (bimEstRebarKg > 0) {
     const u12 = getIS1786UnitWeightKgM(12);
@@ -389,6 +406,20 @@ export function buildBimBoqReport(
       grossQty: Number(mepTrayLengthM.toFixed(2)),
       rateINR: 950,
       amountINR: Math.round(mepTrayLengthM * 950),
+      source: 'BIM-Model',
+    });
+  }
+  if (mepAirTerminalCount > 0) {
+    items.push({
+      code: 'MEP-AT',
+      discipline: 'MEP',
+      description: `HVAC Air Terminals / Diffusers (${mepAirTerminalCount} Nos)`,
+      unit: 'Nos',
+      netQty: mepAirTerminalCount,
+      wastagePct: 0,
+      grossQty: mepAirTerminalCount,
+      rateINR: 2800,
+      amountINR: mepAirTerminalCount * 2800,
       source: 'BIM-Model',
     });
   }

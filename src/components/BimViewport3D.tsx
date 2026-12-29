@@ -430,8 +430,18 @@ export default function BimViewport3D({
       ndc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       if (!activeCamRef.current) return null;
       raycaster.setFromCamera(ndc, activeCamRef.current);
-      const hits = raycaster.intersectObjects(pickablesRef.current, false);
+      const rawHits = raycaster.intersectObjects(pickablesRef.current, true);
+      const planes = clipPlanesRef.current;
+      const hits = planes.length > 0
+        ? rawHits.filter((h) => planes.every((pl) => pl.distanceToPoint(h.point) >= -1e-4))
+        : rawHits;
       return { hits, ray: raycaster.ray, rect };
+    };
+
+    const resolvePickMesh = (obj: THREE.Object3D | null): THREE.Mesh | null => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur && !cur.userData?.bimId) cur = cur.parent;
+      return cur ? (cur as THREE.Mesh) : null;
     };
 
     const onPointerDown = (ev: PointerEvent) => {
@@ -442,7 +452,7 @@ export default function BimViewport3D({
       const res = getPointerHit(ev);
       if (!res) return;
       const first = res.hits[0];
-      const nextMesh = first ? (first.object as THREE.Mesh) : null;
+      const nextMesh = first ? resolvePickMesh(first.object) : null;
       if (hoveredMeshRef.current && hoveredMeshRef.current !== nextMesh) {
         const oldMat = hoveredMeshRef.current.material as THREE.MeshStandardMaterial;
         if (hoveredMeshRef.current.userData.bimId !== hoveredMeshRef.current.userData.selectedId) {
@@ -490,7 +500,8 @@ export default function BimViewport3D({
       }
 
       if (res.hits.length > 0) {
-        const bimId = (res.hits[0].object as THREE.Mesh).userData.bimId as string | undefined;
+        const picked = resolvePickMesh(res.hits[0].object);
+        const bimId = picked?.userData.bimId as string | undefined;
         onSelectRef.current(bimId || null);
       } else {
         onSelectRef.current(null);
@@ -521,6 +532,10 @@ export default function BimViewport3D({
       disposeGroup(levelsGroup);
       controls.dispose();
       renderer.dispose();
+      renderer.forceContextLoss?.();
+      if (renderer.domElement.parentElement === container) {
+        container.removeChild(renderer.domElement);
+      }
       if (cameraApiRef) cameraApiRef.current = null;
       if (screenshotApiRef) screenshotApiRef.current = null;
       if (exportModelRef) exportModelRef.current = null;
@@ -721,6 +736,7 @@ export default function BimViewport3D({
         group.add(subMesh);
       }
       model.storeys.forEach((st, idx) => {
+        if (hiddenElementIds.has(st.id)) return;
         if (st.elementIds.length > 0 && st.elementIds.every((id) => hiddenElementIds.has(id))) return;
         const h = Math.max(2.4, st.height || 3.2);
         const geo = new THREE.BoxGeometry(spanX, h - 0.04, spanZ);
@@ -1326,7 +1342,7 @@ export default function BimViewport3D({
         const len = Math.max(2.0, el.pileLength ?? 8.0);
         const geom = new THREE.CylinderGeometry(d * 0.5, d * 0.5, len, 18);
         mesh = new THREE.Mesh(geom, mat);
-        mesh.position.set(el.pileCenter.x, -len * 0.5 + explodeY, el.pileCenter.z);
+        mesh.position.set(el.pileCenter.x, el.storeyElevation - len * 0.5 + explodeY, el.pileCenter.z);
         addEdgeOverlay(geom, mesh, '#451a03', 0.45);
       } else if (el.geomType === 'mepSegment' && el.start && el.end) {
         const { ex, ey, ez, len } = buildMemberBasis(el.start, el.end, 0);
@@ -1485,14 +1501,16 @@ export default function BimViewport3D({
     }
   }, [measurePoints]);
 
-  // Handle view preset & fit requests
+  // Handle view preset & fit requests (only re-run on explicit presetRequest, NOT on every bbox edit)
+  const modelBboxRef = useRef(model.bbox);
+  modelBboxRef.current = model.bbox;
   useEffect(() => {
     if (!presetRequest) return;
     const cam = activeCamRef.current;
     const ctl = controlsRef.current;
     if (!cam || !ctl) return;
 
-    const bb = model.bbox;
+    const bb = modelBboxRef.current;
     const center = new THREE.Vector3(
       (bb.min.x + bb.max.x) * 0.5,
       (bb.min.y + bb.max.y) * 0.5,
@@ -1528,10 +1546,11 @@ export default function BimViewport3D({
       cam.right = (frustumH * asp) / 2;
       cam.top = frustumH / 2;
       cam.bottom = -frustumH / 2;
+      cam.zoom = 1;
       cam.updateProjectionMatrix();
     }
     ctl.update();
-  }, [presetRequest, model.bbox]);
+  }, [presetRequest]);
 
   // Handle focus on element / clash / BCF viewpoint
   useEffect(() => {
@@ -1547,6 +1566,17 @@ export default function BimViewport3D({
       if (dir.lengthSq() < 1e-4) dir.set(1, 0.7, 1).normalize();
       const dist = Math.max(4, (focusRequest.radius ?? 2.5) * 3.2);
       cam.position.copy(target).addScaledVector(dir, dist);
+    }
+    if (cam instanceof THREE.OrthographicCamera) {
+      const container = containerRef.current;
+      const asp = container ? Math.max(100, container.clientWidth) / Math.max(100, container.clientHeight) : 1.5;
+      const frustumH = Math.max(4, (focusRequest.radius ?? 2.5) * 3.2);
+      cam.left = (-frustumH * asp) / 2;
+      cam.right = (frustumH * asp) / 2;
+      cam.top = frustumH / 2;
+      cam.bottom = -frustumH / 2;
+      cam.zoom = 1;
+      cam.updateProjectionMatrix();
     }
     ctl.target.copy(target);
     ctl.update();

@@ -387,8 +387,8 @@ export function generateLateralCoreAndOutriggers(params: {
       const aDiag = (tLocalM * Math.pow(Ld, 3)) / (4 * (1 + nuConc) * bay.bayLenM * bay.storyHM);
       const sideM = Math.sqrt(Math.max(0.04, aDiag));
       // Preserve exact physical shear-wall self-weight (t_w * B * H * 25 kN/m³) split over 2 diagonals
-      const eqUnitWeight = Math.min(25, (tLocalM * bay.bayLenM * bay.storyHM * 25.0) / Math.max(0.1, 2 * Ld * aDiag));
-      const tag = `${Math.round(sideM * 1000)}_${Math.round(eqUnitWeight * 10)}`;
+      const eqUnitWeight = (tLocalM * bay.bayLenM * bay.storyHM * 25.0) / Math.max(0.1, 2 * Ld * aDiag);
+      const tag = `${Math.round(sideM * 1000)}_${Math.round(tLocalM * 1000)}_${Math.round(eqUnitWeight * 10)}_M${Math.round(swFck)}`;
       let secId = swSectionCache.get(tag);
       if (!secId) {
         const wMat = swWallMatBase(eqUnitWeight, tag);

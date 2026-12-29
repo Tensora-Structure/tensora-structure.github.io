@@ -151,7 +151,7 @@ export function exportToIFC4(model: BimModel): string {
     }
     if (shape === 'HollowRect') {
       const t = Math.max(0.002, Math.min(Math.min(w, d) * 0.45, prof?.wallThickness ?? 0.008));
-      return add(`IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(t)},$,$)`);
+      return add(`IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#${axis2},${fmt(w)},${fmt(d)},${fmt(t)},$,$)`);
     }
     if (shape === 'I-Shape') {
       const tw = Math.max(0.003, prof?.webThickness ?? w * 0.08);
@@ -164,13 +164,15 @@ export function exportToIFC4(model: BimModel): string {
     if (shape === 'Channel') {
       const tw = Math.max(0.003, prof?.webThickness ?? w * 0.08);
       const tf = Math.max(0.004, prof?.flangeThickness ?? d * 0.08);
-      return add(`IFCCSHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(tw)},${fmt(tf)},$)`);
+      // IFC4 IfcUShapeProfileDef (10 attrs): Depth, FlangeWidth, WebThickness, FlangeThickness, FilletRadius, EdgeRadius, FlangeSlope
+      return add(`IFCUSHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(tw)},${fmt(tf)},$,$,$)`);
     }
     if (shape === 'Angle') {
       const t = Math.max(0.003, prof?.wallThickness ?? Math.min(w, d) * 0.1);
-      return add(`IFCLSHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(t)},$,$,$,$,$)`);
+      // IFC4 IfcLShapeProfileDef (9 attrs): Depth, Width, Thickness, FilletRadius, EdgeRadius, LegSlope
+      return add(`IFCLSHAPEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)},${fmt(t)},$,$,$)`);
     }
-    return add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${axis2},${fmt(d)},${fmt(w)})`);
+    return add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${axis2},${fmt(w)},${fmt(d)})`);
   };
 
   const attachPsets = (elemIfc: number, el: BimElement) => {
@@ -196,15 +198,53 @@ export function exportToIFC4(model: BimModel): string {
   };
 
   const elementIfcByBimId = new Map<string, number>();
-  const pendingOpenings: Array<{ el: BimElement; elemIfc: number; placementId: number; pds: number }> = [];
+  const storeySpaceIfcIds = new Map<string, number[]>();
+  const pendingOpenings: Array<{ el: BimElement; elemIfc: number; placementAxisId: number; solidId: number }> = [];
 
   for (const el of model.elements) {
     const storeyElev = model.storeys.find((s) => s.id === el.storeyId)?.elevation ?? 0;
     const parentPl = storeyPlacementIds.get(el.storeyId) ?? bldgPl;
     let placementId = 0;
     let shapeRepId = 0;
+    let openingAxisId = 0;
+    let openingSolidId = 0;
 
     if (el.geomType === 'extrudedMember' && el.start && el.end) {
+      const sIfc = toIfcZUp(el.start);
+      const eIfc = toIfcZUp(el.end);
+      const dx = eIfc[0] - sIfc[0];
+      const dy = eIfc[1] - sIfc[1];
+      const dz = eIfc[2] - sIfc[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 1e-4) continue;
+      const ez = norm3([dx, dy, dz]);
+      const refUp: [number, number, number] = Math.abs(ez[2]) < 0.92 ? [0, 0, 1] : [1, 0, 0];
+      const ex0 = norm3(cross3(refUp, ez));
+      const ey0 = norm3(cross3(ez, ex0));
+      const rollRad = ((el.rollAngleDeg || 0) * Math.PI) / 180;
+      const cR = Math.cos(rollRad);
+      const sR = Math.sin(rollRad);
+      const ex = norm3([
+        ex0[0] * cR + ey0[0] * sR,
+        ex0[1] * cR + ey0[1] * sR,
+        ex0[2] * cR + ey0[2] * sR,
+      ]);
+      const pLoc = pt3([sIfc[0], sIfc[1], sIfc[2] - storeyElev]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dir3(ez)},#${dir3(ex)})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const prof2 = makeProfile2D(el.profile);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof2},#${worldPlacement},#${dirZ},${fmt(len)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else if (el.geomType === 'pile' && el.pileCenter) {
+      const len = Math.max(0.5, el.pileLength ?? 8.0);
+      const rad = Math.max(0.1, (el.pileDiameter ?? 0.5) * 0.5);
+      const pLoc = pt3([el.pileCenter.x, -el.pileCenter.z, el.bbox.min.y - storeyElev]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirZ},#${dirX})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const prof = add(`IFCCIRCLEPROFILEDEF(.AREA.,$,#${add(`IFCAXIS2PLACEMENT2D(#${pt2(0, 0)},#${add(`IFCDIRECTION((1.,0.))`)})`)},${fmt(rad)})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(len)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else if (el.geomType === 'mepSegment' && el.start && el.end) {
       const sIfc = toIfcZUp(el.start);
       const eIfc = toIfcZUp(el.end);
       const dx = eIfc[0] - sIfc[0];
@@ -218,8 +258,28 @@ export function exportToIFC4(model: BimModel): string {
       const pLoc = pt3([sIfc[0], sIfc[1], sIfc[2] - storeyElev]);
       const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dir3(ez)},#${dir3(ex)})`);
       placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
-      const prof2 = makeProfile2D(el.profile);
-      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof2},#${worldPlacement},#${dirZ},${fmt(len)})`);
+      const profAx = add(`IFCAXIS2PLACEMENT2D(#${pt2(0, 0)},#${add(`IFCDIRECTION((1.,0.))`)})`);
+      const prof =
+        el.category === 'IfcPipeSegment'
+          ? add(`IFCCIRCLEPROFILEDEF(.AREA.,$,#${profAx},${fmt(Math.max(0.02, (el.mepDiameter ?? 0.1) * 0.5))})`)
+          : add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${profAx},${fmt(Math.max(0.05, el.mepWidth ?? 0.3))},${fmt(Math.max(0.05, el.mepHeight ?? 0.2))})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(len)})`);
+      shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
+    } else if (el.geomType === 'roof' && el.boxCenter && el.boxSize && (el.roofStyle === 'gable' || el.roofStyle === 'shed')) {
+      const sx = Math.max(0.2, el.boxSize.x);
+      const sz = Math.max(0.2, el.boxSize.z);
+      const pitchH = Math.max(0.15, el.roofPitchHeight ?? el.boxSize.y);
+      const baseZ = el.bbox.min.y - storeyElev;
+      const pLoc = pt3([el.boxCenter.x - sx * 0.5, -el.boxCenter.z, baseZ]);
+      const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirX},#${add(`IFCDIRECTION((0.,1.,0.))`)})`);
+      placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
+      const pts2d =
+        el.roofStyle === 'gable'
+          ? [pt2(-sz * 0.5, 0), pt2(sz * 0.5, 0), pt2(0, pitchH), pt2(-sz * 0.5, 0)]
+          : [pt2(-sz * 0.5, 0), pt2(sz * 0.5, 0), pt2(sz * 0.5, pitchH), pt2(-sz * 0.5, 0)];
+      const poly = add(`IFCPOLYLINE((${pts2d.map((i) => `#${i}`).join(',')}))`);
+      const prof = add(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#${poly})`);
+      const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(sx)})`);
       shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
     } else if (el.geomType === 'slabPolygon' && el.polygonXZ && el.polygonXZ.length >= 3) {
       const thickness = Math.max(0.05, el.thickness ?? 0.15);
@@ -262,11 +322,13 @@ export function exportToIFC4(model: BimModel): string {
       const t = (el.wallThickness ?? 0.23) + 0.02;
       const pLoc = pt3([ws[0] + ux * u, ws[1] + uy * u, ws[2] + v0 - storeyElev]);
       const axis = add(`IFCAXIS2PLACEMENT3D(#${pLoc},#${dirZ},#${dir3([ux, uy, 0])})`);
+      openingAxisId = axis;
       placementId = add(`IFCLOCALPLACEMENT(#${parentPl},#${axis})`);
       const rectOrg = pt2(0, 0);
       const rectAx = add(`IFCAXIS2PLACEMENT2D(#${rectOrg},#${add(`IFCDIRECTION((1.,0.))`)})`);
       const prof = add(`IFCRECTANGLEPROFILEDEF(.AREA.,$,#${rectAx},${fmt(wOp)},${fmt(t)})`);
       const solid = add(`IFCEXTRUDEDAREASOLID(#${prof},#${worldPlacement},#${dirZ},${fmt(hOp)})`);
+      openingSolidId = solid;
       shapeRepId = add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solid}))`);
     } else {
       const c = el.boxCenter ?? el.centroid;
@@ -343,8 +405,14 @@ export function exportToIFC4(model: BimModel): string {
     }
 
     elementIfcByBimId.set(el.id, elemIfc);
-    const list = storeyElementIfcIds.get(el.storeyId);
-    if (list) list.push(elemIfc);
+    if (el.category === 'IfcSpace') {
+      const spList = storeySpaceIfcIds.get(el.storeyId) || [];
+      spList.push(elemIfc);
+      storeySpaceIfcIds.set(el.storeyId, spList);
+    } else {
+      const list = storeyElementIfcIds.get(el.storeyId);
+      if (list) list.push(elemIfc);
+    }
 
     if (el.materialType !== 'Space') {
       getMatId(el.materialName);
@@ -355,27 +423,42 @@ export function exportToIFC4(model: BimModel): string {
 
     // Defer IFC void + fill relationships so host wall is guaranteed emitted regardless of order
     if ((el.category === 'IfcDoor' || el.category === 'IfcWindow') && el.hostedInWallId) {
-      pendingOpenings.push({ el, elemIfc, placementId, pds });
+      pendingOpenings.push({ el, elemIfc, placementAxisId: openingAxisId, solidId: openingSolidId });
     }
   }
 
-  for (const { el, elemIfc, placementId, pds } of pendingOpenings) {
+  for (const { el, elemIfc, placementAxisId, solidId } of pendingOpenings) {
     const wallIfc = el.hostedInWallId ? elementIfcByBimId.get(el.hostedInWallId) : undefined;
     if (!wallIfc) continue;
+    const parentPl = storeyPlacementIds.get(el.storeyId) ?? bldgPl;
+    // Dedicated placement & shape entities per IfcOpeningElement (never shared with filler Door/Window)
+    const openPlacement = add(`IFCLOCALPLACEMENT(#${parentPl},#${placementAxisId || worldPlacement})`);
+    const openRep = solidId
+      ? add(`IFCSHAPEREPRESENTATION(#${bodyCtx},'Body','SweptSolid',(#${solidId}))`)
+      : 0;
+    const openPds = openRep ? add(`IFCPRODUCTDEFINITIONSHAPE($,$,(#${openRep}))`) : 0;
     const openingIfc = add(
-      `IFCOPENINGELEMENT('${generateIfcGlobalId(`OPEN:${el.globalId}`)}',#${ownerHist},'Opening_${escStep(el.tag || el.id)}',$,$,#${placementId},#${pds},$,.OPENING.)`
+      `IFCOPENINGELEMENT('${generateIfcGlobalId(`OPEN:${el.globalId}`)}',#${ownerHist},'Opening_${escStep(el.tag || el.id)}',$,$,#${openPlacement},${openPds ? `#${openPds}` : '$'},$,.OPENING.)`
     );
     add(`IFCRELVOIDSELEMENT('${generateIfcGlobalId(`VOID:${el.globalId}`)}',#${ownerHist},$,$,#${wallIfc},#${openingIfc})`);
     add(`IFCRELFILLSELEMENT('${generateIfcGlobalId(`FILL:${el.globalId}`)}',#${ownerHist},$,$,#${openingIfc},#${elemIfc})`);
   }
 
-  // Containment relationships per storey
+  // Containment relationships per storey (physical elements only; IfcSpace uses IfcRelAggregates per IFC4 WR31)
   for (const [stId, elIds] of storeyElementIfcIds.entries()) {
     if (elIds.length === 0) continue;
     const stIfc = storeyIfcIds.get(stId);
     if (!stIfc) continue;
     add(
       `IFCRELCONTAINEDINSPATIALSTRUCTURE('${generateIfcGlobalId(`REL_CONT:${stId}`)}',#${ownerHist},$,$,(${elIds.map((i) => `#${i}`).join(',')}),#${stIfc})`
+    );
+  }
+  for (const [stId, spIds] of storeySpaceIfcIds.entries()) {
+    if (spIds.length === 0) continue;
+    const stIfc = storeyIfcIds.get(stId);
+    if (!stIfc) continue;
+    add(
+      `IFCRELAGGREGATES('${generateIfcGlobalId(`REL_SPACE:${stId}`)}',#${ownerHist},$,$,#${stIfc},(${spIds.map((i) => `#${i}`).join(',')}))`
     );
   }
 
@@ -489,12 +572,38 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     });
   }
 
+  // Detect IFC length unit scale to convert all coordinates/dimensions into metres
+  let lengthScale = 1.0;
+  for (const [, ent] of entities) {
+    if (ent.type === 'IFCUNITASSIGNMENT') {
+      const unitRefs = ent.args[0]?.replace(/^\(|\)$/g, '').split(',') ?? [];
+      for (const ur of unitRefs) {
+        const uEnt = entities.get(parseRef(ur.trim()) || 0);
+        if (!uEnt) continue;
+        if (uEnt.type === 'IFCSIUNIT' && (uEnt.args[1] || '').toUpperCase().includes('.LENGTHUNIT.')) {
+          const prefix = (uEnt.args[2] || '').toUpperCase();
+          if (prefix.includes('MILLI')) lengthScale = 0.001;
+          else if (prefix.includes('CENTI')) lengthScale = 0.01;
+          else if (prefix.includes('DECI')) lengthScale = 0.1;
+          else if (prefix.includes('KILO')) lengthScale = 1000;
+          else lengthScale = 1.0;
+        } else if (uEnt.type === 'IFCCONVERSIONBASEDUNIT' && (uEnt.args[1] || '').toUpperCase().includes('.LENGTHUNIT.')) {
+          const uName = unquote(uEnt.args[2]).toLowerCase();
+          if (uName.includes('inch')) lengthScale = 0.0254;
+          else if (uName.includes('foot') || uName.includes('feet')) lengthScale = 0.3048;
+        }
+      }
+      break;
+    }
+  }
+  const sLen = (v: number) => v * lengthScale;
+  // Re-scale resolvePoint2 if defined outside (define wrapper below)
   const resolvePoint3 = (ref: number | null): [number, number, number] => {
     if (!ref) return [0, 0, 0];
     const ent = entities.get(ref);
     if (!ent || ent.type !== 'IFCCARTESIANPOINT') return [0, 0, 0];
     const t = parseNumTuple(ent.args[0]);
-    return [t[0] || 0, t[1] || 0, t[2] || 0];
+    return [sLen(t[0] || 0), sLen(t[1] || 0), sLen(t[2] || 0)];
   };
 
   const resolveDir3 = (ref: number | null, fallback: [number, number, number]): [number, number, number] => {
@@ -592,10 +701,10 @@ export function importFromIFC4(stepText: string): BimImportedResult {
         const vRaw = pEnt.args[2] || '';
         const bm = vRaw.match(/IFCBOOLEAN\(\.(T|F)\.\)/i);
         const nm = vRaw.match(/(?:IFCREAL|IFCINTEGER|IFCLENGTHMEASURE|IFCAREAMEASURE|IFCVOLUMEMEASURE)\(([^)]+)\)/i);
-        const sm = vRaw.match(/\('([^']*)'\)/);
+        const sm = vRaw.match(/\('((?:[^']|'')*)'\)/);
         if (bm) props[k] = bm[1].toUpperCase() === 'T';
         else if (nm) props[k] = parseFloat(nm[1]);
-        else if (sm) props[k] = sm[1];
+        else if (sm) props[k] = sm[1].replace(/''/g, "'");
         else props[k] = vRaw;
       }
       const relList = ent.args[4]?.replace(/^\(|\)$/g, '').split(',') ?? [];
@@ -616,7 +725,7 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       const pl = resolvePlacement(parseRef(ent.args[5]));
       storeys.push({
         name: unquote(ent.args[2]) || 'Storey',
-        elevation: parseNum(ent.args[9], pl.origin[2]),
+        elevation: sLen(parseNum(ent.args[9], pl.origin[2] / Math.max(1e-6, lengthScale))),
       });
     }
   }
@@ -647,7 +756,7 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     const ent = entities.get(ref);
     if (!ent || ent.type !== 'IFCCARTESIANPOINT') return [0, 0];
     const t = parseNumTuple(ent.args[0]);
-    return [t[0] || 0, t[1] || 0];
+    return [sLen(t[0] || 0), sLen(t[1] || 0)];
   };
 
   const resolveAxis2Origin = (ref: number | null): [number, number] => {
@@ -660,6 +769,7 @@ export function importFromIFC4(stepText: string): BimImportedResult {
   const elements: BimElement[] = [];
   const archElements: BimArchElement[] = [];
   const openingsByWallId = new Map<string, NonNullable<BimElement['openings']>>();
+  const openingsWorldInfo = new Map<string, { hostId: string; worldPos: Vec3 }>();
 
   for (const [eid, ent] of entities) {
     const category = categoryMap[ent.type];
@@ -672,7 +782,7 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     const pds = pdsRef ? entities.get(pdsRef) : undefined;
     const elemPsets = psetsByElem.get(eid) || [];
 
-    // Extract extruded area solid if present
+    // Extract all extruded area solids (primary solid defines axis/profile; secondary solids union bbox & sum volume)
     let depth = 3.0;
     let profW = 0.3;
     let profD = 0.3;
@@ -681,7 +791,18 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     let localPolyPts: Array<[number, number]> | null = null;
     let localBounds: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
     let solidFrame: Frame3 = frame;
-    let foundSolid = false;
+    let solidCount = 0;
+    let totalSolidVolume = 0;
+    let bboxMin = { x: Infinity, y: Infinity, z: Infinity };
+    let bboxMax = { x: -Infinity, y: -Infinity, z: -Infinity };
+    const includeWorldPt = (w: Vec3) => {
+      if (w.x < bboxMin.x) bboxMin.x = w.x;
+      if (w.y < bboxMin.y) bboxMin.y = w.y;
+      if (w.z < bboxMin.z) bboxMin.z = w.z;
+      if (w.x > bboxMax.x) bboxMax.x = w.x;
+      if (w.y > bboxMax.y) bboxMax.y = w.y;
+      if (w.z > bboxMax.z) bboxMax.z = w.z;
+    };
 
     const repsRaw = pds?.args[2]?.replace(/^\(|\)$/g, '').split(',') ?? [];
     for (const rStr of repsRaw) {
@@ -691,7 +812,14 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       for (const itStr of itemsRaw) {
         const solid = entities.get(parseRef(itStr.trim()) || 0);
         if (!solid || solid.type !== 'IFCEXTRUDEDAREASOLID') continue;
-        depth = Math.max(0.05, parseNum(solid.args[3], 3.0));
+        const sDepth = Math.max(0.05, sLen(parseNum(solid.args[3], 3.0 / Math.max(1e-6, lengthScale))));
+        let sProfW = 0.3;
+        let sProfD = 0.3;
+        let sProfArea = 0;
+        let sProfShape: BimSectionProfile['shape'] = 'Rectangular';
+        let sLocalPolyPts: Array<[number, number]> | null = null;
+        let sLocalBounds: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
+        let sFrame: Frame3 = frame;
         const posRef = parseRef(solid.args[1]);
         if (posRef) {
           const localPos = resolveAxis3(posRef);
@@ -701,7 +829,7 @@ export function importFromIFC4(stepText: string): BimImportedResult {
               frame.xAxis[1] * d[0] + frame.yAxis[1] * d[1] + frame.zAxis[1] * d[2],
               frame.xAxis[2] * d[0] + frame.yAxis[2] * d[1] + frame.zAxis[2] * d[2],
             ]);
-          solidFrame = {
+          sFrame = {
             origin: transformPoint(frame, localPos.origin),
             xAxis: toWorldDir(localPos.xAxis),
             yAxis: toWorldDir(localPos.yAxis),
@@ -712,69 +840,69 @@ export function importFromIFC4(stepText: string): BimImportedResult {
         if (prof) {
           if (prof.type === 'IFCRECTANGLEPROFILEDEF' || prof.type === 'IFCRECTANGLEHOLLOWPROFILEDEF') {
             const [ox, oy] = resolveAxis2Origin(parseRef(prof.args[2]));
-            profD = Math.max(0.05, parseNum(prof.args[3], 0.3));
-            profW = Math.max(0.05, parseNum(prof.args[4], 0.3));
-            profShape = prof.type === 'IFCRECTANGLEHOLLOWPROFILEDEF' ? 'HollowRect' : 'Rectangular';
-            localBounds = {
-              minX: ox - profD * 0.5,
-              maxX: ox + profD * 0.5,
-              minY: oy - profW * 0.5,
-              maxY: oy + profW * 0.5,
+            sProfW = Math.max(0.05, sLen(parseNum(prof.args[3], 0.3 / Math.max(1e-6, lengthScale))));
+            sProfD = Math.max(0.05, sLen(parseNum(prof.args[4], 0.3 / Math.max(1e-6, lengthScale))));
+            sProfShape = prof.type === 'IFCRECTANGLEHOLLOWPROFILEDEF' ? 'HollowRect' : 'Rectangular';
+            sLocalBounds = {
+              minX: ox - sProfW * 0.5,
+              maxX: ox + sProfW * 0.5,
+              minY: oy - sProfD * 0.5,
+              maxY: oy + sProfD * 0.5,
             };
             if (prof.type === 'IFCRECTANGLEHOLLOWPROFILEDEF') {
-              const t = Math.max(0.002, Math.min(Math.min(profD, profW) * 0.45, parseNum(prof.args[5], 0.008)));
-              profArea = profD * profW - Math.max(0, profD - 2 * t) * Math.max(0, profW - 2 * t);
+              const t = Math.max(0.002, Math.min(Math.min(sProfD, sProfW) * 0.45, sLen(parseNum(prof.args[5], 0.008 / Math.max(1e-6, lengthScale)))));
+              sProfArea = sProfD * sProfW - Math.max(0, sProfD - 2 * t) * Math.max(0, sProfW - 2 * t);
             } else {
-              profArea = profD * profW;
+              sProfArea = sProfD * sProfW;
             }
           } else if (prof.type === 'IFCCIRCLEPROFILEDEF' || prof.type === 'IFCCIRCLEHOLLOWPROFILEDEF') {
             const [ox, oy] = resolveAxis2Origin(parseRef(prof.args[2]));
-            const rad = Math.max(0.03, parseNum(prof.args[3], 0.15));
-            profW = rad * 2;
-            profD = rad * 2;
-            profShape = prof.type === 'IFCCIRCLEHOLLOWPROFILEDEF' ? 'HollowCirc' : 'Circular';
-            localBounds = { minX: ox - rad, maxX: ox + rad, minY: oy - rad, maxY: oy + rad };
+            const rad = Math.max(0.03, sLen(parseNum(prof.args[3], 0.15 / Math.max(1e-6, lengthScale))));
+            sProfW = rad * 2;
+            sProfD = rad * 2;
+            sProfShape = prof.type === 'IFCCIRCLEHOLLOWPROFILEDEF' ? 'HollowCirc' : 'Circular';
+            sLocalBounds = { minX: ox - rad, maxX: ox + rad, minY: oy - rad, maxY: oy + rad };
             if (prof.type === 'IFCCIRCLEHOLLOWPROFILEDEF') {
-              const t = Math.max(0.002, Math.min(rad * 0.9, parseNum(prof.args[4], rad * 0.1)));
-              profArea = Math.PI * (rad * rad - Math.max(0, rad - t) ** 2);
+              const t = Math.max(0.002, Math.min(rad * 0.9, sLen(parseNum(prof.args[4], (rad * 0.1) / Math.max(1e-6, lengthScale)))));
+              sProfArea = Math.PI * (rad * rad - Math.max(0, rad - t) ** 2);
             } else {
-              profArea = Math.PI * rad * rad;
+              sProfArea = Math.PI * rad * rad;
             }
           } else if (prof.type === 'IFCISHAPEPROFILEDEF') {
             const [ox, oy] = resolveAxis2Origin(parseRef(prof.args[2]));
-            profW = Math.max(0.05, parseNum(prof.args[3], 0.2));
-            profD = Math.max(0.05, parseNum(prof.args[4], 0.3));
-            const tw = parseNum(prof.args[5], 0);
-            const tf = parseNum(prof.args[6], 0);
-            profShape = 'I-Shape';
-            localBounds = { minX: ox - profW * 0.5, maxX: ox + profW * 0.5, minY: oy - profD * 0.5, maxY: oy + profD * 0.5 };
-            profArea = tw > 0 && tf > 0 ? 2 * profW * tf + Math.max(0, profD - 2 * tf) * tw : profW * profD;
-          } else if (prof.type === 'IFCCSHAPEPROFILEDEF') {
+            sProfW = Math.max(0.05, sLen(parseNum(prof.args[3], 0.2 / Math.max(1e-6, lengthScale))));
+            sProfD = Math.max(0.05, sLen(parseNum(prof.args[4], 0.3 / Math.max(1e-6, lengthScale))));
+            const tw = sLen(parseNum(prof.args[5], 0));
+            const tf = sLen(parseNum(prof.args[6], 0));
+            sProfShape = 'I-Shape';
+            sLocalBounds = { minX: ox - sProfW * 0.5, maxX: ox + sProfW * 0.5, minY: oy - sProfD * 0.5, maxY: oy + sProfD * 0.5 };
+            sProfArea = tw > 0 && tf > 0 ? 2 * sProfW * tf + Math.max(0, sProfD - 2 * tf) * tw : sProfW * sProfD;
+          } else if (prof.type === 'IFCCSHAPEPROFILEDEF' || prof.type === 'IFCUSHAPEPROFILEDEF') {
             const [ox, oy] = resolveAxis2Origin(parseRef(prof.args[2]));
-            profD = Math.max(0.05, parseNum(prof.args[3], 0.1));
-            profW = Math.max(0.03, parseNum(prof.args[4], 0.05));
-            const tw = parseNum(prof.args[5], 0.005);
-            const tf = parseNum(prof.args[6], tw);
-            profShape = 'Channel';
-            localBounds = { minX: ox - profD * 0.5, maxX: ox + profD * 0.5, minY: oy - profW * 0.5, maxY: oy + profW * 0.5 };
-            profArea = Math.max(0.0001, 2 * profW * tf + Math.max(0, profD - 2 * tf) * tw);
+            sProfD = Math.max(0.05, sLen(parseNum(prof.args[3], 0.1 / Math.max(1e-6, lengthScale))));
+            sProfW = Math.max(0.03, sLen(parseNum(prof.args[4], 0.05 / Math.max(1e-6, lengthScale))));
+            const tw = sLen(parseNum(prof.args[5], 0.005 / Math.max(1e-6, lengthScale)));
+            const tf = sLen(parseNum(prof.args[6], tw / Math.max(1e-6, lengthScale)));
+            sProfShape = 'Channel';
+            sLocalBounds = { minX: ox - sProfW * 0.5, maxX: ox + sProfW * 0.5, minY: oy - sProfD * 0.5, maxY: oy + sProfD * 0.5 };
+            sProfArea = Math.max(0.0001, 2 * sProfW * tf + Math.max(0, sProfD - 2 * tf) * tw);
           } else if (prof.type === 'IFCLSHAPEPROFILEDEF') {
             const [ox, oy] = resolveAxis2Origin(parseRef(prof.args[2]));
-            profD = Math.max(0.03, parseNum(prof.args[3], 0.05));
-            profW = Math.max(0.03, parseNum(prof.args[4], profD));
-            const t = parseNum(prof.args[5], 0.005);
-            profShape = 'Angle';
-            localBounds = { minX: ox - profD * 0.5, maxX: ox + profD * 0.5, minY: oy - profW * 0.5, maxY: oy + profW * 0.5 };
-            profArea = Math.max(0.0001, (profD + profW - t) * t);
+            sProfD = Math.max(0.03, sLen(parseNum(prof.args[3], 0.05 / Math.max(1e-6, lengthScale))));
+            sProfW = Math.max(0.03, sLen(parseNum(prof.args[4], sProfD / Math.max(1e-6, lengthScale))));
+            const t = sLen(parseNum(prof.args[5], 0.005 / Math.max(1e-6, lengthScale)));
+            sProfShape = 'Angle';
+            sLocalBounds = { minX: ox - sProfW * 0.5, maxX: ox + sProfW * 0.5, minY: oy - sProfD * 0.5, maxY: oy + sProfD * 0.5 };
+            sProfArea = Math.max(0.0001, (sProfD + sProfW - t) * t);
           } else if (prof.type === 'IFCTSHAPEPROFILEDEF') {
             const [ox, oy] = resolveAxis2Origin(parseRef(prof.args[2]));
-            profD = Math.max(0.05, parseNum(prof.args[3], 0.2));
-            profW = Math.max(0.05, parseNum(prof.args[4], 0.15));
-            const tw = parseNum(prof.args[5], 0.008);
-            const tf = parseNum(prof.args[6], 0.012);
-            profShape = 'I-Shape';
-            localBounds = { minX: ox - profW * 0.5, maxX: ox + profW * 0.5, minY: oy - profD * 0.5, maxY: oy + profD * 0.5 };
-            profArea = Math.max(0.0001, profW * tf + Math.max(0, profD - tf) * tw);
+            sProfD = Math.max(0.05, sLen(parseNum(prof.args[3], 0.2 / Math.max(1e-6, lengthScale))));
+            sProfW = Math.max(0.05, sLen(parseNum(prof.args[4], 0.15 / Math.max(1e-6, lengthScale))));
+            const tw = sLen(parseNum(prof.args[5], 0.008 / Math.max(1e-6, lengthScale)));
+            const tf = sLen(parseNum(prof.args[6], 0.012 / Math.max(1e-6, lengthScale)));
+            sProfShape = 'I-Shape';
+            sLocalBounds = { minX: ox - sProfW * 0.5, maxX: ox + sProfW * 0.5, minY: oy - sProfD * 0.5, maxY: oy + sProfD * 0.5 };
+            sProfArea = Math.max(0.0001, sProfW * tf + Math.max(0, sProfD - tf) * tw);
           } else if (prof.type === 'IFCARBITRARYCLOSEDPROFILEDEF') {
             const curveEnt = entities.get(parseRef(prof.args[2]) || 0);
             if (curveEnt && curveEnt.type === 'IFCPOLYLINE') {
@@ -782,10 +910,12 @@ export function importFromIFC4(stepText: string): BimImportedResult {
               const pts: Array<[number, number]> = [];
               for (const pr of ptRefs) {
                 const refId = parseRef(pr.trim());
-                if (refId) pts.push(resolvePoint2(refId));
+                if (refId) {
+                  pts.push(resolvePoint2(refId));
+                }
               }
               if (pts.length >= 3) {
-                localPolyPts = pts;
+                sLocalPolyPts = pts;
                 let shoelace = 0;
                 let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
                 for (let i = 0; i < pts.length; i++) {
@@ -797,18 +927,44 @@ export function importFromIFC4(stepText: string): BimImportedResult {
                   if (y1 < minY) minY = y1;
                   if (y1 > maxY) maxY = y1;
                 }
-                profArea = Math.abs(shoelace) * 0.5;
-                profD = Math.max(0.05, maxX - minX);
-                profW = Math.max(0.05, maxY - minY);
-                localBounds = { minX, maxX, minY, maxY };
+                sProfArea = Math.abs(shoelace) * 0.5;
+                sProfD = Math.max(0.05, maxX - minX);
+                sProfW = Math.max(0.05, maxY - minY);
+                sLocalBounds = { minX, maxX, minY, maxY };
               }
             }
           }
         }
-        foundSolid = true;
-        break;
+        if (sLocalPolyPts && sLocalPolyPts.length >= 3) {
+          for (const [lx, ly] of sLocalPolyPts) {
+            includeWorldPt(fromIfcZUp(...transformPoint(sFrame, [lx, ly, 0])));
+            includeWorldPt(fromIfcZUp(...transformPoint(sFrame, [lx, ly, sDepth])));
+          }
+        } else if (sLocalBounds) {
+          for (const lx of [sLocalBounds.minX, sLocalBounds.maxX]) {
+            for (const ly of [sLocalBounds.minY, sLocalBounds.maxY]) {
+              for (const lz of [0, sDepth]) {
+                includeWorldPt(fromIfcZUp(...transformPoint(sFrame, [lx, ly, lz])));
+              }
+            }
+          }
+        }
+        totalSolidVolume += (sProfArea > 0 ? sProfArea : sProfW * sProfD) * sDepth;
+        if (solidCount === 0) {
+          depth = sDepth;
+          profW = sProfW;
+          profD = sProfD;
+          profArea = sProfArea;
+          profShape = sProfShape;
+          localPolyPts = sLocalPolyPts;
+          localBounds = sLocalBounds;
+          solidFrame = sFrame;
+        }
+        solidCount++;
       }
-      if (foundSolid) break;
+    }
+    if (solidCount > 1) {
+      elemPsets.push({ name: 'Pset_MultiSolidInfo', properties: { SolidCount: solidCount, CombinedVolumeM3: Number(totalSolidVolume.toFixed(4)) } });
     }
 
     const startWorld = fromIfcZUp(...solidFrame.origin);
@@ -846,34 +1002,8 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       materialType = 'Timber';
     }
 
-    // Compute exact world AABB by transforming profile corners / polygon vertices through solidFrame
-    let bboxMin = { x: Infinity, y: Infinity, z: Infinity };
-    let bboxMax = { x: -Infinity, y: -Infinity, z: -Infinity };
-    const includeWorldPt = (w: Vec3) => {
-      if (w.x < bboxMin.x) bboxMin.x = w.x;
-      if (w.y < bboxMin.y) bboxMin.y = w.y;
-      if (w.z < bboxMin.z) bboxMin.z = w.z;
-      if (w.x > bboxMax.x) bboxMax.x = w.x;
-      if (w.y > bboxMax.y) bboxMax.y = w.y;
-      if (w.z > bboxMax.z) bboxMax.z = w.z;
-    };
-    if (localPolyPts && localPolyPts.length >= 3) {
-      for (const [lx, ly] of localPolyPts) {
-        includeWorldPt(fromIfcZUp(...transformPoint(solidFrame, [lx, ly, 0])));
-        includeWorldPt(fromIfcZUp(...transformPoint(solidFrame, [lx, ly, depth])));
-      }
-    } else if (localBounds) {
-      const xs = [localBounds.minX, localBounds.maxX];
-      const ys = [localBounds.minY, localBounds.maxY];
-      const zs = [0, depth];
-      for (const lx of xs) {
-        for (const ly of ys) {
-          for (const lz of zs) {
-            includeWorldPt(fromIfcZUp(...transformPoint(solidFrame, [lx, ly, lz])));
-          }
-        }
-      }
-    } else {
+    // Fallback world AABB when no solid with local profile bounds was extracted
+    if (!Number.isFinite(bboxMin.x)) {
       bboxMin = {
         x: Math.min(startWorld.x, endWorld.x) - (isMember ? profW * 0.5 : 0.2),
         y: Math.min(startWorld.y, endWorld.y) - (isMember ? profD * 0.5 : 0),
@@ -913,24 +1043,32 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       ? fromIfcZUp(...transformPoint(solidFrame, [localBounds.maxX, (localBounds.minY + localBounds.maxY) * 0.5, 0]))
       : undefined;
     const polygonXZ = category === 'IfcSlab' && localPolyPts && localPolyPts.length >= 3
-      ? localPolyPts.slice(0, -1).map(([lx, ly]) => {
-          const wp = fromIfcZUp(...transformPoint(solidFrame, [lx, ly, 0]));
-          return { x: wp.x, z: wp.z };
-        })
+      ? (() => {
+          const first = localPolyPts[0];
+          const last = localPolyPts[localPolyPts.length - 1];
+          const closed = Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-4;
+          const openPts = closed ? localPolyPts.slice(0, -1) : localPolyPts;
+          return openPts.map(([lx, ly]) => {
+            const wp = fromIfcZUp(...transformPoint(solidFrame, [lx, ly, 0]));
+            return { x: wp.x, z: wp.z };
+          });
+        })()
       : undefined;
     const effectiveArea = profArea > 0 ? profArea : profW * profD;
-    const effectiveVol = effectiveArea * depth;
+    const effectiveVol = solidCount > 0 ? totalSolidVolume : effectiveArea * depth;
 
     if (hostedInWallId && (category === 'IfcDoor' || category === 'IfcWindow')) {
       const list = openingsByWallId.get(hostedInWallId) || [];
       list.push({
         id: `IMP_${eid}`,
-        uCenter: profD * 0.5,
-        vBottom: startWorld.y,
-        width: profD,
+        uCenter: profW * 0.5,
+        vBottom: 0,
+        width: profW,
         height: depth,
         kind: category === 'IfcDoor' ? 'door' : 'window',
       });
+      // Save world origin to project accurately against host wall once all walls are parsed
+      openingsWorldInfo.set(`IMP_${eid}`, { hostId: hostedInWallId, worldPos: startWorld });
       openingsByWallId.set(hostedInWallId, list);
     }
 
@@ -998,10 +1136,30 @@ export function importFromIFC4(stepText: string): BimImportedResult {
     elements.push(el);
   }
 
-  // Attach parsed openings onto host wall elements
+  // Attach parsed openings onto host wall elements (projected into wall-local u/v coordinates!)
+  const elemById = new Map(elements.map((e) => [e.id, e]));
   for (const el of elements) {
     const ops = openingsByWallId.get(el.id);
     if (ops && ops.length > 0) {
+      if (el.wallStart && el.wallEnd) {
+        const wdx = el.wallEnd.x - el.wallStart.x;
+        const wdz = el.wallEnd.z - el.wallStart.z;
+        const wLen = Math.hypot(wdx, wdz) || 1;
+        const ux = wdx / wLen;
+        const uz = wdz / wLen;
+        for (const op of ops) {
+          const info = openingsWorldInfo.get(op.id);
+          if (info) {
+            op.uCenter = Math.max(0, Math.min(wLen, (info.worldPos.x - el.wallStart.x) * ux + (info.worldPos.z - el.wallStart.z) * uz));
+            op.vBottom = Math.max(0, info.worldPos.y - el.wallStart.y);
+            const opEl = elemById.get(op.id);
+            if (opEl) {
+              opEl.openingUCenter = op.uCenter;
+              opEl.openingVBottom = op.vBottom;
+            }
+          }
+        }
+      }
       el.openings = ops;
     }
   }
@@ -1192,6 +1350,14 @@ export function importFromIFCX(jsonText: string): BimImportedResult {
     } else if (cls && cls !== 'IfcProject' && cls !== 'IfcSite' && cls !== 'IfcBuilding' && a.bbox) {
       const bb = a.bbox as { min: Vec3; max: Vec3 };
       const cat = cls as BimCategory;
+      const matRaw = String(a.material || 'IFCX Material');
+      let inferredMatType: BimElement['materialType'] = 'Concrete';
+      if (cat === 'IfcSpace') inferredMatType = 'Space';
+      else if (cat === 'IfcDuctSegment' || cat === 'IfcPipeSegment' || cat === 'IfcCableCarrierSegment' || cat === 'IfcAirTerminal') inferredMatType = 'MEP';
+      else if (cat === 'IfcWindow' || cat === 'IfcCurtainWall' || /glass|glaz/i.test(matRaw)) inferredMatType = 'Glass';
+      else if (cat === 'IfcDoor' || /timber|wood|teak/i.test(matRaw)) inferredMatType = 'Timber';
+      else if (/masonry|brick|aac|block|stone/i.test(matRaw)) inferredMatType = 'Masonry';
+      else if (/\b(steel|ismb|ishb|ismc|isa|e250|e350|fe250)\b/i.test(matRaw) && !/rebar|concrete|rcc/i.test(matRaw)) inferredMatType = 'Steel';
       elements.push({
         id: `IFCX_${String(a['tensora::id'] || elements.length + 1)}`,
         globalId: String((n.path || '').split('/').pop() || generateIfcGlobalId(`IFCX:${elements.length}`)),
@@ -1200,8 +1366,8 @@ export function importFromIFCX(jsonText: string): BimImportedResult {
         discipline: (a.discipline as BimElement['discipline']) || 'Architectural',
         storeyId: 'STOREY_0',
         storeyElevation: bb.min.y,
-        materialName: String(a.material || 'IFCX Material'),
-        materialType: 'Concrete',
+        materialName: matRaw,
+        materialType: inferredMatType,
         colorHex: CATEGORY_COLORS[cat] || '#94a3b8',
         source: 'imported',
         geomType: 'box',

@@ -785,6 +785,8 @@ export interface PiledRaftInput {
   ulsLoadFactorOverride?: number;
   /** Apply automatic IS 2911 spacing-based Converse-Labarre pile group efficiency when efficiencyFactor is omitted. */
   autoGroupEfficiency?: boolean;
+  /** Internal mode used by envelope solver to avoid running dummy SLS/ULS paired solves. */
+  solveMode?: 'both' | 'slsOnly' | 'ulsOnly';
 }
 
 export interface PileReactionResult {
@@ -1100,6 +1102,7 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
     spec: RaftPileSpec;
     active: boolean;
     kElastic: number;
+    qAllow: number;
     qCapUlt: number;
     dofs: number[];
     N: Float64Array;
@@ -1120,8 +1123,9 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
         ? computePileSpacingEfficiency(p, input.piles)
         : 1.0;
     const kElastic = ((E_kPa * areaM2) / lenM) * eff;
-    const qAllow = Math.max(1, p.qGeoAllowKN);
-    const qCapUlt = Math.max(qAllow, p.qGeoUltKN ?? qAllow * 2.5);
+    // IS 2911 Cl. 6.6: pile group efficiency reduces both axial capacity and stiffness consistently
+    const qAllow = Math.max(1, p.qGeoAllowKN * eff);
+    const qCapUlt = Math.max(qAllow, (p.qGeoUltKN ?? p.qGeoAllowKN * 2.5) * eff);
     const vol_m3 = areaM2 * lenM;
     pileConcreteVol += vol_m3;
 
@@ -1140,6 +1144,7 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
         spec: p,
         active: false,
         kElastic,
+        qAllow,
         qCapUlt,
         dofs: [],
         N: new Float64Array(12),
@@ -1162,7 +1167,7 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
     for (let i = 0; i < 4; i++) {
       dofs.push(nodes[i] * 3, nodes[i] * 3 + 1, nodes[i] * 3 + 2);
     }
-    return { spec: p, active: true, kElastic, qCapUlt, dofs, N, vol_m3 };
+    return { spec: p, active: true, kElastic, qAllow, qCapUlt, dofs, N, vol_m3 };
   });
 
   // Assemble load vector via exact ACM shape functions (tracks columns in cutouts)
@@ -1355,8 +1360,9 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
     return { U: lastU, soilActive, pileForces, pileYielded, iters, unstable };
   };
 
-  // 1) SLS solve
-  const slsLoad = assembleLoadVector(false);
+  // 1) SLS solve (or direct ULS solve when solveMode === 'ulsOnly' so equilibrium/stability reflect ULS loads accurately)
+  const runMode = input.solveMode ?? 'both';
+  const slsLoad = runMode === 'ulsOnly' ? assembleLoadVector(true) : assembleLoadVector(false);
   const slsSol = runCoupledSolve(slsLoad.F);
 
   const wGridMm: number[][] = Array.from({ length: nZNodes }, () => new Array<number>(nXNodes).fill(0));
@@ -1394,7 +1400,7 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
   const pileReactions: PileReactionResult[] = preparedPiles.map((pp, idx) => {
     const loadKN = slsSol.pileForces[idx];
     pileLoadTotalKN += loadKN;
-    const capacityKN = Math.max(1e-6, pp.spec.qGeoAllowKN);
+    const capacityKN = Math.max(1e-6, pp.qAllow);
     return {
       id: pp.spec.id,
       x_m: pp.spec.x_m,
@@ -1418,8 +1424,13 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
   const qAvg_kPa = safeDiv(raftSoilLoadTotalKN, activeArea_m2, 0);
 
   // 2) ULS solve (without self-weight for structural moments & punching shear)
-  const ulsLoad = assembleLoadVector(true);
-  const ulsSol = runCoupledSolve(ulsLoad.F, slsSol.soilActive);
+  const ulsLoad = runMode === 'both' ? assembleLoadVector(true) : slsLoad;
+  const ulsSol =
+    runMode === 'ulsOnly'
+      ? slsSol
+      : runMode === 'slsOnly'
+        ? slsSol
+        : runCoupledSolve(ulsLoad.F, slsSol.soilActive);
 
   const qUlsGrid: number[][] = Array.from({ length: nZNodes }, () => new Array<number>(nXNodes).fill(0));
   for (let iz = 0; iz < nZNodes; iz++) {
@@ -1905,7 +1916,7 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
       totalNodeCount: nNodes,
       slsIterations: slsSol.iters,
       ulsIterations: ulsSol.iters,
-      overturningUnstable: slsSol.unstable,
+      overturningUnstable: slsSol.unstable || ulsSol.unstable,
     },
   };
 }
@@ -2492,6 +2503,7 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
       exposureCondition: input.exposureCondition,
       ulsLoadFactorOverride: combo.isSLS ? 1.5 : 1.0,
       autoGroupEfficiency: input.autoGroupEfficiency,
+      solveMode: hasSLS && hasULS ? (combo.isSLS ? 'slsOnly' : 'ulsOnly') : 'both',
     });
 
     if (nodesX.length === 0) {
@@ -2521,7 +2533,9 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
     let comboMaxPunch = 0;
     let comboMaxPile = 0;
     maxEqErr = Math.max(maxEqErr, res.equilibriumErrorPct);
-    maxRebarWeightKg = Math.max(maxRebarWeightKg, res.rebarWeightKg);
+    if (useForULS) {
+      maxRebarWeightKg = Math.max(maxRebarWeightKg, res.rebarWeightKg);
+    }
 
     if (useForSLS) {
       for (let iz = 0; iz < nodesZ.length; iz++) {
@@ -3498,7 +3512,7 @@ export function optimizeSlopedFootingIS456(input: SlopedFootingInput): {
               bestResult = res;
             }
             const stabFail = res.checks.some((c) => c.category === 'Stability' && c.status === 'FAIL');
-            const geoFail = res.checks.some((c) => (c.id === 'sf-sbc' || c.id === 'sf-settlement') && c.status === 'FAIL');
+            const geoFail = res.checks.some((c) => (c.id === 'sf-sbc' || c.id === 'sf-sett') && c.status === 'FAIL');
             if (geoFail && !stabFail) {
               curGeoOnlyFail = true;
               break;
@@ -3932,8 +3946,10 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
   if (hasSeismic) {
     const hWallInertia = wConc * kh;
     const mWallInertia = hWallInertia * Math.max(0.2, yConcCentroid);
-    const wVertSeis = Math.max(0, wVertStatic - wConc * kv);
-    const mResSeis = Math.max(0, mResStatic - mConc * kv);
+    const wSeisMass = wConc + wSoilHeel + wSlopeWedge + wBatterSoil;
+    const mSeisMass = mConc + mSoilHeel + mSlopeWedge + mBatterSoil;
+    const wVertSeis = Math.max(0, wVertStatic - wSeisMass * kv);
+    const mResSeis = Math.max(0, mResStatic - mSeisMass * kv);
     const hSeis = hStatic + PaDynamicSoil + PaDynamicSurcharge + hWallInertia;
     const mOtSeis =
       mOtStatic +
@@ -4107,7 +4123,8 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
     const mUp = heelProj * heelProj * ((qHeelFace + 2 * qHeelEnd) / 6);
     const Msls = Math.max(0, mDown - mUp);
     const Mu = Math.max(0, 1.5 * mDown - 0.9 * mUp);
-    const xCrit = Math.max(0, heelProj - dBaseEst / 1000);
+    // IS 456 Cl. 34.2.4 / IS 14458: heel 1-way shear critical section is at the stem face (tension on top)
+    const xCrit = heelProj;
     const qCrit = qAtX(baseW - xCrit) + uBaseKPa;
     const vDown = Math.max(0, downUni) * xCrit + 0.5 * (xCrit / heelProj) * slopeLoadHeel;
     const vUp = 0.5 * (qCrit + qHeelEnd) * xCrit;

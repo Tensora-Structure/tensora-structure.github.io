@@ -994,20 +994,22 @@ export function PiledRaftView({
       return;
     }
     const inactive = isPointInsideCutout(x, z, L_m, B_m, openings, lShapeCutout);
+    const gxNodes = envResult?.nodesX ?? result.nodesX;
+    const gzNodes = envResult?.nodesZ ?? result.nodesZ;
     setHoverInfo({
       svgX: sx,
       svgY: sy,
       x,
       z,
-      q: sampleGridBilinear(result.nodesX, result.nodesZ, envResult ? envResult.qMaxGridEnvelope : result.qGridKPa, x, z),
-      w: sampleGridBilinear(result.nodesX, result.nodesZ, envResult ? envResult.wGridEnvelopeMm : result.wGridMm, x, z),
+      q: sampleGridBilinear(gxNodes, gzNodes, envResult ? envResult.qMaxGridEnvelope : result.qGridKPa, x, z),
+      w: sampleGridBilinear(gxNodes, gzNodes, envResult ? envResult.wGridEnvelopeMm : result.wGridMm, x, z),
       mxx: sampleGridBilinear(result.nodesX, result.nodesZ, result.mxGrid, x, z),
       mzz: sampleGridBilinear(result.nodesX, result.nodesZ, result.mzGrid, x, z),
       mxy: sampleGridBilinear(result.nodesX, result.nodesZ, result.mxyGrid, x, z),
-      mxBot: sampleGridBilinear(result.nodesX, result.nodesZ, envResult ? envResult.mxBotEnvelope : result.woodArmerGrids.mxBot, x, z),
-      mxTop: sampleGridBilinear(result.nodesX, result.nodesZ, envResult ? envResult.mxTopEnvelope : result.woodArmerGrids.mxTop, x, z),
-      mzBot: sampleGridBilinear(result.nodesX, result.nodesZ, envResult ? envResult.mzBotEnvelope : result.woodArmerGrids.mzBot, x, z),
-      mzTop: sampleGridBilinear(result.nodesX, result.nodesZ, envResult ? envResult.mzTopEnvelope : result.woodArmerGrids.mzTop, x, z),
+      mxBot: sampleGridBilinear(gxNodes, gzNodes, envResult ? envResult.mxBotEnvelope : result.woodArmerGrids.mxBot, x, z),
+      mxTop: sampleGridBilinear(gxNodes, gzNodes, envResult ? envResult.mxTopEnvelope : result.woodArmerGrids.mxTop, x, z),
+      mzBot: sampleGridBilinear(gxNodes, gzNodes, envResult ? envResult.mzBotEnvelope : result.woodArmerGrids.mzBot, x, z),
+      mzTop: sampleGridBilinear(gxNodes, gzNodes, envResult ? envResult.mzTopEnvelope : result.woodArmerGrids.mzTop, x, z),
       inactive,
     });
   };
@@ -1029,7 +1031,7 @@ export function PiledRaftView({
         { label: 'Rigidity Class', value: `${result.rigidity.classification} (kr=${fmt(result.rigidity.kr_IS2950, 2)})` },
       ],
       inputsTable: [
-        { param: 'Concrete Grade fck', value: String(fck), unit: 'MPa' },
+        { param: 'Concrete Grade fck', value: String(fckVal), unit: 'MPa' },
         { param: 'Steel Grade fy', value: String(fy), unit: 'MPa' },
         { param: 'Subgrade Modulus ks', value: fmt(result.summary.ksUsed_kNm3, 0), unit: 'kN/m³' },
         { param: 'Soil Cohesion c / Phi φ', value: `${fmt(soil.c_kPa, 1)} / ${fmt(soil.phiDeg, 1)}`, unit: 'kPa / °' },
@@ -1043,7 +1045,7 @@ export function PiledRaftView({
       ],
       checks: toReportChecks(activeChecks),
       bbsRows: toReportBbsRows(result.bbsRows),
-      boqRows: buildBasicBoqRows(fck, fy, result.concreteVol, result.rebarWeightKg, result.pileConcreteVol),
+      boqRows: buildBasicBoqRows(fckVal, fy, result.concreteVol, result.rebarWeightKg, result.pileConcreteVol),
       notes: [
         'Coupled hybrid FEM using 4-node ACM Kirchhoff plate elements (3×3 Gauss) with tension-cut-off Winkler soil springs and capped secant pile springs.',
         envResult
@@ -1179,6 +1181,8 @@ export function PiledRaftView({
     setPiles(generateAutoPileGrid(freshL, freshB, 3, 2, 600, 14, 950, 2350, []));
     setLCorner('None');
     setOpenings([]);
+    setEnvelopeState(null);
+    setDisplayEnvelope(false);
     setIsManualEdit(false);
     setOptBanner(null);
   };
@@ -2741,7 +2745,7 @@ export function SlopedRetainingView({
     if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
     const timer = window.setTimeout(() => {
       if (mode === 'sloped') {
-        onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, sfTotalMm, sfDiaX, sfDiaZ, isManualEdit, true));
+        onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, Math.max(sfEdgeMm, sfTotalMm), sfDiaX, sfDiaZ, isManualEdit, true));
       } else {
         onExportTakeoff(buildRetainingTakeoffPayload(rwResult, fckVal, isManualEdit, true));
       }
@@ -2887,7 +2891,7 @@ export function SlopedRetainingView({
         ],
         inputsTable: [
           { param: 'SLS Axial / Mx / Mz', value: `${fmt(sfP, 0)} kN / ${fmt(sfMx, 0)} / ${fmt(sfMz, 0)} kNm` },
-          { param: 'Concrete / Steel Grade', value: `M${fck} / Fe${fy}` },
+          { param: 'Concrete / Steel Grade', value: `M${fckVal} / Fe${fy}` },
           { param: 'Foundation Depth Df', value: fmt(sfDf, 2), unit: 'm' },
         ],
         kpis: [
@@ -2898,7 +2902,7 @@ export function SlopedRetainingView({
         ],
         checks: toReportChecks(slopedResult.checks),
         bbsRows: toReportBbsRows(slopedResult.bbsRows),
-        boqRows: buildBasicBoqRows(fck, fy, slopedResult.frustumVol_m3, slopedResult.rebarWeightKg, 0, pccVol),
+        boqRows: buildBasicBoqRows(fckVal, fy, slopedResult.frustumVol_m3, slopedResult.rebarWeightKg, 0, pccVol),
         svgHtml: sfSvgRef.current?.outerHTML,
       });
     } else {
@@ -2929,7 +2933,7 @@ export function SlopedRetainingView({
         ],
         checks: toReportChecks(rwResult.checks),
         bbsRows: toReportBbsRows(rwResult.bbsRows),
-        boqRows: buildBasicBoqRows(fck, fy, rwResult.quantities.totalConcreteVol_m3, rwResult.quantities.totalRebarWeight_kg),
+        boqRows: buildBasicBoqRows(fckVal, fy, rwResult.quantities.totalConcreteVol_m3, rwResult.quantities.totalRebarWeight_kg),
         svgHtml: rwSvgRef.current?.outerHTML,
       });
     }
@@ -3107,7 +3111,7 @@ export function SlopedRetainingView({
                 onClick={() => {
                   setHasSyncedOnce(true);
                   if (mode === 'sloped') {
-                    onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, sfTotalMm, sfDiaX, sfDiaZ, isManualEdit, false));
+                    onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, Math.max(sfEdgeMm, sfTotalMm), sfDiaX, sfDiaZ, isManualEdit, false));
                   } else {
                     onExportTakeoff(buildRetainingTakeoffPayload(rwResult, fckVal, isManualEdit, false));
                   }

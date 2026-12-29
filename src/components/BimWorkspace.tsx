@@ -236,36 +236,30 @@ export default function BimWorkspace({
   const [authorName, setAuthorName] = useState('Tensora Structure BIM Studio');
   const [targetLod, setTargetLod] = useState<BimLodLevel>(350);
 
-  // Undo / Redo stack for architectural & MEP authoring
+  // Undo / Redo stack for architectural & MEP authoring (no nested setState inside updaters)
   const [undoStack, setUndoStack] = useState<BimArchElement[][]>([]);
   const [redoStack, setRedoStack] = useState<BimArchElement[][]>([]);
   const mutateArch = (updater: (prev: BimArchElement[]) => BimArchElement[]) => {
-    setArchElements((prev) => {
-      const next = updater(prev);
-      setUndoStack((u) => [...u.slice(-29), prev]);
-      setRedoStack([]);
-      return next;
-    });
+    const next = updater(archElements);
+    setUndoStack((u) => [...u.slice(-29), archElements]);
+    setRedoStack([]);
+    setArchElements(next);
   };
   const handleUndo = () => {
-    setUndoStack((u) => {
-      if (u.length === 0) return u;
-      const last = u[u.length - 1];
-      setRedoStack((r) => [...r, archElements]);
-      setArchElements(last);
-      notify('Undo applied.');
-      return u.slice(0, -1);
-    });
+    if (undoStack.length === 0) return;
+    const last = undoStack[undoStack.length - 1];
+    setUndoStack(undoStack.slice(0, -1));
+    setRedoStack((r) => [...r, archElements]);
+    setArchElements(last);
+    notify('Undo applied.');
   };
   const handleRedo = () => {
-    setRedoStack((r) => {
-      if (r.length === 0) return r;
-      const next = r[r.length - 1];
-      setUndoStack((u) => [...u, archElements]);
-      setArchElements(next);
-      notify('Redo applied.');
-      return r.slice(0, -1);
-    });
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack(redoStack.slice(0, -1));
+    setUndoStack((u) => [...u, archElements]);
+    setArchElements(next);
+    notify('Redo applied.');
   };
 
   // Engine adapter
@@ -522,7 +516,13 @@ export default function BimWorkspace({
 
   const handleIsolateSelected = () => {
     if (!selectedElementId) return;
-    setManuallyHiddenIds(new Set(model.elements.filter((e) => e.id !== selectedElementId).map((e) => e.id)));
+    const targetStorey = model.storeys.find((s) => s.id === selectedElementId);
+    if (targetStorey) {
+      const keep = new Set(targetStorey.elementIds);
+      setManuallyHiddenIds(new Set(model.elements.filter((e) => !keep.has(e.id)).map((e) => e.id)));
+    } else {
+      setManuallyHiddenIds(new Set(model.elements.filter((e) => e.id !== selectedElementId).map((e) => e.id)));
+    }
     notify('Isolated selected element.');
   };
   const handleHideSelected = () => {
@@ -601,11 +601,24 @@ export default function BimWorkspace({
     };
   }, [measurePoints]);
 
+  // Invalidate stale clash detections whenever model geometry or clash tolerances change
+  useEffect(() => {
+    setClashes([]);
+    setClashesRan(false);
+  }, [model.elements.length, model.bbox.min.x, model.bbox.max.x, model.bbox.max.y, model.bbox.max.z, clashTolMm, clashClearanceMm, includeStructJoints]);
+
   // Actions
   const handleRunClashes = async () => {
     const found = adapter.status.kind === 'rust-wasm-module'
-      ? await adapter.runClashes(model.elements, clashTolMm)
-      : detectClashes(model.elements, { toleranceMm: clashTolMm, clearanceMm: clashClearanceMm, includeStructuralJoints: includeStructJoints });
+      ? await adapter.runClashes(model.elements, clashTolMm, {
+          clearanceMm: clashClearanceMm,
+          includeStructuralJoints: includeStructJoints,
+        })
+      : detectClashes(model.elements, {
+          toleranceMm: clashTolMm,
+          clearanceMm: clashClearanceMm,
+          includeStructuralJoints: includeStructJoints,
+        });
     setClashes(found.map((c) => ({ ...c, status: 'Active' })));
     setClashesRan(true);
     setRightTab('clashes');
@@ -747,10 +760,10 @@ export default function BimWorkspace({
     e.preventDefault();
     const id = `ARCH_${Date.now().toString(36).slice(-5).toUpperCase()}`;
     const label = archName.trim() || `${archKind.toUpperCase()} ${archElements.length + 1}`;
-    const x1 = parseFloat(archX1) || 0;
-    const z1 = parseFloat(archZ1) || 0;
-    const x2 = parseFloat(archX2) || 6;
-    const z2 = parseFloat(archZ2) || 0;
+    const x1 = Number.isFinite(parseFloat(archX1)) ? parseFloat(archX1) : 0;
+    const z1 = Number.isFinite(parseFloat(archZ1)) ? parseFloat(archZ1) : 0;
+    const x2 = archX2.trim() === '' ? 6 : Number.isFinite(parseFloat(archX2)) ? parseFloat(archX2) : 6;
+    const z2 = Number.isFinite(parseFloat(archZ2)) ? parseFloat(archZ2) : 0;
     let next: BimArchElement | null = null;
 
     if (archKind === 'wall' || archKind === 'curtainWall') {
@@ -766,9 +779,9 @@ export default function BimWorkspace({
       };
       if (!archHostWallId) setArchHostWallId(id);
     } else if (archKind === 'door' || archKind === 'window') {
-      const wallId = archHostWallId || hostableWalls[0]?.id;
-      if (!wallId) { alert('Create a Wall or Curtain Wall first.'); return; }
-      const wall = hostableWalls.find((w) => w.id === wallId)!;
+      const wall = hostableWalls.find((w) => w.id === archHostWallId) ?? hostableWalls[0];
+      if (!wall) { alert('Create a Wall or Curtain Wall first.'); return; }
+      const wallId = wall.id;
       next = {
         id, kind: archKind, name: label, storeyElevation: wall.storeyElevation,
         hostWallId: wallId, offsetAlongWall: Math.max(0.3, parseFloat(archOffset) || 1.5),
@@ -1023,7 +1036,22 @@ export default function BimWorkspace({
         includePiles: pIncPilesAuto,
       }
     );
-    mutateArch((prev) => (pReplaceArch ? applied.archElements : [...prev, ...applied.archElements]));
+    mutateArch((prev) => {
+      if (pReplaceArch) return applied.archElements;
+      const existingIds = new Set(prev.map((a) => a.id));
+      const idMap = new Map<string, string>();
+      const suffix = `_${Date.now().toString(36).slice(-4).toUpperCase()}`;
+      const remapped = applied.archElements.map((a) => {
+        if (!existingIds.has(a.id)) return a;
+        const nextId = `${a.id}${suffix}`;
+        idMap.set(a.id, nextId);
+        return { ...a, id: nextId };
+      });
+      return [
+        ...prev,
+        ...remapped.map((a) => (a.hostWallId && idMap.has(a.hostWallId) ? { ...a, hostWallId: idMap.get(a.hostWallId)! } : a)),
+      ];
+    });
     applyTargetLod(pTargetLod);
     notify(`Applied ${applied.archElements.length} arch/MEP elements (${applied.name}) — original structure untouched!`);
     setStudioMode('3d');
@@ -1117,8 +1145,20 @@ export default function BimWorkspace({
           area: el.quantities.areaM2 || 0,
           volume: el.quantities.volumeM3 || 0,
           weight: el.quantities.weightKg || 0,
-          carbon: el.embodiedCarbonKgCO2e ?? 0,
-          cost: el.estimatedCostINR ?? 0,
+          carbon:
+            el.embodiedCarbonKgCO2e ??
+            (el.materialType === 'Concrete'
+              ? (el.quantities.volumeM3 || 0) * 325
+              : el.materialType === 'Steel'
+                ? (el.quantities.weightKg || 0) * 1.85
+                : 0),
+          cost:
+            el.estimatedCostINR ??
+            (el.materialType === 'Concrete'
+              ? (el.quantities.volumeM3 || 0) * 6500
+              : el.materialType === 'Steel'
+                ? (el.quantities.weightKg || 0) * 95
+                : 0),
         }));
     }
     const buckets = new Map<string, { label: string; count: number; area: number; volume: number; weight: number; carbon: number; cost: number }>();

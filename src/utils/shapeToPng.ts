@@ -16,15 +16,20 @@ export const shapeToPngBase64 = (
       case 20:
         body = `<line x1="12" y1="30" x2="88" y2="30" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
+      case 11:
+        body = `<path d="M 16 14 L 16 39 Q 16 45 22 45 L 86 45" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
+        break;
       case 37:
         body = `<path d="M 20 38 A 8 8 0 0 1 12 30 A 8 8 0 0 1 20 22 L 80 22 A 8 8 0 0 1 88 30 A 8 8 0 0 1 80 38" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
+      case 21:
       case 41:
         body = `<path d="M 16 14 L 16 39 Q 16 45 22 45 L 78 45 Q 84 45 84 39 L 84 14" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
       case 24:
         body = `<path d="M 16 12 L 16 24 Q 16 30 22 30 L 78 30 Q 84 30 84 36 L 84 48" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" />`;
         break;
+      case 51:
       case 61:
         if (stirrupConfig === 'circular') {
           body =

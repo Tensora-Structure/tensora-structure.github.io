@@ -54,6 +54,8 @@ export interface PadSceneData {
   D_mm: number;
   /** Perimeter thickness in mm for sloped/tapered footings. */
   edgeDepth_mm?: number;
+  /** Optional flat pedestal collar margin beyond column faces in mm (default 75). */
+  pedestalMargin_mm?: number;
   colB_mm: number;
   colH_mm: number;
   colOffsetX_m?: number;
@@ -717,11 +719,12 @@ function buildSlopedPadGeometry(
   colH: number,
   ox: number,
   oz: number,
-  botY: number
+  botY: number,
+  pedestalMarginM = 0.075
 ): THREE.BufferGeometry {
   const halfL = L * 0.5;
   const halfB = B * 0.5;
-  const shoulder = 0.075; // 75 mm pedestal shoulder around column face
+  const shoulder = Math.max(0.025, pedestalMarginM);
   const sxMin = clamp(ox - (colB * 0.5 + shoulder), -halfL + 0.04, halfL - 0.08);
   const sxMax = clamp(ox + (colB * 0.5 + shoulder), sxMin + 0.04, halfL - 0.04);
   const szMin = clamp(oz - (colH * 0.5 + shoulder), -halfB + 0.04, halfB - 0.08);
@@ -899,7 +902,8 @@ function buildPadGroup(
 
     const rBar = Math.max(0.007, barDia * 0.52);
     const bendR = Math.max(0.024, barDia * 2.1);
-    const hookH = clamp(Math.min(edgeD - cover - rBar, Math.max(0.16, 12 * barDia)), 0.09, edgeD - cover);
+    const maxEdgeHook = Math.max(0.04, edgeD - cover - rBar);
+    const hookH = Math.min(maxEdgeHook, Math.max(0.05, 12 * barDia));
     const maxBars = 24;
 
     // X-direction bottom layer bars (running along X, spaced along Z)
@@ -935,7 +939,7 @@ function buildPadGroup(
     const zCurve = createBentRebarCurve(
       new THREE.Vector3(0, yZ, zStart),
       new THREE.Vector3(0, yZ, zEnd),
-      Math.max(0.08, hookH - barDia * 1.15),
+      Math.max(0.04, hookH - barDia * 1.15),
       bendR
     );
     const zBarGeo = new THREE.TubeGeometry(zCurve, 28, rBar, 8, false);
@@ -1027,7 +1031,7 @@ function buildPadGroup(
 
   // Translucent footing concrete volume
   const padGeo = hasSlope
-    ? buildSlopedPadGeometry(L, B, D, edgeD, colB, colH, ox, oz, botY)
+    ? buildSlopedPadGeometry(L, B, D, edgeD, colB, colH, ox, oz, botY, safeNum(data.pedestalMargin_mm, 75) / 1000)
     : new THREE.BoxGeometry(L, D, B);
   const padMat = new THREE.MeshStandardMaterial({
     color: '#cbd5e1',
@@ -1404,6 +1408,17 @@ export const FoundationViewport3D: React.FC<FoundationViewport3DProps> = ({
     const b = computePilesBounds(sceneData);
     return `piles:${b.minX.toFixed(1)}:${b.maxX.toFixed(1)}:${b.minZ.toFixed(1)}:${b.maxZ.toFixed(1)}:${b.minY.toFixed(1)}:${sceneData.caps.length}`;
   }, [sceneData]);
+
+  useEffect(() => {
+    if (typeof defaultExaggeration === 'number' && Number.isFinite(defaultExaggeration)) {
+      setExaggeration(clamp(defaultExaggeration, 1, 500));
+    } else if (sceneData.type === 'raft') {
+      setExaggeration(getDefaultRaftExaggeration(sceneData));
+    } else {
+      setExaggeration(50);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sceneFootprintKey, sceneData.type, defaultExaggeration]);
 
   const raftStats = useMemo(
     () => (sceneData.type === 'raft' ? computeRaftStats(sceneData) : null),

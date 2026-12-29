@@ -204,7 +204,7 @@ export const STEEL_CATALOG: SteelCatalogEntry[] = [
   { designation: 'JSPL WPB 300x300 (HEA)', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 290, b_mm: 300, tw_mm: 8.5, tf_mm: 14.0, r1_mm: 27, massKgPerM: 88.3 },
   { designation: 'JSPL WPB 300x300 (HEB)', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 300, b_mm: 300, tw_mm: 11.0, tf_mm: 19.0, r1_mm: 27, massKgPerM: 117.0 },
   { designation: 'JSPL WPB 360x370', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 359, b_mm: 370, tw_mm: 12.5, tf_mm: 20.0, r1_mm: 27, massKgPerM: 146.0 },
-  { designation: 'JSPL WPB 400x400', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 400, b_mm: 400, tw_mm: 13.5, tf_mm: 24.0, r1_mm: 27, massKgPerM: 155.0 },
+  { designation: 'JSPL WPB 400x400', series: 'Jindal WPB', catalogSource: 'Jindal Steel', shape: 'I-Shape', h_mm: 400, b_mm: 400, tw_mm: 13.5, tf_mm: 24.0, r1_mm: 27, massKgPerM: 188.0 },
 
   // --- IS 800 Welded Built-Up Plate Girders / PEB Heavy Frames ---
   { designation: 'PG 700x250x12x20', series: 'Built-Up PG', catalogSource: 'IS 800 Welded', shape: 'I-Shape', h_mm: 700, b_mm: 250, tw_mm: 12.0, tf_mm: 20.0, isWelded: true, massKgPerM: 140.7 },

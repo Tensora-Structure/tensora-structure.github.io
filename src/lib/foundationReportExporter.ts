@@ -419,7 +419,16 @@ function sanitizeSvgStyleBlock(raw: string): string {
   if (/(javascript|vbscript|expression|behavior|-moz-binding|data:)/i.test(safe)) {
     return '';
   }
-  return safe;
+  // Scope selectors to .svg-embed so embedded SVG styles cannot leak to the host report DOM
+  return safe.replace(/([^{}]+)\{([^{}]*)\}/g, (_m, sel: string, body: string) => {
+    const scopedSel = sel
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !/^(html|body|:root|\*)$/i.test(s))
+      .map((s) => (s.startsWith('.svg-embed') ? s : `.svg-embed ${s}`))
+      .join(', ');
+    return scopedSel ? `${scopedSel}{${body}}` : '';
+  });
 }
 
 function extractFirstSvgElement(raw: string): string {
@@ -791,7 +800,7 @@ function computeSteelByDiameter(bbsRows: FoundationBbsRow[]): SteelDiaSummaryRow
   let totalWeightAll = 0;
 
   for (const row of bbsRows) {
-    const dia = safeFinite(row.diaMm, 0);
+    const dia = Math.round(safeFinite(row.diaMm, 0));
     if (dia <= 0) continue;
     const prev = byDia.get(dia) ?? { count: 0, lengthM: 0, weightKg: 0 };
     const count = safeFinite(row.totalCount, 0);

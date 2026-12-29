@@ -110,9 +110,10 @@ function getSupportColumnDims(jointId: string, frames: Frame[], sections?: Secti
   };
 }
 
-function inferServiceLoadFactor(comboId?: string): number {
+function inferServiceLoadFactor(comboId?: string, hasFactoredCombos = false): number {
   const id = (comboId || '').toLowerCase();
   if (id.includes('sls') || id.includes('service') || id.includes('unfactored')) return 1.0;
+  if (id === 'envelope') return hasFactoredCombos ? 1.5 : 1.0;
   const m = id.match(/1\.\d+/);
   if (m) {
     const f = Number(m[0]);
@@ -308,7 +309,9 @@ export function calculateFoundationDesign(
       (results.selectedCombinationId || '').toLowerCase().includes('service') ||
       (results.selectedCombinationId || '').toLowerCase().includes('sls')
   );
-  const reactionServiceScale = activeIsService ? 1.0 : 1.0 / inferServiceLoadFactor(results.selectedCombinationId);
+  const reactionServiceScale = activeIsService
+    ? 1.0
+    : 1.0 / inferServiceLoadFactor(results.selectedCombinationId, ulsCaseEntries.length > 0);
 
   const individualLoads: Record<string, number> = {};
   const individualMoments: Record<string, { mx: number; mz: number }> = {};
@@ -351,6 +354,39 @@ export function calculateFoundationDesign(
             }
           } else if (!hasCompression && fy <= minFySls) {
             govP = fy; // preserve signed uplift when no compression combo exists
+            govMx = mx;
+            govMz = mz;
+          }
+        }
+        P = govP;
+        mxBase = govMx;
+        mzBase = govMz;
+      } else if (ulsCaseEntries.length > 0) {
+        let maxSlsScore = -Infinity;
+        let hasSlsComp = false;
+        let govP = 0;
+        let govMx = 0;
+        let govMz = 0;
+        for (const uc of ulsCaseEntries) {
+          const r = uc.reactions[j.id];
+          if (!r) continue;
+          const scFactor = 1.0 / inferServiceLoadFactor(uc.caseOrComboId, true);
+          const fy = (Number.isFinite(r.fy) ? r.fy : 0) * scFactor;
+          const mx = (Number.isFinite(r.mx || 0) ? (r.mx || 0) : 0) * scFactor;
+          const mz = (Number.isFinite(r.mz || 0) ? (r.mz || 0) : 0) * scFactor;
+          if (fy < minFySls) minFySls = fy;
+          if (fy > 0) {
+            hasSlsComp = true;
+            const wEst = Math.max(1.0, Math.sqrt((1.10 * Math.max(25, fy)) / sbc));
+            const score = (1.10 * fy) / (wEst * wEst) + (6 * (Math.abs(mx) + Math.abs(mz))) / Math.pow(wEst, 3);
+            if (score > maxSlsScore) {
+              maxSlsScore = score;
+              govP = fy;
+              govMx = mx;
+              govMz = mz;
+            }
+          } else if (!hasSlsComp && fy <= minFySls) {
+            govP = fy;
             govMx = mx;
             govMz = mz;
           }
@@ -461,8 +497,6 @@ export function calculateFoundationDesign(
     const momSls = individualMoments[j.id] || { mx: 0, mz: 0 };
     const uls = individualUls[j.id] || { Pu: 1.5 * P, Mux: 1.5 * momSls.mx, Muz: 1.5 * momSls.mz };
     const upliftInfo = individualUplift[j.id] || { slsUplift: 0, ulsUplift: 0 };
-    const upliftForceKN = Math.max(upliftInfo.slsUplift, upliftInfo.ulsUplift);
-    const upliftFail = upliftInfo.slsUplift > 1e-6 || upliftInfo.ulsUplift > 1e-6;
     const Pu = uls.Pu;
     const pForArea = Math.max(25.0, P);
     const A_req = (1.10 * pForArea) / sbc; // including 10% self-weight surcharge
@@ -482,6 +516,12 @@ export function calculateFoundationDesign(
       }
     }
     const area = sideRounded * sideRounded;
+    // Credit footing dead weight (0.9 * DL per IS 456 Cl. 36.4.1) against raw column uplift
+    const footingSelfWtKN = area * (depthMm / 1000) * 25.0;
+    const netSlsUpliftKN = Math.max(0, upliftInfo.slsUplift - footingSelfWtKN);
+    const netUlsUpliftKN = Math.max(0, upliftInfo.ulsUplift - 0.9 * footingSelfWtKN);
+    const upliftForceKN = Math.max(netSlsUpliftKN, netUlsUpliftKN);
+    const upliftFail = netSlsUpliftKN > 1e-6 || netUlsUpliftKN > 1e-6;
 
     // Gross soil pressure including 10% self-weight surcharge + biaxial base moments (zero-tension checked)
     const actualPressure = calcMaxPressure(sideRounded);
@@ -540,6 +580,7 @@ export function calculateFoundationDesign(
       Math.max(75, Math.floor(((barArea * 1000) / astRequired) / 25) * 25)
     );
     const astProvided = (1000 / spacingRounded) * barArea;
+    const rebarDeficitFail = astProvided + 1e-3 < astRequired;
     const oneWayShearLimit = getIS456TauC(fck, (astProvided / (b * d_eff)) * 100);
     const oneWayShearFail = oneWayShearStress > oneWayShearLimit;
     const overallStatus: 'PASS' | 'FAIL' =
@@ -548,7 +589,8 @@ export function calculateFoundationDesign(
       !overturningFail &&
       punchingStress <= punchingLimit &&
       !oneWayShearFail &&
-      !momentFail
+      !momentFail &&
+      !rebarDeficitFail
         ? 'PASS'
         : 'FAIL';
 
@@ -690,21 +732,67 @@ export function calculateFoundationDesign(
       Math.max(75, Math.floor(((barArea * 1000) / astTransverse) / 25) * 25)
     );
     const astTransProv = (1000 / spacingTransverse) * barArea;
+    const stripRebarDeficitFail = astTransProv + 1e-3 < astTransverse;
     const oneWayShearLimit = getIS456TauC(fck, (astTransProv / (b * d_eff)) * 100);
 
     // One-way critical shear at distance d from column face (IS 456 Cl. 34.2.4.1a)
     const oneWayShearForce = qu * Math.max(0, projection - d_eff / 1000);
-    const punchingStress = (oneWayShearForce * 1000) / (b * d_eff);
+    const oneWayShearStress = (oneWayShearForce * 1000) / (b * d_eff);
+
+    // Longitudinal strip bending, 1-way shear & column punching (IS 456 Cl. 34.2 & 31.6)
+    const colPositions = group
+      .map((j) => (useZAligned ? (j.z || 0) : j.x))
+      .sort((a, b) => a - b);
+    let maxLongSpan = 0;
+    for (let i = 0; i < colPositions.length - 1; i++) {
+      maxLongSpan = Math.max(maxLongSpan, colPositions[i + 1] - colPositions[i]);
+    }
+    const wLongUls = qu * widthProvided;
+    const MuLong = maxLongSpan > 0.1 ? (wLongUls * maxLongSpan * maxLongSpan) / 10 : 0;
+    const dLongMm = Math.max(80, d_eff - rebarDia);
+    const muLimLong = ruLim * fck * (widthProvided * 1000) * dLongMm * dLongMm * 1e-6;
+    const longMomentFail = MuLong > muLimLong;
+    const longTerm = 1 - (4.6 * MuLong * 1e6) / (fck * (widthProvided * 1000) * dLongMm * dLongMm);
+    const astLongReqTotal =
+      MuLong <= 1e-6
+        ? minAst * widthProvided
+        : !longMomentFail && longTerm > 0
+          ? Math.max(minAst * widthProvided, ((0.5 * fck * (widthProvided * 1000) * dLongMm) / fy) * (1 - Math.sqrt(longTerm)))
+          : Math.max(minAst * widthProvided, (MuLong * 1e6) / (0.87 * fy * 0.8 * dLongMm));
+    const astLongReqPm = Math.max(minAst, astLongReqTotal / Math.max(0.5, widthProvided));
+    const longDia = astLongReqPm > (barArea * 1000) / 75 ? Math.max(16, rebarDia) : Math.max(10, rebarDia);
+    const longBarArea = (Math.PI * longDia * longDia) / 4;
+    const longSpacing = Math.min(300, Math.max(75, Math.floor(((longBarArea * 1000) / astLongReqPm) / 25) * 25));
+    const astLongProvPm = (1000 / longSpacing) * longBarArea;
+    const longRebarDeficitFail = astLongProvPm + 1e-3 < astLongReqPm;
+    const maxColPuStrip = Math.max(...group.map((j) => individualUls[j.id]?.Pu ?? 1.5 * footingP));
+    const stripPunchCrit = Math.pow(avgColSize + d_eff / 1000, 2);
+    const stripPunchStress = (Math.max(0, maxColPuStrip - qu * stripPunchCrit) * 1000) / (4 * (avgColSize + d_eff / 1000) * 1000 * d_eff);
+    const stripPunchLimit = 0.25 * Math.sqrt(fck);
+    const stripPunchFail = stripPunchStress > stripPunchLimit;
+    const stripLongShearStress = maxLongSpan > 0.1 ? (wLongUls * Math.max(0, maxLongSpan / 2 - avgColSize / 2 - dLongMm / 1000) * 1000) / (widthProvided * 1000 * dLongMm) : 0;
+    const stripLongShearLim = getIS456TauC(fck, (astLongProvPm / (b * dLongMm)) * 100);
+    const stripLongShearFail = stripLongShearStress > stripLongShearLim;
+    const stripShearStressGov = Math.max(oneWayShearStress, stripLongShearStress);
     const overallStatus: 'PASS' | 'FAIL' =
-      sbcStatus === 'PASS' && punchingStress <= oneWayShearLimit && !momentFail ? 'PASS' : 'FAIL';
+      sbcStatus === 'PASS' &&
+      oneWayShearStress <= oneWayShearLimit &&
+      !stripLongShearFail &&
+      !stripPunchFail &&
+      !momentFail &&
+      !longMomentFail &&
+      !stripRebarDeficitFail &&
+      !longRebarDeficitFail
+        ? 'PASS'
+        : 'FAIL';
 
     const concreteVol = area * (depthMm / 1000);
     const numTransverseBars = Math.ceil((length * 1000) / spacingTransverse) + 1;
     const transSteel = numTransverseBars * Math.max(0.5, widthProvided - 0.1 + 0.3) * barWeightPerM;
 
-    // Longitudinal distribution steel (Ø10 @ 200mm c/c across strip width)
-    const numLongBars = Math.ceil((widthProvided * 1000) / 200) + 1;
-    const longBarWtPerM = (10 * 10) / 162.2;
+    // Longitudinal distribution/main steel meeting IS 456 Cl. 26.5.2.1 min 0.12% & longitudinal bending
+    const numLongBars = Math.ceil((widthProvided * 1000) / longSpacing) + 1;
+    const longBarWtPerM = (longDia * longDia) / 162.2;
     const longSteel = numLongBars * Math.max(0.5, length - 0.1 + 0.3) * longBarWtPerM;
     const steelWeight = transSteel + longSteel;
 
@@ -723,9 +811,9 @@ export function calculateFoundationDesign(
       d_eff_mm: d_eff,
       astTransverse,
       spacingTransverse,
-      punchingStress,
+      punchingStress: stripShearStressGov,
       oneWayShearLimit,
-      momentFail,
+      momentFail: momentFail || longMomentFail,
       overallStatus,
       concreteVol,
       steelWeight,
@@ -777,8 +865,23 @@ export function calculateFoundationDesign(
   const raftD_mm = depthMm;
   const raftMinThkFail = raftD_mm < 300;
   const raftSelfWeightPressure = (raftD_mm / 1000) * 25.0;
-  const raftPressure = (P_total_raft / raftArea) + raftSelfWeightPressure;
-  const raftSbcStatus = P_total_raft > 0 && raftPressure <= sbc ? 'PASS' : 'FAIL';
+  const xCenterRaft = 0.5 * (minX + maxX);
+  const zCenterRaft = 0.5 * (minZ + maxZ);
+  let mxRaftSls = 0;
+  let mzRaftSls = 0;
+  for (const j of supportJoints) {
+    const pJ = individualLoads[j.id] !== undefined ? individualLoads[j.id] : footingP;
+    const mJ = individualMoments[j.id] || { mx: 0, mz: 0 };
+    mzRaftSls += Math.abs(pJ * (j.x - xCenterRaft) + mJ.mz);
+    mxRaftSls += Math.abs(pJ * ((j.z || 0) - zCenterRaft) + mJ.mx);
+  }
+  const raftTotVertSls = P_total_raft + raftSelfWeightPressure * raftArea;
+  const raftPressure =
+    P_total_raft > 0
+      ? calcBiaxialBearingMax(raftTotVertSls, mzRaftSls, mxRaftSls, raftLength, raftWidth)
+      : Number.POSITIVE_INFINITY;
+  const raftOverturningFail = !Number.isFinite(raftPressure);
+  const raftSbcStatus = !raftOverturningFail && P_total_raft > 0 && raftPressure <= sbc ? 'PASS' : 'FAIL';
 
   const raftBarDia = Math.max(12, rebarDia);
   const raft_d_eff = Math.max(100, raftD_mm - 50 - raftBarDia / 2);
@@ -805,6 +908,26 @@ export function calculateFoundationDesign(
     300,
     Math.max(75, Math.floor(((raftBarArea * 1000) / astRequiredRaft) / 25) * 25)
   );
+  const astRaftProv = (1000 / spacingRaft) * raftBarArea;
+  const raftRebarDeficitFail = astRaftProv + 1e-3 < astRequiredRaft;
+
+  // Raft punching shear around governing column & one-way shear (IS 456 Cl. 31.6 & 34.2.4)
+  let raftPunchFail = false;
+  for (const j of supportJoints) {
+    const colDims = getSupportColumnDims(j.id, frames, sections);
+    const betaC = Math.min(colDims.b, colDims.h) / Math.max(colDims.b, colDims.h);
+    const ks = Math.min(1.0, 0.5 + betaC);
+    const lim = ks * 0.25 * Math.sqrt(fck);
+    const critB = colDims.b + raft_d_eff / 1000;
+    const critH = colDims.h + raft_d_eff / 1000;
+    const pJ = Math.max(0, individualUls[j.id]?.Pu ?? 1.5 * footingP);
+    const vPunch = Math.max(0, pJ - qu_raft * critB * critH);
+    const stress = (vPunch * 1000) / (2 * (critB + critH) * 1000 * raft_d_eff);
+    if (stress > lim) raftPunchFail = true;
+  }
+  const raftOneWayShearStress = (qu_raft * Math.max(0, span_est / 2 - raft_d_eff / 1000) * 1000) / (1000 * raft_d_eff);
+  const raftOneWayShearLimit = getIS456TauC(fck, (astRaftProv / (b_raft * raft_d_eff)) * 100);
+  const raftOneWayFail = raftOneWayShearStress > raftOneWayShearLimit;
 
   const raftConcreteVol = raftArea * (raftD_mm / 1000);
   const numBarsDir1 = Math.ceil((raftWidth * 1000) / spacingRaft) + 1;
@@ -832,7 +955,16 @@ export function calculateFoundationDesign(
     concreteVol: raftConcreteVol,
     steelWeight: raftSteelWeight,
     momentFail: raftMomentFail,
-    overallStatus: raftSbcStatus === 'PASS' && !raftMomentFail && !raftMinThkFail ? 'PASS' : 'FAIL',
+    overallStatus:
+      raftSbcStatus === 'PASS' &&
+      !raftOverturningFail &&
+      !raftMomentFail &&
+      !raftMinThkFail &&
+      !raftRebarDeficitFail &&
+      !raftPunchFail &&
+      !raftOneWayFail
+        ? 'PASS'
+        : 'FAIL',
   };
 
   // 5. Auto-Selection Decision Algorithm

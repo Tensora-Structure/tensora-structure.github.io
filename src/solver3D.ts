@@ -1036,10 +1036,12 @@ function buildDiaphragmMap(
     };
   }
 
-  // Group free joints on each elevated story (Y > 0.05) with >= 2 joints
+  // Group free joints on each elevated story above lowest support (or min Y) with >= 2 joints
+  const supY = joints.filter((j) => j.support && j.support !== 'Free').map((j) => j.y);
+  const baseElevY = supY.length > 0 ? Math.min(...supY) : joints.length > 0 ? Math.min(...joints.map((j) => j.y)) : 0;
   const storyGroups = new Map<number, number[]>();
   joints.forEach((j, idx) => {
-    if (j.y <= 0.05 || j.support !== 'Free') return;
+    if (j.y <= baseElevY + 0.05 || j.support !== 'Free') return;
     const key = Math.round(j.y * 20) / 20;
     if (!storyGroups.has(key)) storyGroups.set(key, []);
     storyGroups.get(key)!.push(idx);
@@ -1223,7 +1225,8 @@ function evaluateMemberStations(
   fLocalFefRaw: number[],
   activeLocalLoads: { type: 'UDL' | 'Point'; wx: number; wy: number; wz: number; offset: number }[],
   jointsMap: Map<string, Joint>,
-  jointDegrees: Map<string, number>
+  jointDegrees: Map<string, number>,
+  kgLocalRaw?: number[][] | null
 ): FrameForcesResult {
   const { frame, idxI, idxJ, axes, E, Iz, Iy, kLocalRaw, recoverDisplacements } = mem;
   const L = axes.L;
@@ -1246,7 +1249,8 @@ function evaluateMemberStations(
   for (let r = 0; r < 12; r++) {
     let sum = fLocalFefRaw[r];
     for (let c = 0; c < 12; c++) {
-      sum += kLocalRaw[r][c] * uLocal[c];
+      const kVal = kgLocalRaw ? kLocalRaw[r][c] + kgLocalRaw[r][c] : kLocalRaw[r][c];
+      sum += kVal * uLocal[c];
     }
     fLocal[r] = sum;
   }
@@ -1847,13 +1851,15 @@ function runModalAnalysis(
     });
   });
 
+  const supElevs = joints.filter((j) => j.support && j.support !== 'Free').map((j) => j.y);
+  const modalBaseElevY = supElevs.length > 0 ? Math.min(...supElevs) : joints.length > 0 ? Math.min(...joints.map((j) => j.y)) : 0;
   let totalDeadWeightKN = 0;
   let totalSeismicWeightKN = 0;
   let sumWX = 0;
   let sumWZ = 0;
   joints.forEach((j, idx) => {
     totalDeadWeightKN += nodalDeadKN[idx];
-    if (j.y > 0.05) {
+    if (j.y > modalBaseElevY + 0.05) {
       totalSeismicWeightKN += nodalSeismicKN[idx];
       sumWX += nodalSeismicKN[idx] * j.x;
       sumWZ += nodalSeismicKN[idx] * (j.z || 0);
@@ -1864,11 +1870,11 @@ function runModalAnalysis(
     z: totalSeismicWeightKN > 1e-6 ? sumWZ / totalSeismicWeightKN : 0,
   };
 
-  // Master mass DOFs: active translational X and Z (only when elevated & positive mass)
+  // Master mass DOFs: active translational X and Z (only when elevated above base & positive mass)
   // Collect per-joint entries so any downsampling keeps X and Z paired and conserves total story mass!
   const candidateNodes: { jIdx: number; massT: number; hasX: boolean; hasZ: boolean; storyKey: number }[] = [];
   joints.forEach((j, idx) => {
-    if (j.y <= 0.05 || j.support !== 'Free') return;
+    if (j.y <= modalBaseElevY + 0.05 || j.support !== 'Free') return;
     const hasX = !isPlanarZY && !solverLockedDofs[6 * idx];
     const hasZ = !isPlanarXY && !solverLockedDofs[6 * idx + 2];
     if (!hasX && !hasZ) return;
@@ -2344,53 +2350,70 @@ function computeTallBuildingSummary(params: {
 
   let maxStabilityTheta = 0;
   let stabilityStory: string | undefined;
-  const latCaseForShear = windEntries[0];
-  const latShearMeta = latCaseForShear ? combosToSolve.find((c) => c.id === latCaseForShear.caseOrComboId) : undefined;
-  const latShearScale =
-    latShearMeta && !latShearMeta.isRawCase && !latShearMeta.isServiceability
-      ? Math.max(1.0, ...Array.from(latIds).map((id) => Math.abs(latShearMeta.factors[id] || 0)))
-      : 1.0;
 
-  if (latCaseForShear && levels.length >= 2) {
-    // Include both Columns and Braces (shear-wall eq. struts SW_* & outriggers OUT_*) for exact storey P and V
+  if (windEntries.length > 0 && levels.length >= 2) {
+    // Evaluate θ_i = (P_i * Δ_i) / (V_i * h_i) per lateral load case so V_i and Δ_i ALWAYS come from the SAME case!
     const vertAndBraceFrames = frames.filter((f) => f.type === 'Column' || f.type === 'Brace');
-    for (let i = 1; i < levels.length; i++) {
-      const yMid = 0.5 * (levels[i - 1] + levels[i]);
-      let P_story = 0;
-      let V_story = 0;
-      for (const cf of vertAndBraceFrames) {
-        const nI = jointById.get(cf.nodeI);
-        const nJ = jointById.get(cf.nodeJ);
-        if (!nI || !nJ) continue;
-        const yMinC = Math.min(nI.y, nJ.y);
-        const yMaxC = Math.max(nI.y, nJ.y);
-        if (yMinC <= yMid && yMaxC >= yMid) {
-          const dx = nJ.x - nI.x;
-          const dy = nJ.y - nI.y;
-          const dz = (nJ.z || 0) - (nI.z || 0);
-          const Lc = Math.max(1e-6, Math.hypot(dx, dy, dz));
-          const ffG = gravityCase.frameForces[cf.id];
-          if (ffG) {
-            const pAxial = Math.max(0, -(ffG.minAxial ?? -ffG.maxAxial)) / gravScale;
-            P_story += cf.type === 'Column' ? pAxial : pAxial * (Math.abs(dy) / Lc);
-          }
-          const ffL = latCaseForShear.frameForces[cf.id];
-          if (ffL) {
-            if (cf.type === 'Column') {
-              V_story += Math.hypot(ffL.maxShear, ffL.maxShearZ || 0) / latShearScale;
-            } else {
-              V_story += (ffL.maxAxial * Math.hypot(dx, dz)) / (Lc * latShearScale);
+    for (const cr of windEntries) {
+      const latShearMeta = combosToSolve.find((c) => c.id === cr.caseOrComboId);
+      const latShearScale =
+        latShearMeta && !latShearMeta.isRawCase && !latShearMeta.isServiceability
+          ? Math.max(1.0, ...Array.from(latIds).map((id) => Math.abs(latShearMeta.factors[id] || 0)))
+          : 1.0;
+
+      for (let i = 1; i < levels.length; i++) {
+        const hSt = Math.max(0.5, levels[i] - levels[i - 1]);
+        const topJ = joints.filter((j) => Math.abs(j.y - levels[i]) < 0.05);
+        const botJ = joints.filter((j) => Math.abs(j.y - levels[i - 1]) < 0.05);
+        if (topJ.length === 0 || botJ.length === 0) continue;
+
+        const avgTx = topJ.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / topJ.length;
+        const avgTz = topJ.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / topJ.length;
+        const avgBx = botJ.reduce((s, j) => s + (cr.displacements[j.id]?.dx || 0), 0) / botJ.length;
+        const avgBz = botJ.reduce((s, j) => s + (cr.displacements[j.id]?.dz || 0), 0) / botJ.length;
+        const driftCaseMm = Math.hypot(avgTx - avgBx, avgTz - avgBz) / latShearScale;
+
+        const yMid = 0.5 * (levels[i - 1] + levels[i]);
+        let P_story = 0;
+        let V_storyX = 0;
+        let V_storyZ = 0;
+        for (const cf of vertAndBraceFrames) {
+          const nI = jointById.get(cf.nodeI);
+          const nJ = jointById.get(cf.nodeJ);
+          if (!nI || !nJ) continue;
+          const yMinC = Math.min(nI.y, nJ.y);
+          const yMaxC = Math.max(nI.y, nJ.y);
+          if (yMinC <= yMid && yMaxC >= yMid) {
+            const dx = nJ.x - nI.x;
+            const dy = nJ.y - nI.y;
+            const dz = (nJ.z || 0) - (nI.z || 0);
+            const Lc = Math.max(1e-6, Math.hypot(dx, dy, dz));
+            const ffG = gravityCase.frameForces[cf.id];
+            if (ffG) {
+              const pAxial = Math.max(0, -(ffG.minAxial ?? -ffG.maxAxial)) / gravScale;
+              P_story += cf.type === 'Column' ? pAxial : pAxial * (Math.abs(dy) / Lc);
+            }
+            const ffL = cr.frameForces[cf.id];
+            if (ffL) {
+              if (cf.type === 'Column') {
+                V_storyX += Math.abs(ffL.maxShear) / latShearScale;
+                V_storyZ += Math.abs(ffL.maxShearZ || 0) / latShearScale;
+              } else {
+                const fAx = Math.abs(ffL.maxAxial) / latShearScale;
+                V_storyX += (fAx * Math.abs(dx)) / Lc;
+                V_storyZ += (fAx * Math.abs(dz)) / Lc;
+              }
             }
           }
         }
-      }
-      const sd = storyDrifts[i - 1];
-      if (sd && V_story > 1.0 && P_story > 1.0) {
-        const dMeters = Math.max(sd.maxDriftXMm, sd.maxDriftZMm) / 1000;
-        const theta = (P_story * dMeters) / (V_story * sd.storyHeightM);
-        if (Number.isFinite(theta) && theta > maxStabilityTheta) {
-          maxStabilityTheta = theta;
-          stabilityStory = sd.storyLabel;
+        const V_story = Math.hypot(V_storyX, V_storyZ);
+        if (V_story > 1.0 && P_story > 1.0 && driftCaseMm > 1e-6) {
+          const theta = (P_story * (driftCaseMm / 1000)) / (V_story * hSt);
+          if (Number.isFinite(theta) && theta > maxStabilityTheta) {
+            maxStabilityTheta = theta;
+            stabilityStory =
+              i === levels.length - 1 ? `Roof (${levels[i].toFixed(1)}m)` : `Story ${i} (${levels[i].toFixed(1)}m)`;
+          }
         }
       }
     }
@@ -3009,10 +3032,7 @@ export function solveStructure3D(
   }
 
   const U_linearValid = U_linearList as number[][];
-  const pDeltaPattern =
-    pDeltaEnabled && linearZeroLock.some(Boolean)
-      ? buildSkylinePattern(diagMap, reducedLocked, null, memberList)
-      : linearPattern;
+  const pDeltaPattern = linearPattern;
 
   // P-Delta refinement
   const tol = Math.max(1e-8, solverOptions?.tolerance || 1e-5);
@@ -3025,6 +3045,7 @@ export function solveStructure3D(
     const { F_uncon, memberFefs } = builtForces[cIdx];
     let U = U_linearValid[cIdx];
     let lastMemberKgList: (number[][] | null)[] | null = null;
+    let lastMemberKgLocalList: (number[][] | null)[] | null = null;
     let pDeltaIterations = 0;
 
     if (pDeltaEnabled && !combo.isRawCase) {
@@ -3043,6 +3064,7 @@ export function solveStructure3D(
       for (let iter = 1; iter <= maxIter; iter++) {
         pDeltaIterations = iter;
         const memberKgList: (number[][] | null)[] = new Array(memberList.length);
+        const memberKgLocalList: (number[][] | null)[] = new Array(memberList.length);
 
         for (let mIdx = 0; mIdx < memberList.length; mIdx++) {
           const mem = memberList[mIdx];
@@ -3064,6 +3086,7 @@ export function solveStructure3D(
           // exclude them from K_g to prevent rigid-diaphragm wedging artifacts while real columns/beams/outriggers retain exact P-Delta.
           if (mem.frame.id.startsWith('SW_')) {
             memberKgList[mIdx] = null;
+            memberKgLocalList[mIdx] = null;
             continue;
           }
           const kgLocalRaw = buildGeometricStiffness12(P_avg, mem.axes.L);
@@ -3074,6 +3097,7 @@ export function solveStructure3D(
             const { kEff: kCombEff } = condenseLocalReleases(kCombRaw, relIndices);
             kgLocalEff = kCombEff.map((row, r) => row.map((v, c) => v - mem.kLocalEff[r][c]));
           }
+          memberKgLocalList[mIdx] = kgLocalRaw;
           memberKgList[mIdx] = transformMatrix12ToGlobal(kgLocalEff, mem.axes.R);
         }
 
@@ -3124,6 +3148,7 @@ export function solveStructure3D(
         }
 
         lastMemberKgList = memberKgList;
+        lastMemberKgLocalList = memberKgLocalList;
         let maxDiff = 0;
         let maxNorm = 0;
         for (let d = 0; d < numDof; d++) {
@@ -3204,7 +3229,8 @@ export function solveStructure3D(
         memberFefs[mIdx].fLocalFefRaw,
         memberFefs[mIdx].activeLocalLoads,
         jointsMap,
-        jointDegrees
+        jointDegrees,
+        lastMemberKgLocalList ? lastMemberKgLocalList[mIdx] : null
       );
     }
 

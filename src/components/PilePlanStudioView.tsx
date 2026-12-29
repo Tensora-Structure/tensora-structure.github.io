@@ -1324,6 +1324,7 @@ export function PilePlanStudioView({
     let capRebarINR = 0;
     let excavationINR = 0;
     let totalDrillM = 0;
+    let pccVol = 0;
 
     for (const g of evaluatedGroups) {
       pileConcreteVol += g.cost.pileConcreteVolM3;
@@ -1339,6 +1340,7 @@ export function PilePlanStudioView({
       excavationINR += g.cost.excavationINR;
       totalDrillM +=
         g.piles.length * Math.max(0.5, g.proposal.tipDepthM - settings.cutOffLevelM);
+      pccVol += (g.capDesign.capLengthX_m + 0.3) * (g.capDesign.capWidthZ_m + 0.3) * 0.1;
     }
 
     const boqRows: FoundationBoqRow[] = [
@@ -1373,6 +1375,14 @@ export function PilePlanStudioView({
         unit: 'm³',
         rateINR: excavationVol > 0 ? Math.round(excavationINR / excavationVol) : 0,
         amountINR: Math.round(excavationINR),
+      },
+      {
+        item: 'PCC Blinding (M10/M15)',
+        spec: '100 mm levelling course beneath pile caps',
+        quantity: Number(pccVol.toFixed(2)),
+        unit: 'm³',
+        rateINR: 5200,
+        amountINR: Math.round(pccVol * 5200),
       },
       {
         item: `Pile Cap Concrete (M${settings.capConcreteGrade})`,
@@ -1462,6 +1472,55 @@ export function PilePlanStudioView({
         unitWtKgM: unitWtZ,
         totalWeightKg: cntZ * cutZ * unitWtZ,
       });
+      if (cd.topDistSteelKg > 0) {
+        const uw10 = ((Math.PI * 10 * 10) / 4 / 1e6) * 7850;
+        const topLen = cd.topDistSteelKg / uw10;
+        bbsRows.push({
+          mark: `${g.proposal.id}-TD`,
+          member: `Cap ${g.proposal.id} Top Distribution Mat`,
+          shapeCode: 'IS-2502: 00',
+          diaMm: 10,
+          spacingOrCount: '@200 c/c (both ways)',
+          cutLengthM: Math.max(0.5, cd.capLengthX_m - 0.15),
+          totalCount: Math.max(2, Math.round(topLen / Math.max(0.5, cd.capLengthX_m - 0.15))),
+          totalLengthM: topLen,
+          unitWtKgM: uw10,
+          totalWeightKg: cd.topDistSteelKg,
+        });
+      }
+      if (cd.hangerSteelKg > 0) {
+        const uw12 = ((Math.PI * 12 * 12) / 4 / 1e6) * 7850;
+        const hLen = cd.hangerSteelKg / uw12;
+        bbsRows.push({
+          mark: `${g.proposal.id}-HG`,
+          member: `Cap ${g.proposal.id} Side-Face & Hanger Ties`,
+          shapeCode: 'IS-2502: 51',
+          diaMm: 12,
+          spacingOrCount: `${Math.max(2, Math.floor(cd.capDepthMm / 250))} perimeter layers`,
+          cutLengthM: Math.max(1.0, 2 * (cd.capLengthX_m + cd.capWidthZ_m)),
+          totalCount: Math.max(2, Math.round(hLen / Math.max(1.0, 2 * (cd.capLengthX_m + cd.capWidthZ_m)))),
+          totalLengthM: hLen,
+          unitWtKgM: uw12,
+          totalWeightKg: cd.hangerSteelKg,
+        });
+      }
+      if (g.cost.pileRebarKg > 0) {
+        const uw16 = ((Math.PI * 16 * 16) / 4 / 1e6) * 7850;
+        const pLen = g.cost.pileRebarKg / uw16;
+        const pileLenM = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM + 0.6);
+        bbsRows.push({
+          mark: `${g.proposal.id}-PC`,
+          member: `Pile Cage & Links (${g.piles.length} piles incl. starter dowels)`,
+          shapeCode: 'IS-2502: 00',
+          diaMm: 16,
+          spacingOrCount: `${g.piles.length} cages`,
+          cutLengthM: pileLenM,
+          totalCount: Math.max(1, Math.round(pLen / pileLenM)),
+          totalLengthM: pLen,
+          unitWtKgM: uw16,
+          totalWeightKg: g.cost.pileRebarKg,
+        });
+      }
     }
 
     const schedulePreviewLimit = 60;

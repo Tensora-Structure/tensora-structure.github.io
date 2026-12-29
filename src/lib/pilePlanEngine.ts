@@ -1367,7 +1367,8 @@ export function computeIS2911SinglePileCapacity(
     const k1Ref = lerpTable(IS2911_K1_TABLE, cu);
     // Reference pile width 0.3 m adjustment (conservative)
     subgradeParamKNm3 = Math.max(800, k1Ref * clamp(0.3 / D, 0.35, 1.0));
-    stiffnessFactorM = Math.pow(safeDiv(eiKNm2, subgradeParamKNm3, 1), 0.25);
+    // IS 2911 Part 1/Sec 2:2010 Annex C: R = [EI / (K * D)]^(1/4), with K in kN/m³ and D in m -> R in m
+    stiffnessFactorM = Math.pow(safeDiv(eiKNm2, subgradeParamKNm3 * D, 1), 0.25);
     depthToFixityM =
       settings.lateralHeadCondition === 'Fixed' ? 1.9 * stiffnessFactorM : 1.4 * stiffnessFactorM;
   } else {
@@ -1952,18 +1953,21 @@ function estimateConverseLabarreEta(pileCount: number, diameterM: number, spacin
 }
 
 function pickCapBarAndSpacing(astReqMm2PerM: number, preferredDiaMm = 16): { diaMm: number; spacingMm: number } {
-  const dias = [preferredDiaMm, 12, 16, 20, 25];
-  for (const d of dias) {
+  const dias = Array.from(new Set([preferredDiaMm, 12, 16, 20, 25, 28, 32])).sort((a, b) => a - b);
+  const candidates = dias.filter((d) => d >= preferredDiaMm).concat(dias.filter((d) => d < preferredDiaMm));
+  const ordered = Array.from(new Set([...candidates.filter((d) => d >= preferredDiaMm), ...dias])).sort((a, b) => a - b);
+  for (const d of ordered) {
+    if (d < Math.min(preferredDiaMm, 12)) continue;
     const barArea = (Math.PI * d * d) / 4;
     const rawSpacing = safeDiv(barArea * 1000, Math.max(1, astReqMm2PerM), 300);
-    if (rawSpacing >= 100 || d === 25) {
+    if (rawSpacing >= 100 || d === 32) {
       return {
         diaMm: d,
         spacingMm: clamp(roundDownTo(rawSpacing, 25), 75, 300),
       };
     }
   }
-  return { diaMm: 16, spacingMm: 150 };
+  return { diaMm: 32, spacingMm: 75 };
 }
 
 function computeFlexuralAstMm2PerM(muKNmPerM: number, fck: number, fy: number, dEffMm: number, Dmm: number): {
@@ -2160,23 +2164,29 @@ function evaluatePileCapGroupAtDepth(
   const spacingM = appliedSpacingFactor * D;
   const requiredMinSpacingM = requiredSpacingFactor * D;
 
-  const pileCoords: PilePatternCoord[] =
-    proposal.manualPileCoords && proposal.manualPileCoords.length > 0
-      ? proposal.manualPileCoords.map((pt, index) => ({
-          index,
-          localX: pt.x_m - centroidX,
-          localZ: pt.z_m - centroidZ,
-          x_m: pt.x_m,
-          z_m: pt.z_m,
-        }))
-      : generatePileCapPattern(
-          proposal.pileCount,
-          centroidX,
-          centroidZ,
-          spacingM,
-          principalAngleRad,
-          proposal.quarterTurns
-        );
+  const isManualPiles = Boolean(proposal.manualPileCoords && proposal.manualPileCoords.length > 0);
+  const groupOriginX = isManualPiles
+    ? proposal.manualPileCoords!.reduce((s, pt) => s + pt.x_m, 0) / proposal.manualPileCoords!.length
+    : centroidX;
+  const groupOriginZ = isManualPiles
+    ? proposal.manualPileCoords!.reduce((s, pt) => s + pt.z_m, 0) / proposal.manualPileCoords!.length
+    : centroidZ;
+  const pileCoords: PilePatternCoord[] = isManualPiles
+    ? proposal.manualPileCoords!.map((pt, index) => ({
+        index,
+        localX: pt.x_m - groupOriginX,
+        localZ: pt.z_m - groupOriginZ,
+        x_m: pt.x_m,
+        z_m: pt.z_m,
+      }))
+    : generatePileCapPattern(
+        proposal.pileCount,
+        centroidX,
+        centroidZ,
+        spacingM,
+        principalAngleRad,
+        proposal.quarterTurns
+      );
   const N = pileCoords.length;
 
   // Actual minimum center-to-center spacing
@@ -2241,8 +2251,8 @@ function evaluatePileCapGroupAtDepth(
   let torsionKNm = 0;
 
   for (const m of members) {
-    const dx = m.x_m - centroidX;
-    const dz = m.z_m - centroidZ;
+    const dx = m.x_m - groupOriginX;
+    const dz = m.z_m - groupOriginZ;
     const pDown = Math.max(0, m.compressionKN);
     totalMomentXKNm += -m.momentXKNm + dz * pDown;
     totalMomentZKNm += m.momentZKNm + dx * pDown;
@@ -2362,55 +2372,124 @@ function evaluatePileCapGroupAtDepth(
   }
 
   // Structural Pile-Cap Design (IS 456 Cl. 34.1.2, 34.2, 31.6)
-  const critCol = members.reduce((best, cur) =>
-    cur.compressionKN >= best.compressionKN ? cur : best
-  , members[0]);
-  const colB = critCol ? Math.max(0.2, critCol.colB_m) : 0.3;
-  const colH = critCol ? Math.max(0.2, critCol.colH_m) : 0.3;
-
-  // Factored bending moments about column faces (in kNm/m strip across orthogonal cap width)
-  let totalMux = 0;
-  let totalMuz = 0;
-  let vOneWayX = 0;
-  let vOneWayZ = 0;
-  let avMinX = Number.POSITIVE_INFINITY;
-  let avMinZ = Number.POSITIVE_INFINITY;
-
+  // Free-body cuts at each column's actual faces (multi-column exact equilibrium + partial pile overlap)
   const dEffM = dEffMm / 1000;
-  for (const p of piles) {
-    const pu = 1.5 * Math.max(0, p.compressionDemandKN);
-    const armX = Math.max(0, Math.abs(p.dx_m) - colB * 0.5);
-    const armZ = Math.max(0, Math.abs(p.dz_m) - colH * 0.5);
-    if (p.dx_m > colB * 0.5) totalMux += pu * armX;
-    if (p.dz_m > colH * 0.5) totalMuz += pu * armZ;
-    if (p.dx_m > colB * 0.5 + dEffM) {
-      vOneWayX += pu;
-      avMinX = Math.min(avMinX, armX);
+  const halfCapX = capLengthX_m * 0.5;
+  const halfCapZ = capWidthZ_m * 0.5;
+  const pileForceFracOnSide = (center: number, cut: number, dir: 1 | -1): number => {
+    const dSigned = (center - cut) * dir; // positive when pile center is on side `dir`
+    const r = 0.5 * D;
+    if (dSigned >= r) return 1;
+    if (dSigned <= -r) return 0;
+    if (option.shape === 'Round') {
+      const dist = -dSigned; // positive when less than half inside
+      const clampedD = clamp(dist / r, -1, 1);
+      const areaFrac = (Math.acos(clampedD) - clampedD * Math.sqrt(Math.max(0, 1 - clampedD * clampedD))) / Math.PI;
+      return clamp(areaFrac, 0, 1);
     }
-    if (p.dz_m > colH * 0.5 + dEffM) {
-      vOneWayZ += pu;
-      avMinZ = Math.min(avMinZ, armZ);
+    return clamp((dSigned + r) / D, 0, 1);
+  };
+  const colOverlapOnSide = (center: number, width: number, cut: number, dir: 1 | -1): { frac: number; arm: number } => {
+    const lo = center - 0.5 * width;
+    const hi = center + 0.5 * width;
+    const sLo = dir === 1 ? Math.max(lo, cut) : lo;
+    const sHi = dir === 1 ? hi : Math.min(hi, cut);
+    if (sHi <= sLo + 1e-9) return { frac: 0, arm: 0 };
+    const frac = (sHi - sLo) / Math.max(1e-6, width);
+    const mid = 0.5 * (sLo + sHi);
+    return { frac, arm: Math.abs(mid - cut) };
+  };
+
+  const isMultiCol = members.length > 1;
+  const colEntries = members.length > 0
+    ? members.map((m) => ({
+        colDx: m.x_m - groupOriginX,
+        colDz: m.z_m - groupOriginZ,
+        colB: Math.max(0.2, m.colB_m),
+        colH: Math.max(0.2, m.colH_m),
+        pu: 1.5 * Math.max(0, m.compressionKN),
+        mux: 1.5 * (m.momentXKNm || 0),
+        muz: 1.5 * (m.momentZKNm || 0),
+        id: m.jointId,
+      }))
+    : [{ colDx: 0, colDz: 0, colB: 0.3, colH: 0.3, pu: 1.5 * totalCompMembers, mux: 0, muz: 0, id: 'C1' }];
+
+  const evalAxisCuts = (axis: 'X' | 'Z') => {
+    const cuts: Array<{ cut: number; dir: 1 | -1 }> = [];
+    const sorted = [...colEntries].sort((a, b) => (axis === 'X' ? a.colDx - b.colDx : a.colDz - b.colDz));
+    for (const c of sorted) {
+      const pos = axis === 'X' ? c.colDx : c.colDz;
+      const w = axis === 'X' ? c.colB : c.colH;
+      cuts.push({ cut: pos + 0.5 * w, dir: 1 });
+      cuts.push({ cut: pos - 0.5 * w, dir: -1 });
     }
-  }
+    if (isMultiCol) {
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const p1 = axis === 'X' ? sorted[i].colDx : sorted[i].colDz;
+        const p2 = axis === 'X' ? sorted[i + 1].colDx : sorted[i + 1].colDz;
+        if (Math.abs(p2 - p1) > 0.05) {
+          const mid = 0.5 * (p1 + p2);
+          cuts.push({ cut: mid, dir: 1 });
+          cuts.push({ cut: mid, dir: -1 });
+        }
+      }
+    }
+    let maxM = 0;
+    let maxV = 0;
+    let govAv = Number.POSITIVE_INFINITY;
+    for (const { cut, dir } of cuts) {
+      let mNet = 0;
+      for (const p of piles) {
+        const pCoord = axis === 'X' ? p.dx_m : p.dz_m;
+        const dSigned = (pCoord - cut) * dir;
+        if (dSigned > 0) {
+          const pNet = Math.max(0, p.compressionDemandKN - (isMultiCol ? capSelfWeightKN / N : 0));
+          mNet += 1.5 * pNet * dSigned;
+        }
+      }
+      if (isMultiCol) {
+        for (const c of colEntries) {
+          const ov = colOverlapOnSide(axis === 'X' ? c.colDx : c.colDz, axis === 'X' ? c.colB : c.colH, cut, dir);
+          if (ov.frac > 0) mNet -= c.pu * ov.frac * ov.arm;
+        }
+      }
+      maxM = Math.max(maxM, Math.abs(mNet));
 
-  // Check both + and - faces so asymmetric patterns (N=3,5,7...) take governing side (incl. short-span shear arm)
-  let negAvMinX = Number.POSITIVE_INFINITY;
-  let negAvMinZ = Number.POSITIVE_INFINITY;
-  for (const p of piles) {
-    if (p.dx_m < -(colB * 0.5 + dEffM)) negAvMinX = Math.min(negAvMinX, Math.max(0, Math.abs(p.dx_m) - colB * 0.5));
-    if (p.dz_m < -(colH * 0.5 + dEffM)) negAvMinZ = Math.min(negAvMinZ, Math.max(0, Math.abs(p.dz_m) - colH * 0.5));
-  }
-  const negMux = piles.reduce((s, p) => (p.dx_m < -colB * 0.5 ? s + 1.5 * p.compressionDemandKN * (Math.abs(p.dx_m) - colB * 0.5) : s), 0);
-  const negMuz = piles.reduce((s, p) => (p.dz_m < -colH * 0.5 ? s + 1.5 * p.compressionDemandKN * (Math.abs(p.dz_m) - colH * 0.5) : s), 0);
-  const negVx = piles.reduce((s, p) => (p.dx_m < -(colB * 0.5 + dEffM) ? s + 1.5 * p.compressionDemandKN : s), 0);
-  const negVz = piles.reduce((s, p) => (p.dz_m < -(colH * 0.5 + dEffM) ? s + 1.5 * p.compressionDemandKN : s), 0);
+      const cutV = cut + dir * dEffM;
+      let vNet = 0;
+      let minAvCut = Number.POSITIVE_INFINITY;
+      for (const p of piles) {
+        const pCoord = axis === 'X' ? p.dx_m : p.dz_m;
+        const frac = pileForceFracOnSide(pCoord, cutV, dir);
+        if (frac > 1e-6) {
+          const pNet = Math.max(0, p.compressionDemandKN - (isMultiCol ? capSelfWeightKN / N : 0));
+          vNet += 1.5 * pNet * frac;
+          const av = (pCoord - cut) * dir;
+          if (av > 0.01) minAvCut = Math.min(minAvCut, av);
+        }
+      }
+      if (isMultiCol) {
+        for (const c of colEntries) {
+          const ov = colOverlapOnSide(axis === 'X' ? c.colDx : c.colDz, axis === 'X' ? c.colB : c.colH, cutV, dir);
+          if (ov.frac > 0) vNet -= c.pu * ov.frac;
+        }
+      }
+      if (Math.abs(vNet) > maxV) {
+        maxV = Math.abs(vNet);
+        govAv = minAvCut;
+      }
+    }
+    return { maxM, maxV, govAv };
+  };
 
-  const muxPerM = safeDiv(Math.max(totalMux, negMux), Math.max(0.5, capWidthZ_m));
-  const muzPerM = safeDiv(Math.max(totalMuz, negMuz), Math.max(0.5, capLengthX_m));
-  const govVx = Math.max(vOneWayX, negVx);
-  const govVz = Math.max(vOneWayZ, negVz);
-  const govAvMinX = vOneWayX >= negVx ? avMinX : negAvMinX;
-  const govAvMinZ = vOneWayZ >= negVz ? avMinZ : negAvMinZ;
+  const axisX = evalAxisCuts('X');
+  const axisZ = evalAxisCuts('Z');
+  const muxPerM = safeDiv(axisX.maxM, Math.max(0.5, capWidthZ_m));
+  const muzPerM = safeDiv(axisZ.maxM, Math.max(0.5, capLengthX_m));
+  const govVx = axisX.maxV;
+  const govVz = axisZ.maxV;
+  const govAvMinX = axisX.govAv;
+  const govAvMinZ = axisZ.govAv;
 
   const flexX = computeFlexuralAstMm2PerM(muxPerM, fckCap, fy, dEffMm, capDepthMm);
   const flexZ = computeFlexuralAstMm2PerM(muzPerM, fckCap, fy, dEffMm, capDepthMm);
@@ -2420,6 +2499,8 @@ function evaluatePileCapGroupAtDepth(
 
   const astProvX = safeDiv((Math.PI * barsX.diaMm * barsX.diaMm * 0.25) * 1000, barsX.spacingMm);
   const astProvZ = safeDiv((Math.PI * barsZ.diaMm * barsZ.diaMm * 0.25) * 1000, barsZ.spacingMm);
+  const rebarDeficitX = astProvX + 1e-3 < flexX.ast;
+  const rebarDeficitZ = astProvZ + 1e-3 < flexZ.ast;
 
   const tauCMax = getIS456TauCMax(fckCap);
   const tauCXBase = getIS456TauC(fckCap, (astProvX / (1000 * dEffMm)) * 100);
@@ -2434,38 +2515,77 @@ function evaluatePileCapGroupAtDepth(
   const oneWayShearX_MPa = safeDiv(govVx * 1000, capWidthZ_m * 1000 * dEffMm);
   const oneWayShearZ_MPa = safeDiv(govVz * 1000, capLengthX_m * 1000 * dEffMm);
 
-  // Punching shear at d/2 around governing column (IS 456 Cl. 31.6.3)
-  const betaC = safeDiv(Math.min(colB, colH), Math.max(colB, colH), 1);
-  const ks = Math.min(1.0, 0.5 + betaC);
-  const colPunchingLimit_MPa = ks * 0.25 * Math.sqrt(fckCap);
-  const critColB = colB + dEffM;
-  const critColH = colH + dEffM;
-  const colPerimMm = 2 * (critColB + critColH) * 1000;
-  const colPu = critCol ? 1.5 * Math.max(0, critCol.compressionKN) : 1.5 * totalCompMembers;
-  const pilesInsideCol = piles
-    .filter((p) => Math.abs(p.dx_m) <= critColB * 0.5 && Math.abs(p.dz_m) <= critColH * 0.5)
-    .reduce((s, p) => s + 1.5 * p.compressionDemandKN, 0);
-  const colPunchForceKN = Math.max(0, colPu - pilesInsideCol);
-  const colPunchingStress_MPa = safeDiv(colPunchForceKN * 1000, colPerimMm * dEffMm);
+  // Punching shear at d/2 around ALL columns (IS 456 Cl. 31.6.3, edge-clipped + moment transfer)
+  let colPunchingStress_MPa = 0;
+  let colPunchingLimit_MPa = 0.25 * Math.sqrt(fckCap);
+  let worstColPunchRatio = -1;
+  for (const c of colEntries) {
+    const betaC = safeDiv(Math.min(c.colB, c.colH), Math.max(c.colB, c.colH), 1);
+    const ks = Math.min(1.0, 0.5 + betaC);
+    const limMPa = ks * 0.25 * Math.sqrt(fckCap);
+    const critColB = c.colB + dEffM;
+    const critColH = c.colH + dEffM;
+    const xLoRaw = c.colDx - critColB * 0.5;
+    const xHiRaw = c.colDx + critColB * 0.5;
+    const zLoRaw = c.colDz - critColH * 0.5;
+    const zHiRaw = c.colDz + critColH * 0.5;
+    const xLo = Math.max(-halfCapX, xLoRaw);
+    const xHi = Math.min(halfCapX, xHiRaw);
+    const zLo = Math.max(-halfCapZ, zLoRaw);
+    const zHi = Math.min(halfCapZ, zHiRaw);
+    const effPerimM =
+      (xHiRaw <= halfCapX + 1e-6 ? Math.max(0, zHi - zLo) : 0) +
+      (xLoRaw >= -halfCapX - 1e-6 ? Math.max(0, zHi - zLo) : 0) +
+      (zHiRaw <= halfCapZ + 1e-6 ? Math.max(0, xHi - xLo) : 0) +
+      (zLoRaw >= -halfCapZ - 1e-6 ? Math.max(0, xHi - xLo) : 0);
+    const colPerimMm = Math.max(200, (effPerimM > 0.05 ? effPerimM : 2 * (critColB + critColH)) * 1000);
+    const pilesInsideCol = piles.reduce((s, p) => {
+      const fx = pileForceFracOnSide(p.dx_m, xLo, 1) * pileForceFracOnSide(p.dx_m, xHi, -1);
+      const fz = pileForceFracOnSide(p.dz_m, zLo, 1) * pileForceFracOnSide(p.dz_m, zHi, -1);
+      return s + 1.5 * Math.max(0, p.compressionDemandKN) * fx * fz;
+    }, 0);
+    const colPunchForceKN = Math.max(0, c.pu - pilesInsideCol);
+    const b1_mm = Math.max(100, (xHi - xLo) * 1000);
+    const b2_mm = Math.max(100, (zHi - zLo) * 1000);
+    const gammaVx = 1 - 1 / (1 + (2 / 3) * Math.sqrt(b1_mm / b2_mm));
+    const gammaVz = 1 - 1 / (1 + (2 / 3) * Math.sqrt(b2_mm / b1_mm));
+    const Jcx = (dEffMm * Math.pow(b1_mm, 3)) / 6 + (b1_mm * Math.pow(dEffMm, 3)) / 6 + (dEffMm * b2_mm * Math.pow(b1_mm, 2)) / 2;
+    const Jcz = (dEffMm * Math.pow(b2_mm, 3)) / 6 + (b2_mm * Math.pow(dEffMm, 3)) / 6 + (dEffMm * b1_mm * Math.pow(b2_mm, 2)) / 2;
+    const directStress = safeDiv(colPunchForceKN * 1000, colPerimMm * dEffMm);
+    const momStress =
+      (gammaVx * Math.abs(c.muz) * 1e6 * (b1_mm * 0.5)) / Math.max(1e-6, Jcx) +
+      (gammaVz * Math.abs(c.mux) * 1e6 * (b2_mm * 0.5)) / Math.max(1e-6, Jcz);
+    const totStress = directStress + momStress;
+    const ratio = safeDiv(totStress, limMPa, 0);
+    if (ratio > worstColPunchRatio) {
+      worstColPunchRatio = ratio;
+      colPunchingStress_MPa = totStress;
+      colPunchingLimit_MPa = limMPa;
+    }
+  }
 
-  // Punching shear at d/2 around max-loaded corner pile (trimmed to cap edges)
-  const maxPile = piles.reduce((a, b) => (b.compressionDemandKN > a.compressionDemandKN ? b : a), piles[0]);
+  // Punching shear at d/2 around ALL piles (edge-clipped; pick worst utilization so corner piles govern on N=5!)
   const pilePunchingLimit_MPa = 0.25 * Math.sqrt(fckCap);
-  const halfCapX = capLengthX_m * 0.5;
-  const halfCapZ = capWidthZ_m * 0.5;
-  const edgeXPos = Math.min(halfCapX, maxPile.dx_m + 0.5 * D + 0.5 * dEffM);
-  const edgeXNeg = Math.max(-halfCapX, maxPile.dx_m - 0.5 * D - 0.5 * dEffM);
-  const edgeZPos = Math.min(halfCapZ, maxPile.dz_m + 0.5 * D + 0.5 * dEffM);
-  const edgeZNeg = Math.max(-halfCapZ, maxPile.dz_m - 0.5 * D - 0.5 * dEffM);
-  const trimmedPilePerimM =
-    (edgeXPos < halfCapX - 1e-6 ? edgeZPos - edgeZNeg : 0) +
-    (edgeXNeg > -halfCapX + 1e-6 ? edgeZPos - edgeZNeg : 0) +
-    (edgeZPos < halfCapZ - 1e-6 ? edgeXPos - edgeXNeg : 0) +
-    (edgeZNeg > -halfCapZ + 1e-6 ? edgeXPos - edgeXNeg : 0);
-  const fullPilePerimM = option.shape === 'Round' ? Math.PI * (D + dEffM) : 4 * (D + dEffM);
-  const effPilePerimMm = Math.max(200, Math.min(fullPilePerimM, trimmedPilePerimM > 0 ? trimmedPilePerimM : fullPilePerimM) * 1000);
-  const pilePunchingStress_MPa =
-    N <= 1 ? 0 : safeDiv(1.5 * maxPile.compressionDemandKN * 1000, effPilePerimMm * dEffMm);
+  let pilePunchingStress_MPa = 0;
+  if (N > 1) {
+    const fullPilePerimM = option.shape === 'Round' ? Math.PI * (D + dEffM) : 4 * (D + dEffM);
+    for (const p of piles) {
+      const edgeXPos = Math.min(halfCapX, p.dx_m + 0.5 * D + 0.5 * dEffM);
+      const edgeXNeg = Math.max(-halfCapX, p.dx_m - 0.5 * D - 0.5 * dEffM);
+      const edgeZPos = Math.min(halfCapZ, p.dz_m + 0.5 * D + 0.5 * dEffM);
+      const edgeZNeg = Math.max(-halfCapZ, p.dz_m - 0.5 * D - 0.5 * dEffM);
+      const trimmedPilePerimM =
+        (edgeXPos < halfCapX - 1e-6 ? edgeZPos - edgeZNeg : 0) +
+        (edgeXNeg > -halfCapX + 1e-6 ? edgeZPos - edgeZNeg : 0) +
+        (edgeZPos < halfCapZ - 1e-6 ? edgeXPos - edgeXNeg : 0) +
+        (edgeZNeg > -halfCapZ + 1e-6 ? edgeXPos - edgeXNeg : 0);
+      const effPilePerimMm = Math.max(200, Math.min(fullPilePerimM, trimmedPilePerimM > 0 ? trimmedPilePerimM : fullPilePerimM) * 1000);
+      const stress = safeDiv(1.5 * Math.max(0, p.compressionDemandKN) * 1000, effPilePerimMm * dEffMm);
+      if (stress > pilePunchingStress_MPa) {
+        pilePunchingStress_MPa = stress;
+      }
+    }
+  }
 
   // Cap quantities (concrete, bottom mat, top distribution, side/hanger ties, excavation)
   const capConcreteVolM3 = capLengthX_m * capWidthZ_m * (capDepthMm / 1000);
@@ -2673,13 +2793,31 @@ function evaluatePileCapGroupAtDepth(
     });
   }
 
+  if (rebarDeficitX || rebarDeficitZ) {
+    checks.push({
+      code: 'IS 456 Cl. 26.5 / 38.1',
+      label: 'Cap Flexural Reinforcement Provided >= Required',
+      demand: Math.max(rebarDeficitX ? flexX.ast : 0, rebarDeficitZ ? flexZ.ast : 0),
+      capacity: Math.min(rebarDeficitX ? astProvX : Infinity, rebarDeficitZ ? astProvZ : Infinity),
+      unit: 'mm²/m',
+      ratio: Math.max(safeDiv(flexX.ast, Math.max(1, astProvX), 99), safeDiv(flexZ.ast, Math.max(1, astProvZ), 99)),
+      status: 'FAIL',
+      note: `X: ${astProvX.toFixed(0)}/${flexX.ast.toFixed(0)}, Z: ${astProvZ.toFixed(0)}/${flexZ.ast.toFixed(0)} mm²/m`,
+    });
+  }
+
   if (flexX.momentExceeded || flexZ.momentExceeded) {
     warnings.push(
       `Pile cap depth (${capDepthMm} mm) is under-deep for singly reinforced flexure (Mu > Mu,lim); increase cap thickness.`
     );
   }
 
-  const anyFail = checks.some((c) => c.status === 'FAIL') || flexX.momentExceeded || flexZ.momentExceeded;
+  const anyFail =
+    checks.some((c) => c.status === 'FAIL') ||
+    flexX.momentExceeded ||
+    flexZ.momentExceeded ||
+    rebarDeficitX ||
+    rebarDeficitZ;
   const anyWarn = warnings.length > 0 && !anyFail;
   const status: CheckStatus = anyFail ? 'FAIL' : anyWarn ? 'WARN' : 'PASS';
 

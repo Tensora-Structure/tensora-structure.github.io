@@ -241,7 +241,7 @@ function buildShallowBoqRows(params: {
 }
 
 function parseCoordFromOptionLabel(label: string): { x: number; z: number } | null {
-  const m = label.match(/\(\s*([+-]?\d+(?:\.\d+)?)\s*m\s*,\s*([+-]?\d+(?:\.\d+)?)\s*m\s*\)/);
+  const m = label.match(/\(\s*([+-]?\d+(?:\.\d+)?)\s*m?\s*,\s*([+-]?\d+(?:\.\d+)?)\s*m\s*\)/);
   if (!m) return null;
   const x = parseFloat(m[1]);
   const z = parseFloat(m[2]);
@@ -916,7 +916,7 @@ export function IsolatedPadView({
   onSelectJoint,
   onExportTakeoff,
 }: IsolatedPadViewProps) {
-  const safeP = Math.max(10, Math.abs(initialP || 800));
+  const safeP = Number.isFinite(initialP) && Math.abs(initialP) > 1e-6 ? initialP : 800;
   const [L_m, setL] = useState(2.4);
   const [B_m, setB] = useState(2.4);
   const [D_mm, setD] = useState(Math.max(250, depthMm || 500));
@@ -961,7 +961,7 @@ export function IsolatedPadView({
   useEffect(() => {
     if (selectedJointId !== prevJointRef.current) {
       prevJointRef.current = selectedJointId;
-      const p = Math.max(10, Math.abs(initialP || 800));
+      const p = Number.isFinite(initialP) && Math.abs(initialP) > 1e-6 ? initialP : 800;
       setDl({ P: Math.round(p * 0.65), Mx: Number((initialMx * 0.65).toFixed(1)), Mz: Number((initialMz * 0.65).toFixed(1)), Hx: Number((initialHx * 0.65).toFixed(1)), Hz: Number((initialHz * 0.65).toFixed(1)) });
       setLl({ P: Math.round(p * 0.35), Mx: Number((initialMx * 0.35).toFixed(1)), Mz: Number((initialMz * 0.35).toFixed(1)), Hx: Number((initialHx * 0.35).toFixed(1)), Hz: Number((initialHz * 0.35).toFixed(1)) });
       setWlx({ P: 0, Mx: 0, Hx: 0 });
@@ -2417,7 +2417,7 @@ export function CombinedStrapView({
       setCol1((prev) => ({
         ...prev,
         id: o1.id,
-        P_kN: Math.max(10, Math.round(o1.P_kN)),
+        P_kN: Math.round(o1.P_kN),
         Mx_kNm: Number((o1.Mx_kNm ?? 0).toFixed(1)),
         Mz_kNm: Number((o1.Mz_kNm ?? 0).toFixed(1)),
         Hx_kN: Number((o1.Hx_kN ?? 0).toFixed(1)),
@@ -2428,7 +2428,7 @@ export function CombinedStrapView({
       setCol2((prev) => ({
         ...prev,
         id: o2.id,
-        P_kN: Math.max(10, Math.round(o2.P_kN)),
+        P_kN: Math.round(o2.P_kN),
         Mx_kNm: Number((o2.Mx_kNm ?? 0).toFixed(1)),
         Mz_kNm: Number((o2.Mz_kNm ?? 0).toFixed(1)),
         Hx_kN: Number((o2.Hx_kN ?? 0).toFixed(1)),
@@ -2460,6 +2460,7 @@ export function CombinedStrapView({
         excavationVol_m3: combRes.quantities.excavationVol_m3,
         rebarWeightKg: combRes.quantities.rebarWeightKg,
         formworkArea_m2: combRes.quantities.formworkArea_m2,
+        pccVol_m3: (combRes.geometry.L_m + 0.3) * (combRes.geometry.B_m + 0.3) * 0.1,
       });
       const sbcGrossLocal = combRes.bearingCapacity.qAllowableUsed + combRes.bearingCapacity.overburdenQ_kPa;
       return {
@@ -2508,6 +2509,12 @@ export function CombinedStrapView({
     }
 
     const bbsRows = mapBbsToReport(strapRes.bbsRows, `Strap ${col1.id}-${col2.id}`);
+    const strapPcc =
+      ((pad1L + 0.3) * (pad1B + 0.3) + (pad2L + 0.3) * (pad2B + 0.3)) * 0.1;
+    const strapFw =
+      2 * (pad1L + pad1B) * (pad1D / 1000) +
+      2 * (pad2L + pad2B) * (pad2D / 1000) +
+      2 * Math.max(0.5, colSpacing_m - pad1L / 2 - pad2L / 2) * (strapD / 1000);
     const boqRows = buildShallowBoqRows({
       memberLabel: `Strap Footing (${col1.id}-${col2.id})`,
       fck_MPa: fckVal,
@@ -2515,6 +2522,8 @@ export function CombinedStrapView({
       concreteVol_m3: strapRes.quantities.concreteVol_m3,
       excavationVol_m3: strapRes.quantities.excavationVol_m3,
       rebarWeightKg: strapRes.quantities.rebarWeightKg,
+      formworkArea_m2: strapFw,
+      pccVol_m3: strapPcc,
     });
     const sbc1 = strapRes.bearingCapacityPad1.qAllowableUsed + strapRes.bearingCapacityPad1.overburdenQ_kPa;
     const sbc2 = strapRes.bearingCapacityPad2.qAllowableUsed + strapRes.bearingCapacityPad2.overburdenQ_kPa;
@@ -3544,6 +3553,7 @@ export function RaftMatView({
       excavationVol_m3: result.quantities.excavationVol_m3,
       rebarWeightKg,
       formworkArea_m2: perimeterFormwork_m2,
+      pccVol_m3: (L_m + 0.3) * (B_m + 0.3) * 0.1,
     });
     const sbcGrossLocal = result.bearingCapacity.qAllowableUsed + result.bearingCapacity.overburdenQ_kPa;
 

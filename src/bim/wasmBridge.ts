@@ -24,7 +24,11 @@ export interface BimComputeAdapter {
   parseIfc: (stepText: string) => Promise<BimImportedResult>;
   exportIfc4: (model: BimModel) => Promise<string>;
   exportIfcx: (model: BimModel) => Promise<string>;
-  runClashes: (elements: BimElement[], toleranceMm: number) => Promise<BimClash[]>;
+  runClashes: (
+    elements: BimElement[],
+    toleranceMm: number,
+    options?: { clearanceMm?: number; includeStructuralJoints?: boolean }
+  ) => Promise<BimClash[]>;
   postModelToExternalViewer?: (iframe: HTMLIFrameElement, ifcStep: string) => void;
 }
 
@@ -51,7 +55,12 @@ export function createBuiltinAdapter(): BimComputeAdapter {
     parseIfc: async (stepText) => importFromIFC4(stepText),
     exportIfc4: async (model) => exportToIFC4(model),
     exportIfcx: async (model) => exportToIFCX(model),
-    runClashes: async (elements, toleranceMm) => detectClashes(elements, { toleranceMm }),
+    runClashes: async (elements, toleranceMm, options) =>
+      detectClashes(elements, {
+        toleranceMm,
+        clearanceMm: options?.clearanceMm,
+        includeStructuralJoints: options?.includeStructuralJoints,
+      }),
   };
 }
 
@@ -110,11 +119,11 @@ export async function connectRustWasmAdapter(moduleUrl: string): Promise<BimComp
       return fallback.exportIfc4(model);
     },
     exportIfcx: fallback.exportIfcx,
-    runClashes: async (elements, toleranceMm) => {
-      if (typeof mod.detect_clashes_json === 'function') {
+    runClashes: async (elements, toleranceMm, options) => {
+      if (typeof mod.detect_clashes_json === 'function' && !options?.clearanceMm && !options?.includeStructuralJoints) {
         return JSON.parse(mod.detect_clashes_json(JSON.stringify(elements), toleranceMm)) as BimClash[];
       }
-      return fallback.runClashes(elements, toleranceMm);
+      return fallback.runClashes(elements, toleranceMm, options);
     },
   };
 }
@@ -122,7 +131,11 @@ export async function connectRustWasmAdapter(moduleUrl: string): Promise<BimComp
 export function createExternalViewerAdapter(viewerUrl: string): BimComputeAdapter {
   const caps = detectRuntimeCapabilities();
   const base = createBuiltinAdapter();
-  const parsed = new URL(viewerUrl.trim(), window.location.href);
+  const trimmed = viewerUrl.trim();
+  if (!trimmed) {
+    throw new Error('Please provide a valid external WebGPU viewer URL (https://... or http://...).');
+  }
+  const parsed = new URL(trimmed, window.location.href);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Only http:// or https:// viewer URLs are allowed.');
   }

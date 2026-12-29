@@ -18,6 +18,17 @@ export const BbsShapeSketch: React.FC<BbsShapeSketchProps> = ({ shapeCode, stirr
         <line x1="12" y1="30" x2="88" y2="30" stroke={strokeColor} strokeWidth={sw} strokeLinecap="round" />
       );
       break;
+    case 11: // L-Bar (single 90° bend)
+      content = (
+        <path
+          d="M 16 14 L 16 39 Q 16 45 22 45 L 86 45"
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth={sw}
+          strokeLinecap="round"
+        />
+      );
+      break;
     case 37: // 180-degree hooks (centered vertically & horizontally)
       content = (
         <path
@@ -29,6 +40,7 @@ export const BbsShapeSketch: React.FC<BbsShapeSketchProps> = ({ shapeCode, stirr
         />
       );
       break;
+    case 21: // U-bar alias (IS 2502: 21 / 41)
     case 41: // U-bar / 90-degree hooks upwards
       content = (
         <path
@@ -51,6 +63,7 @@ export const BbsShapeSketch: React.FC<BbsShapeSketchProps> = ({ shapeCode, stirr
         />
       );
       break;
+    case 51: // Closed stirrup alias
     case 61: // Closed stirrup / tie (supports 2L / 4L / 6L / 8L / circular hoop)
       if (stirrupConfig === 'circular') {
         content = (

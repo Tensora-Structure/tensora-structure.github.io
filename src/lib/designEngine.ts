@@ -859,6 +859,10 @@ function classifySteelSectionIS800(
     if (isPureComp) {
       flangeNum = bFlat <= 42 * eps ? 3 : 4;
       webNum = dFlat <= 42 * eps ? 3 : 4;
+    } else if (Pcomp_kN > 1e-3) {
+      // IS 800 Table 2 axial+bending web limit conservatively bounded by uniform-compression limit when P > 0
+      flangeNum = bFlat <= 29.3 * eps ? 1 : bFlat <= 33.5 * eps ? 2 : bFlat <= 42 * eps ? 3 : 4;
+      webNum = dFlat <= 42 * eps ? 3 : 4;
     } else {
       flangeNum = bFlat <= 29.3 * eps ? 1 : bFlat <= 33.5 * eps ? 2 : bFlat <= 42 * eps ? 3 : 4;
       webNum = dFlat <= 84 * eps ? 1 : dFlat <= 105 * eps ? 2 : dFlat <= 126 * eps ? 3 : 4;
@@ -1560,10 +1564,13 @@ function designSteelMember(
 
   const maxMemberBuckling = Math.max(combinedEq1Ratio, combinedEq2Ratio);
   const strengthRatio = Math.max(maxShearRatio, maxSectionStrengthRatio, maxMemberBuckling, axialRatio);
-  const ratio = P_comp > 1e-3 && klrGov > slendernessLimit ? Math.max(strengthRatio, slendernessRatio) : strengthRatio;
+  const baseRatio = P_comp > 1e-3 && klrGov > slendernessLimit ? Math.max(strengthRatio, slendernessRatio) : strengthRatio;
+  const ratio = frame.type === 'Beam' && !deflectionPass ? Math.max(baseRatio, deflectionRatio) : baseRatio;
 
   let governingForce: FrameDesignResult['governingForce'] = 'Bending';
-  if (P_comp > 1e-3 && klrGov > slendernessLimit && slendernessRatio >= strengthRatio) {
+  if (frame.type === 'Beam' && !deflectionPass && deflectionRatio >= baseRatio) {
+    governingForce = 'Deflection';
+  } else if (P_comp > 1e-3 && klrGov > slendernessLimit && slendernessRatio >= strengthRatio) {
     governingForce = 'Slenderness';
   } else if (maxShearRatio >= Math.max(maxMemberBuckling, maxSectionStrengthRatio, axialRatio)) {
     governingForce = 'Shear';
@@ -1637,7 +1644,9 @@ function designSteelMember(
   };
 
   let detailStr = '';
-  if (governingForce === 'Shear') {
+  if (governingForce === 'Deflection') {
+    detailStr = `${codeName} Table 6 Deflection FAIL: δ=${evalDeflMm.toFixed(1)}mm > L/${deflDenom} (${deflLimitMm.toFixed(1)}mm) (${cls.overallLabel})`;
+  } else if (governingForce === 'Shear') {
     detailStr = `${codeName} Cl 8.4 Shear: V/Vd=${maxShearRatio.toFixed(2)} (${cls.overallLabel})`;
   } else if (governingForce === 'Slenderness') {
     detailStr = `${codeName} Table 3 Slenderness FAIL: KL/r=${klrGov.toFixed(0)} > ${slendernessLimit} (${cls.overallLabel})`;
@@ -2049,7 +2058,7 @@ export function checkFrameCapacity(
 
   const h_mm = props.h * 1000;
   const b_mm = props.b * 1000;
-  const isColumn = frame.type === 'Column';
+  const isColumn = frame.type === 'Column' || (frame.type === 'Brace' && !frame.id.startsWith('SW_'));
 
   // IS 456 Table 21 (extrapolated smoothly for HSC M45–M100 per IS 10262:2019 / IS 16700:2017)
   const getWsdSigmaCbc = (fc: number) =>
@@ -3019,22 +3028,37 @@ export function checkFrameCapacity(
   let chosenColTieDia = stirrupDia;
   let chosenColTieLegs: number = geoColTie.legs;
   let colTieSteppedByShear = false;
+  const colGrid = computeColumnPerimeterGrid(numBars, b_mm, h_mm);
+  const bCoreColMm = Math.max(30, b_mm - 2 * clearCover - 2 * stirrupDia - barDia);
+  const hCoreColMm = Math.max(30, h_mm - 2 * clearCover - 2 * stirrupDia - barDia);
   const evalColTie = (tDia: number, tLegs: number) => {
-    const asv = tLegs * ((Math.PI * tDia * tDia) / 4);
+    const aTieBar = (Math.PI * tDia * tDia) / 4;
+    const ortho = isCircular
+      ? { tieLegsB: 2, tieLegsH: 2 }
+      : computeColumnTieLayout(
+          tLegs >= 7 ? 8 : tLegs >= 5 ? 6 : tLegs >= 3 ? 4 : 2,
+          colGrid.nB,
+          colGrid.nH,
+          bCoreColMm,
+          hCoreColMm
+        );
+    // Shear along local Y (depth H) resisted by legs parallel to H (tieLegsH); along local Z (width B) by tieLegsB
+    const asvZ = ortho.tieLegsH * aTieBar;
+    const asvY = ortho.tieLegsB * aTieBar;
     let sp = maxTieFloor;
     if (tau_vZ > tau_c_col && tau_vZ <= tau_c_max_col) {
       const VusZ = maxShearY - tau_c_col * bShearZ * d_colZ * 1e-3;
-      const svReqZ = (fydShearCol * asv * d_colZ) / (Math.max(0.5, VusZ) * 1000);
+      const svReqZ = (fydShearCol * asvZ * d_colZ) / (Math.max(0.5, VusZ) * 1000);
       sp = Math.min(sp, Math.floor(svReqZ / 10) * 10);
     }
     if (tau_vY > tau_c_col && tau_vY <= tau_c_max_col) {
       const VusY = maxShearZ - tau_c_col * bShearY * d_colY * 1e-3;
-      const svReqY = (fydShearCol * asv * d_colY) / (Math.max(0.5, VusY) * 1000);
+      const svReqY = (fydShearCol * asvY * d_colY) / (Math.max(0.5, VusY) * 1000);
       sp = Math.min(sp, Math.floor(svReqY / 10) * 10);
     }
     const clampedSp = Math.max(75, sp);
-    const vnZ = tau_c_col * bShearZ * d_colZ * 1e-3 + ((fydShearCol * asv * d_colZ) / clampedSp) * 1e-3;
-    const vnY = tau_c_col * bShearY * d_colY * 1e-3 + ((fydShearCol * asv * d_colY) / clampedSp) * 1e-3;
+    const vnZ = tau_c_col * bShearZ * d_colZ * 1e-3 + ((fydShearCol * asvZ * d_colZ) / clampedSp) * 1e-3;
+    const vnY = tau_c_col * bShearY * d_colY * 1e-3 + ((fydShearCol * asvY * d_colY) / clampedSp) * 1e-3;
     const srZ = maxShearY > tau_c_col * bShearZ * d_colZ * 1e-3 ? maxShearY / Math.max(0.1, vnZ) : 0;
     const srY = maxShearZ > tau_c_col * bShearY * d_colY * 1e-3 ? maxShearZ / Math.max(0.1, vnY) : 0;
     return { sp: clampedSp, vnZ, vnY, ratio: Math.max(tau_v_col / tau_c_max_col, srZ, srY) };
@@ -3645,8 +3669,8 @@ export function designSlabIS456(params: {
     // IS 456 Table 12 interior one-way span: -w l^2 / 12 at support, +w l^2 / 16 midspan
     alphaXNeg = 1 / 12;
     alphaX = 1 / 16;
-  } else if (edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' || edgeCondition === 'two_long_disc') {
-    // Simply supported one-way span
+  } else if (edgeCondition === 'simply_supported' || edgeCondition === 'four_disc' || edgeCondition === 'two_long_disc' || edgeCondition === 'three_disc_one_short_cont') {
+    // Simply supported one-way span (both long edges discontinuous -> zero hogging on main span)
     alphaXNeg = 0;
     alphaX = 1 / 8;
   } else {

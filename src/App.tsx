@@ -731,9 +731,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       if (frame.type !== 'Beam') return frame;
       assignedCount++;
 
-      // Remove only prior auto-assigned wall loads so user live/dead loads are preserved without double-counting
+      // Remove prior auto-assigned and manual wall UDLs so user re-assignment never double-counts
       const otherLoads = frame.loads.filter(
-        (load) => !load.id.startsWith('IS875_WALL_') && !load.id.startsWith('L_BX') && !load.id.startsWith('L_BZ')
+        (load) =>
+          !load.id.startsWith('IS875_WALL_') &&
+          !load.id.startsWith('WallUDL_') &&
+          !load.id.startsWith('L_BX') &&
+          !load.id.startsWith('L_BZ')
       );
       const newWallLoad = {
         id: `IS875_WALL_${frame.id}_${Date.now()}`,
@@ -2142,13 +2146,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       llIds.forEach((id) => { f[id] = 1.0; });
     }, true);
 
-    if (wlCases[0]) {
-      pushCombo('COMBO_IS_SERVICE_WL', `IS SLS: 1.0 DL + 0.8 LL + 0.8 ${wlCases[0].name.split(' ')[0]}`, (f) => {
+    wlCases.forEach((w, idx) => {
+      const tag = w.name.split(' ')[0] || w.id;
+      pushCombo(`COMBO_IS_SERVICE_WL_${idx}`, `IS SLS: 1.0 DL + 0.8 LL + 0.8 ${tag}`, (f) => {
         dlIds.forEach((id) => { f[id] = 1.0; });
         llIds.forEach((id) => { f[id] = 0.8; });
-        f[wlCases[0].id] = 0.8;
+        f[w.id] = 0.8;
       }, true);
-    }
+    });
 
     setCombinations(nextCombos);
     setActiveComboId(nextCombos[0].id);
@@ -2561,17 +2566,19 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     const liveCaseIds = new Set(loadCases.filter(c => c.type === 'Live').map(c => c.id));
     const deadSwMult = loadCases.reduce((sum, c) => sum + (c.type === 'Dead' ? (c.selfWeightMultiplier ?? 0) : 0), 0);
 
+    // Determine IS 1893 Table 10 live load factor (0.50 if floor LL > 3.0 kN/m², else 0.25)
+    const maxSlabLL = slabs.reduce((mx, sl) => {
+      const ll = sl.loads.filter(l => liveCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
+      return Math.max(mx, ll);
+    }, 0);
+    const defaultLlFactor = maxSlabLL > 3.0 ? 0.50 : 0.25;
+
     // 1. Frame self-weight + frame gravity loads (DL + 0.25/0.50 LL)
     frames.forEach(f => {
-      const nodeI = jointMap.get(f.nodeI);
-      const nodeJ = jointMap.get(f.nodeJ);
-      if (!nodeI || !nodeJ) return;
-
-      const dx = nodeJ.x - nodeI.x;
-      const dy = nodeJ.y - nodeI.y;
-      const dz = (nodeJ.z || 0) - (nodeI.z || 0);
-      const L = Math.hypot(dx, dy, dz);
-
+      const nI = jointMap.get(f.nodeI);
+      const nJ = jointMap.get(f.nodeJ);
+      if (!nI || !nJ) return;
+      const L = Math.hypot(nJ.x - nI.x, nJ.y - nI.y, (nJ.z || 0) - (nI.z || 0));
       const sect = sections.find(s => s.id === f.sectionId);
       const mat = sect ? materials.find(m => m.id === sect.materialId) : undefined;
       const unitWeight = mat?.unitWeight ?? 25.0;
@@ -2582,19 +2589,19 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         if (l.direction === 'GlobalX' || l.direction === 'GlobalZ' || l.direction === 'LocalZ') return;
         const mag = l.type === 'UDL' ? Math.abs(l.value) * L : Math.abs(l.value);
         if (deadCaseIds.has(l.loadCaseId)) memberGravityW += mag;
-        else if (liveCaseIds.has(l.loadCaseId)) memberGravityW += 0.25 * mag;
+        else if (liveCaseIds.has(l.loadCaseId)) memberGravityW += defaultLlFactor * mag;
       });
 
       jointWeights[f.nodeI] = (jointWeights[f.nodeI] || 0) + memberGravityW / 2;
       jointWeights[f.nodeJ] = (jointWeights[f.nodeJ] || 0) + memberGravityW / 2;
     });
 
-    // 2. Nodal gravity loads (DL + 0.25 LL)
+    // 2. Nodal gravity loads (DL + IS 1893 Table 10 LL factor)
     joints.forEach(j => {
       j.loads.forEach(l => {
         if (l.fy < 0) {
           if (deadCaseIds.has(l.loadCaseId)) jointWeights[j.id] += Math.abs(l.fy);
-          else if (liveCaseIds.has(l.loadCaseId)) jointWeights[j.id] += 0.25 * Math.abs(l.fy);
+          else if (liveCaseIds.has(l.loadCaseId)) jointWeights[j.id] += defaultLlFactor * Math.abs(l.fy);
         }
       });
     });
@@ -4196,10 +4203,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             setRcConcreteGrade(newGrade);
             setMaterials((prev) =>
               prev.map((m) =>
-                m.id === 'M2'
+                m.type === 'Concrete' || m.id === 'M2'
                   ? {
                       ...m,
-                      name: `M${newGrade} Concrete (IS 456 Slab/Beam/Col)`,
+                      name: m.id === 'M2' ? `M${newGrade} Concrete (IS 456 Slab/Beam/Col)` : m.name.replace(/\bM\d{2}\b/, `M${newGrade}`),
                       f_yield_or_c: newGrade,
                       E: Number((5 * Math.sqrt(newGrade)).toFixed(2)),
                     }
@@ -4725,7 +4732,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 : []),
               [
                 "DSR 5.1.1",
-                `Providing and laying in position machine-mixed design mix M${footingConcreteGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.`,
+                `Providing and laying in position machine-mixed design mix M${activeFoundationGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.`,
                 parseFloat(rccFootingVol.toFixed(2)),
                 "m³",
                 parseFloat(rateRccFooting.toFixed(0)),
@@ -4922,6 +4929,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               const added = wsBOQ.addRow(row);
               const rn = added.number;
               if (typeof row[2] === 'number' && typeof row[4] === 'number' && typeof row[5] === 'number') {
+                const effRate = row[2] > 0 ? Number((row[5] / row[2]).toFixed(2)) : row[4];
+                if (Math.abs(Math.round(row[2] * row[4]) - row[5]) > 1) {
+                  added.getCell(5).value = effRate;
+                }
                 added.getCell(6).value = { formula: `ROUND(C${rn}*E${rn},0)`, result: row[5] };
                 boqAmountRows.push(rn);
               } else if (row[0] === 'GRAND TOTAL' && boqAmountRows.length > 0 && typeof row[5] === 'number') {
@@ -6075,7 +6086,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                             <tr className="border-b border-slate-200">
                               <td className="p-2 font-bold text-[#004A99]">DSR 5.1.1</td>
                               <td className="p-2 font-sans text-slate-700">
-                                Providing and laying in position machine-mixed design mix M{footingConcreteGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.
+                                Providing and laying in position machine-mixed design mix M{activeFoundationGrade} grade concrete in foundations and footings, excluding cost of centering, shuttering, and steel reinforcement.
                               </td>
                               <td className="p-2 text-right">{rccFootingVol.toFixed(2)}</td>
                               <td className="p-2 text-center">m³</td>
@@ -7341,7 +7352,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-500">
           <span className="hidden lg:inline">Osnap: END, MID, GRID</span>
           <span className="bg-[#EAEAEA] text-slate-700 px-1.5 py-0.2 border border-[#C5C5C5]">
-            {viewpoint === '3D' ? '3D Space Frame' : `2D-${analysisPlane} Plane`}
+            {viewpoint === '3D' || joints.some((j) => Math.abs(j.z || 0) > 0.01)
+              ? `3D Space Frame${viewpoint !== '3D' ? ` (${viewpoint} View)` : ''}`
+              : `2D-${analysisPlane} Plane`}
           </span>
           {results.pDeltaActive && (
             <span className="bg-amber-50 text-amber-800 font-bold px-1.5 py-0.2 border border-amber-300">

@@ -166,12 +166,14 @@ export default function ResultsPanel({
                 <th className="p-1.5 text-right">dx (mm)</th>
                 <th className="p-1.5 text-right">dy (mm)</th>
                 {is3D && <th className="p-1.5 text-right">dz (mm)</th>}
+                {is3D && <th className="p-1.5 text-right">rx (rad)</th>}
+                {is3D && <th className="p-1.5 text-right">ry (rad)</th>}
                 <th className="p-1.5 text-right">rz (rad)</th>
               </tr>
             </thead>
             <tbody>
               {joints.map((j) => {
-                const disp = activeCaseData.displacements[j.id] || { dx: 0, dy: 0, dz: 0, rz: 0 };
+                const disp = activeCaseData.displacements[j.id] || { dx: 0, dy: 0, dz: 0, rx: 0, ry: 0, rz: 0 };
                 return (
                   <tr key={j.id} className="border-b border-[#E5E5E5] hover:bg-[#F9F9F9] text-slate-800">
                     <td className="p-1.5 font-bold text-[#004A99]">{j.id}</td>
@@ -186,6 +188,8 @@ export default function ResultsPanel({
                         {(disp.dz || 0).toFixed(3)}
                       </td>
                     )}
+                    {is3D && <td className="p-1.5 text-right">{(disp.rx || 0).toFixed(5)}</td>}
+                    {is3D && <td className="p-1.5 text-right">{(disp.ry || 0).toFixed(5)}</td>}
                     <td className="p-1.5 text-right">{disp.rz.toFixed(5)}</td>
                   </tr>
                 );

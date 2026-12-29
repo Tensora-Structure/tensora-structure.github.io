@@ -222,7 +222,7 @@ export function downloadShearWallDxf(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const fmtOpt = (val: number | null | undefined, digits = 1): string =>

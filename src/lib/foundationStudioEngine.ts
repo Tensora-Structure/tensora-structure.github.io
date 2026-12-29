@@ -2002,22 +2002,50 @@ export function designIsolatedPadIS456(input: PadFootingInput): PadFootingResult
 
   // BBS & quantities
   const bbsRows: BbsRow[] = [];
-  const hookLegX = Math.max(150, Math.min(verticalLegX_mm, 12 * barsX.diaMm));
+  const hookLegX = Math.max(0, Math.min(verticalLegX_mm, 12 * barsX.diaMm));
   const cutX = Math.round((L * 1000 - 2 * cover_mm) + 2 * hookLegX);
-  const countX = Math.floor((B * 1000 - 2 * cover_mm) / barsX.spacingMm) + 1;
-  bbsRows.push({
-    mark: 'BX1',
-    description: 'Bottom bars parallel to X',
-    diaMm: barsX.diaMm,
-    shape: 'U-Bar',
-    spacingMm: barsX.spacingMm,
-    count: countX,
-    cuttingLengthMm: cutX,
-    totalLengthM: (countX * cutX) / 1000,
-    weightKg: (countX * cutX * barWeightPerM(barsX.diaMm)) / 1000,
-  });
+  if (centralBandAxis === 'X' && centralBandBars && outerBandBars) {
+    const cntCentralX = Math.floor((centralBandWidth_m * 1000) / centralBandBars.spacingMm) + 1;
+    const outerSpanX_mm = Math.max(0, (B - centralBandWidth_m) * 1000 - 2 * cover_mm);
+    const cntOuterX = Math.max(2, Math.floor(outerSpanX_mm / outerBandBars.spacingMm));
+    bbsRows.push({
+      mark: 'BX1',
+      description: 'Bottom X bars (Central Band Cl. 34.3.1)',
+      diaMm: centralBandBars.diaMm,
+      shape: hookLegX > 0 ? 'U-Bar' : 'Straight',
+      spacingMm: centralBandBars.spacingMm,
+      count: cntCentralX,
+      cuttingLengthMm: cutX,
+      totalLengthM: (cntCentralX * cutX) / 1000,
+      weightKg: (cntCentralX * cutX * barWeightPerM(centralBandBars.diaMm)) / 1000,
+    });
+    bbsRows.push({
+      mark: 'BX2',
+      description: 'Bottom X bars (Outer Bands)',
+      diaMm: outerBandBars.diaMm,
+      shape: hookLegX > 0 ? 'U-Bar' : 'Straight',
+      spacingMm: outerBandBars.spacingMm,
+      count: cntOuterX,
+      cuttingLengthMm: cutX,
+      totalLengthM: (cntOuterX * cutX) / 1000,
+      weightKg: (cntOuterX * cutX * barWeightPerM(outerBandBars.diaMm)) / 1000,
+    });
+  } else {
+    const countX = Math.floor((B * 1000 - 2 * cover_mm) / barsX.spacingMm) + 1;
+    bbsRows.push({
+      mark: 'BX1',
+      description: 'Bottom bars parallel to X',
+      diaMm: barsX.diaMm,
+      shape: hookLegX > 0 ? 'U-Bar' : 'Straight',
+      spacingMm: barsX.spacingMm,
+      count: countX,
+      cuttingLengthMm: cutX,
+      totalLengthM: (countX * cutX) / 1000,
+      weightKg: (countX * cutX * barWeightPerM(barsX.diaMm)) / 1000,
+    });
+  }
 
-  const hookLegZ = Math.max(150, Math.min(verticalLegZ_mm, 12 * barsZ.diaMm));
+  const hookLegZ = Math.max(0, Math.min(verticalLegZ_mm, 12 * barsZ.diaMm));
   const cutZ = Math.round((B * 1000 - 2 * cover_mm) + 2 * hookLegZ);
   if (centralBandAxis === 'Z' && centralBandBars && outerBandBars) {
     const cntCentral = Math.floor((centralBandWidth_m * 1000) / centralBandBars.spacingMm) + 1;
@@ -2027,7 +2055,7 @@ export function designIsolatedPadIS456(input: PadFootingInput): PadFootingResult
       mark: 'BZ1',
       description: 'Bottom Z bars (Central Band Cl. 34.3.1)',
       diaMm: centralBandBars.diaMm,
-      shape: 'U-Bar',
+      shape: hookLegZ > 0 ? 'U-Bar' : 'Straight',
       spacingMm: centralBandBars.spacingMm,
       count: cntCentral,
       cuttingLengthMm: cutZ,
@@ -2038,7 +2066,7 @@ export function designIsolatedPadIS456(input: PadFootingInput): PadFootingResult
       mark: 'BZ2',
       description: 'Bottom Z bars (Outer Bands)',
       diaMm: outerBandBars.diaMm,
-      shape: 'U-Bar',
+      shape: hookLegZ > 0 ? 'U-Bar' : 'Straight',
       spacingMm: outerBandBars.spacingMm,
       count: cntOuter,
       cuttingLengthMm: cutZ,
@@ -2051,7 +2079,7 @@ export function designIsolatedPadIS456(input: PadFootingInput): PadFootingResult
       mark: 'BZ1',
       description: 'Bottom bars parallel to Z',
       diaMm: barsZ.diaMm,
-      shape: 'U-Bar',
+      shape: hookLegZ > 0 ? 'U-Bar' : 'Straight',
       spacingMm: barsZ.spacingMm,
       count: countZ,
       cuttingLengthMm: cutZ,
@@ -2865,8 +2893,13 @@ export function designCombinedFootingIS456(input: CombinedFootingInput): Combine
     Math.abs(integratePressurePlane(ulsPressure.plane, strip2Lo, strip2Hi, col2Z + c2H / 2, B / 2, 0, col2Z + c2H / 2).momentZ_kNm),
     Math.abs(integratePressurePlane(ulsPressure.plane, strip2Lo, strip2Hi, -B / 2, col2Z - c2H / 2, 0, col2Z - c2H / 2).momentZ_kNm)
   );
-  const MuTransCol1_kNmpm = mZ1 / strip1W;
-  const MuTransCol2_kNmpm = mZ2 / strip2W;
+  // IS 456 Cl. 34.2.3: transverse strip must distribute full column load Pu across footing width B
+  const cantZ1 = Math.max(0, B / 2 - (col1Z + c1H / 2), (col1Z - c1H / 2) + B / 2);
+  const cantZ2 = Math.max(0, B / 2 - (col2Z + c2H / 2), (col2Z - c2H / 2) + B / 2);
+  const wZ1 = Pu1 / Math.max(0.3, B);
+  const wZ2 = Pu2 / Math.max(0.3, B);
+  const MuTransCol1_kNmpm = Math.max(mZ1 / strip1W, (0.5 * wZ1 * cantZ1 * cantZ1) / strip1W);
+  const MuTransCol2_kNmpm = Math.max(mZ2 / strip2W, (0.5 * wZ2 * cantZ2 * cantZ2) / strip2W);
   const astMinZpm = minRatio * 1000 * D_mm;
   const barsZCol1 = selectBarSpacing(
     Math.max(astMinZpm, solveIS456Flexure(MuTransCol1_kNmpm, 1000, dz_mm, fck, fy).AstReq_mm2),
@@ -2879,6 +2912,27 @@ export function designCombinedFootingIS456(input: CombinedFootingInput): Combine
     diaZ
   );
   const barsZMid = selectBarSpacing(astMinZpm, dz_mm, Math.min(12, diaZ));
+  // Transverse one-way shear at d_z from column face, Ld check, and column bearing stress (IS 456 Cl. 34.4)
+  const vuTrans1_kNpm = (wZ1 * Math.max(0, cantZ1 - dz_mm / 1000)) / strip1W;
+  const vuTrans2_kNpm = (wZ2 * Math.max(0, cantZ2 - dz_mm / 1000)) / strip2W;
+  const shearTrans1 = designShearStirrups(vuTrans1_kNpm, 1000, dz_mm, fck, fy, (barsZCol1.astProvided_mm2pm / (1000 * dz_mm)) * 100, true);
+  const shearTrans2 = designShearStirrups(vuTrans2_kNpm, 1000, dz_mm, fck, fy, (barsZCol2.astProvided_mm2pm / (1000 * dz_mm)) * 100, true);
+  const combLdZ1 = getIS456DevelopmentLength(barsZCol1.diaMm, fy, fck);
+  const combLdZ2 = getIS456DevelopmentLength(barsZCol2.diaMm, fy, fck);
+  const combAvailZ1 = cantZ1 * 1000 - cover_mm + Math.max(0, Math.min(D_mm - 2 * cover_mm - barsZCol1.diaMm, 12 * barsZCol1.diaMm)) + 8 * barsZCol1.diaMm;
+  const combAvailZ2 = cantZ2 * 1000 - cover_mm + Math.max(0, Math.min(D_mm - 2 * cover_mm - barsZCol2.diaMm, 12 * barsZCol2.diaMm)) + 8 * barsZCol2.diaMm;
+  const combBearing = (colBmm: number, colHmm: number, cx: number, cz: number, Pu: number) => {
+    const a2 = colBmm * colHmm;
+    const x1 = Math.max(-L / 2, cx - colBmm / 2000 - 2 * D_m);
+    const x2 = Math.min(L / 2, cx + colBmm / 2000 + 2 * D_m);
+    const z1 = Math.max(-B / 2, cz - colHmm / 2000 - 2 * D_m);
+    const z2 = Math.min(B / 2, cz + colHmm / 2000 + 2 * D_m);
+    const a1 = Math.max(a2, (x2 - x1) * (z2 - z1) * 1e6);
+    const lim = 0.45 * fck * Math.min(2.0, Math.sqrt(a1 / Math.max(1, a2)));
+    return { demand: (Pu * 1000) / Math.max(1, a2), limit: lim };
+  };
+  const brg1 = combBearing(c1.colB_mm, c1.colH_mm, col1X, col1Z, Pu1);
+  const brg2 = combBearing(c2.colB_mm, c2.colH_mm, col2X, col2Z, Pu2);
 
   // One-way shear with auto-stirrup design
   const ptTopX = (barsXTop.astProvided_mm2pm / (1000 * dx_mm)) * 100;
@@ -3081,6 +3135,51 @@ export function designCombinedFootingIS456(input: CombinedFootingInput): Combine
       'IS 456:2000 Cl. 31.6',
       punchingCol1.tauV_MPa,
       punchingCol1.limit_MPa,
+      'MPa'
+    ),
+    makeCheck(
+      'comb-trans-1way-1',
+      'Shear',
+      `Transverse 1-way shear ${c1.id}`,
+      'IS 456:2000 Cl. 34.2.4 / Table 19',
+      shearTrans1.tauV_MPa,
+      shearTrans1.required ? shearTrans1.tauCMax_MPa : shearTrans1.tauC_MPa,
+      'MPa'
+    ),
+    makeCheck(
+      'comb-trans-1way-2',
+      'Shear',
+      `Transverse 1-way shear ${c2.id}`,
+      'IS 456:2000 Cl. 34.2.4 / Table 19',
+      shearTrans2.tauV_MPa,
+      shearTrans2.required ? shearTrans2.tauCMax_MPa : shearTrans2.tauC_MPa,
+      'MPa'
+    ),
+    makeCheck(
+      'comb-ld-z',
+      'Detailing',
+      'Transverse bar anchorage (Ld)',
+      'IS 456:2000 Cl. 26.2.1',
+      Math.max(combLdZ1, combLdZ2),
+      Math.min(combAvailZ1, combAvailZ2),
+      'mm'
+    ),
+    makeCheck(
+      'comb-brg-1',
+      'Detailing',
+      `Column bearing stress ${c1.id}`,
+      'IS 456:2000 Cl. 34.4',
+      brg1.demand,
+      brg1.limit,
+      'MPa'
+    ),
+    makeCheck(
+      'comb-brg-2',
+      'Detailing',
+      `Column bearing stress ${c2.id}`,
+      'IS 456:2000 Cl. 34.4',
+      brg2.demand,
+      brg2.limit,
       'MPa'
     ),
     makeCheck(
@@ -3476,32 +3575,76 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
   const strapWeightClear = wStrapSls * clearLen;
   const xStrapMid = clearStart + clearLen / 2;
 
-  // SLS equilibrium (moments about xCol2; +Mx pushes +X down, shifting load toward Col 2 and reducing R1)
+  // SLS equilibrium (moments about xCol2; include horizontal shear moments Hx*Ds and transverse Mz+Hz*Ds)
+  const strapH1x = c1.Hx_kN ?? 0;
+  const strapH2x = c2.Hx_kN ?? 0;
+  const strapH1z = c1.Hz_kN ?? 0;
+  const strapH2z = c2.Hz_kN ?? 0;
+  const strapMzTot = (c1.Mz_kNm ?? 0) + (c2.Mz_kNm ?? 0) + (strapH1z + strapH2z) * (Ds_mm / 1000);
+  const strapMxTot = (c1.Mx_kNm ?? 0) + (c2.Mx_kNm ?? 0) + (strapH1x + strapH2x) * (Ds_mm / 1000);
   const R1_sls_kN =
     (c1.P_kN * (xCol2 - xCol1) +
       wPad1Sls * lever +
       strapWeightClear * (xCol2 - xStrapMid) -
-      (c1.Mx_kNm ?? 0) -
-      (c2.Mx_kNm ?? 0)) /
+      strapMxTot) /
     lever;
   const R2_sls_kN = c1.P_kN + c2.P_kN + wPad1Sls + wPad2Sls + strapWeightClear - R1_sls_kN;
-  const q1_sls_kPa = Math.max(0, R1_sls_kN / (L1 * B1));
-  const q2_sls_kPa = Math.max(0, R2_sls_kN / (L2 * B2));
+  const eZ1Sls = Math.abs(R1_sls_kN) > 1e-6 ? Math.abs(c1.Mz_kNm ?? 0) + Math.abs(strapH1z) * (Ds_mm / 1000) : 0;
+  const eZ2Sls = Math.abs(R2_sls_kN) > 1e-6 ? Math.abs(c2.Mz_kNm ?? 0) + Math.abs(strapH2z) * (Ds_mm / 1000) : 0;
+  const q1_sls_kPa = R1_sls_kN <= 0 ? 0 : solveZeroTensionBiaxialPressure(R1_sls_kN, 0, eZ1Sls, L1, B1, 12).qMax;
+  const q2_sls_kPa = R2_sls_kN <= 0 ? 0 : solveZeroTensionBiaxialPressure(R2_sls_kN, 0, eZ2Sls, L2, B2, 12).qMax;
+  const strapOtResSls = Math.max(0, c1.P_kN * (xCol2 - xCol1) + wPad1Sls * lever + strapWeightClear * (xCol2 - xStrapMid));
+  const strapOtDemSls = Math.max(0, strapMxTot);
+  const fosOtStrap = strapOtDemSls < 1e-6 ? 99 : strapOtResSls / strapOtDemSls;
+  const strapHres = Math.hypot(strapH1x + strapH2x, strapH1z + strapH2z);
+  const strapPhiRad = (clamp(input.soil.phiDeg, 0, 50) * Math.PI) / 180;
+  const strapMu = input.soil.frictionCoeff ?? clamp(Math.tan((2 / 3) * strapPhiRad), 0.30, 0.65);
+  const strapCadh = (input.soil.adhesionFactor ?? 0.5) * Math.max(0, input.soil.c_kPa);
+  const fosSlideStrap = strapHres < 1e-6 ? 99 : (strapMu * (R1_sls_kN + R2_sls_kN) + strapCadh * (L1 * B1 + L2 * B2)) / strapHres;
 
   // ULS equilibrium (net pad loads exclude pad SW which directly counters uniform soil pressure, keep strap beam SW)
   const Pu1 = Math.max(0, c1.Pu_kN ?? 1.5 * c1.P_kN);
   const Pu2 = Math.max(0, c2.Pu_kN ?? 1.5 * c2.P_kN);
-  const Mux1 = c1.Mux_kNm ?? 1.5 * (c1.Mx_kNm ?? 0);
-  const Mux2 = c2.Mux_kNm ?? 1.5 * (c2.Mx_kNm ?? 0);
+  const Mux1 = (c1.Mux_kNm ?? 1.5 * (c1.Mx_kNm ?? 0)) + 1.5 * strapH1x * (Ds_mm / 1000);
+  const Mux2 = (c2.Mux_kNm ?? 1.5 * (c2.Mx_kNm ?? 0)) + 1.5 * strapH2x * (Ds_mm / 1000);
   const R1_uls_kN =
     (Pu1 * (xCol2 - xCol1) + wStrapUls * clearLen * (xCol2 - xStrapMid) - Mux1 - Mux2) / lever;
   const R2_uls_kN = Pu1 + Pu2 + wStrapUls * clearLen - R1_uls_kN;
   const q1_uls_kPa = Math.max(0, R1_uls_kN / (L1 * B1));
   const q2_uls_kPa = Math.max(0, R2_uls_kN / (L2 * B2));
 
-  // Bearing capacities
+  // Bearing capacities & settlement (IS 8009 Pt 1)
   const bc1 = computeIS6403BearingCapacity(input.soil, Math.min(L1, B1), Math.max(L1, B1), Df_m, 0);
   const bc2 = computeIS6403BearingCapacity(input.soil, Math.min(L2, B2), Math.max(L2, B2), Df_m, 0);
+  const sett1 = computeIS8009Settlement({
+    qNet_kPa: Math.max(0, q1_sls_kPa - bc1.overburdenQ_kPa),
+    B_m: Math.min(L1, B1),
+    L_m: Math.max(L1, B1),
+    Df_m,
+    soilType: input.soil.soilType,
+    foundationType: 'Strap',
+    Es_kPa: input.soil.Es_kPa,
+    nu: input.soil.nu,
+    gamma_kNm3: input.soil.gamma_kNm3,
+    gammaSat_kNm3: input.soil.gammaSat_kNm3,
+    gwtDepth_m: input.soil.gwtDepth_m,
+    spanBetweenCols_m: spacing,
+  });
+  const sett2 = computeIS8009Settlement({
+    qNet_kPa: Math.max(0, q2_sls_kPa - bc2.overburdenQ_kPa),
+    B_m: Math.min(L2, B2),
+    L_m: Math.max(L2, B2),
+    Df_m,
+    soilType: input.soil.soilType,
+    foundationType: 'Strap',
+    Es_kPa: input.soil.Es_kPa,
+    nu: input.soil.nu,
+    gamma_kNm3: input.soil.gamma_kNm3,
+    gammaSat_kNm3: input.soil.gammaSat_kNm3,
+    gwtDepth_m: input.soil.gwtDepth_m,
+    spanBetweenCols_m: spacing,
+  });
+  void strapMzTot;
 
   // Strap beam 1D BMD & SFD from x = 0 to x = xCol2 + L2/2 (61 stations)
   const xEnd = xCol2 + L2 / 2;
@@ -3667,17 +3810,37 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
       shape: 'Stirrup',
       spacingMm: stirrups.spacingMm,
       count: Math.floor((xEnd * 1000) / stirrups.spacingMm) + 1,
-      cuttingLengthMm: Math.round(2 * (bw_mm + Ds_mm - 4 * cover_mm) + 20 * stirrups.diaMm),
+      cuttingLengthMm: Math.round(
+        2 * (bw_mm + Ds_mm - 4 * cover_mm) +
+          20 * stirrups.diaMm +
+          (stirrups.legs >= 4 ? Math.ceil((stirrups.legs - 2) / 2) * (2 * (Ds_mm - 2 * cover_mm) + 0.5 * (bw_mm - 2 * cover_mm) + 20 * stirrups.diaMm) : 0)
+      ),
       totalLengthM:
         ((Math.floor((xEnd * 1000) / stirrups.spacingMm) + 1) *
-          (2 * (bw_mm + Ds_mm - 4 * cover_mm) + 20 * stirrups.diaMm)) /
+          (2 * (bw_mm + Ds_mm - 4 * cover_mm) +
+            20 * stirrups.diaMm +
+            (stirrups.legs >= 4 ? Math.ceil((stirrups.legs - 2) / 2) * (2 * (Ds_mm - 2 * cover_mm) + 0.5 * (bw_mm - 2 * cover_mm) + 20 * stirrups.diaMm) : 0))) /
         1000,
       weightKg:
         ((Math.floor((xEnd * 1000) / stirrups.spacingMm) + 1) *
-          (2 * (bw_mm + Ds_mm - 4 * cover_mm) + 20 * stirrups.diaMm) *
+          (2 * (bw_mm + Ds_mm - 4 * cover_mm) +
+            20 * stirrups.diaMm +
+            (stirrups.legs >= 4 ? Math.ceil((stirrups.legs - 2) / 2) * (2 * (Ds_mm - 2 * cover_mm) + 0.5 * (bw_mm - 2 * cover_mm) + 20 * stirrups.diaMm) : 0)) *
           barWeightPerM(stirrups.diaMm)) /
         1000,
     },
+    ...(sideFaceBarsPerFace > 0
+      ? [{
+          mark: 'ST-SF',
+          description: `Strap side-face reinforcement (${sideFaceBarsPerFace}/face, IS 456 Cl. 26.5.1.3)`,
+          diaMm: 12,
+          shape: 'Straight' as const,
+          count: sideFaceBarsPerFace * 2,
+          cuttingLengthMm: Math.round(xEnd * 1000 - 2 * cover_mm),
+          totalLengthM: (sideFaceBarsPerFace * 2 * Math.round(xEnd * 1000 - 2 * cover_mm)) / 1000,
+          weightKg: (sideFaceBarsPerFace * 2 * Math.round(xEnd * 1000 - 2 * cover_mm) * barWeightPerM(12)) / 1000,
+        }]
+      : []),
   ];
   const pad1ZCnt = Math.floor((L1 * 1000) / barsZ1.spacingMm) + 1;
   const pad1XCnt = Math.floor((B1 * 1000) / barsX1.spacingMm) + 1;
@@ -3742,14 +3905,41 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
     makeCheck(
       'strap-beam-flex',
       'Flexure',
-      'Strap beam hogging moment vs Mu,lim',
-      'IS 456:2000 Cl. 38.1',
+      'Strap beam hogging moment vs Mu,cap',
+      'IS 456:2000 Cl. 38.1 / Annex G',
       MuHogMax_kNm,
-      flexStrapHog.MuLim_kNm * (flexStrapHog.isSinglyOk ? 1 : 1.4),
+      flexStrapHog.isSinglyOk
+        ? flexStrapHog.MuLim_kNm
+        : flexStrapHog.MuLim_kNm +
+          (Math.min(botBars.count * barArea_mm2(botBars.dia), 0.04 * bw_mm * Ds_mm) *
+            0.87 *
+            fy *
+            Math.max(50, dStrap_mm - (cover_mm + 20))) /
+            1e6,
       'kNm',
       false,
       !flexStrapHog.isSinglyOk ? 'Designed as doubly reinforced strap beam' : undefined
     ),
+    makeCheck(
+      'strap-sett-1',
+      'Geotechnical',
+      'Pad 1 total settlement',
+      'IS 8009 (Pt 1) & IS 1904',
+      sett1.totalSettlement_mm,
+      sett1.permissible_mm,
+      'mm'
+    ),
+    makeCheck(
+      'strap-sett-2',
+      'Geotechnical',
+      'Pad 2 total settlement',
+      'IS 8009 (Pt 1) & IS 1904',
+      sett2.totalSettlement_mm,
+      sett2.permissible_mm,
+      'mm'
+    ),
+    makeFosCheck('strap-slide', 'Stability', 'Sliding stability FOS', 'IS 1904:1986 Cl. 17', fosSlideStrap, 1.5),
+    makeFosCheck('strap-ot', 'Stability', 'Overturning stability FOS', 'IS 1904:1986 Cl. 17', fosOtStrap, 1.5),
     makeCheck(
       'strap-p1-1way',
       'Shear',

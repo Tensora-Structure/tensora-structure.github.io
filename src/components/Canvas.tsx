@@ -695,16 +695,14 @@ export default function Canvas({
     }
 
     
-    // Draw Slabs
+    // 3. Slab self-weight / visibility filter: require ALL vertices on active plane (not just points[0])
     if (slabs) {
       slabs.forEach(slab => {
         const points = slab.nodeIds.map(id => joints.find(j => j.id === id)).filter((j): j is Joint => Boolean(j));
         if (points.length >= 3) {
-          // Check if slab is on the active plane
-          const p0 = points[0];
-          if (viewpoint === 'Top' && Math.abs(p0.y - activeYLevel) > 0.01) return;
-          if (viewpoint === 'Front' && Math.abs((p0.z || 0) - activeZLevel) > 0.01) return;
-          if (viewpoint === 'Side' && Math.abs(p0.x - activeXLevel) > 0.01) return;
+          if (viewpoint === 'Top' && !points.every((p) => Math.abs(p.y - activeYLevel) <= 0.05)) return;
+          if (viewpoint === 'Front' && !points.every((p) => Math.abs((p.z || 0) - activeZLevel) <= 0.05)) return;
+          if (viewpoint === 'Side' && !points.every((p) => Math.abs(p.x - activeXLevel) <= 0.05)) return;
 
           ctx.beginPath();
           points.forEach((p, index) => {
@@ -837,7 +835,9 @@ export default function Canvas({
       if (viewMode === 'Extruded') {
         const sect = sections.find((s) => s.id === frame.sectionId);
         if (sect) {
-          const depthPx = Math.max(4, sect.depth * scale);
+          const rollRad = ((frame.rollAngleDeg || 0) * Math.PI) / 180;
+          const effDepth = Math.abs(Math.cos(rollRad)) * sect.depth + Math.abs(Math.sin(rollRad)) * sect.width;
+          const depthPx = Math.max(4, effDepth * scale);
           const dx = pJ.x - pI.x;
           const dy = pJ.y - pI.y;
           const len = Math.hypot(dx, dy);
@@ -1061,9 +1061,10 @@ export default function Canvas({
     const depth = sect ? sect.depth : 0.4;
     const shape = sect ? sect.shape : 'Rectangular';
 
-    // Scale dimensions to pixels, clamp to range [12, 32] for high-density rendering on screen
-    const sizeX = Math.max(12, Math.min(32, width * scale));
-    const sizeY = Math.max(12, Math.min(32, depth * scale));
+    // In solver3D with rollAngleDeg=0, depth (Iz) lies along Global X and width lies along Global Z
+    const sizeX = Math.max(12, Math.min(32, depth * scale));
+    const sizeY = Math.max(12, Math.min(32, width * scale));
+    const rollRad = -((frame.rollAngleDeg || 0) * Math.PI) / 180;
 
     const dResult = viewMode === 'Design' && results.isAnalyzed ? results.frameForces[frame.id]?.design : undefined;
     let colTier: 'cyan' | 'green' | 'yellow' | 'orange' | 'fail' = 'cyan';
@@ -1081,6 +1082,7 @@ export default function Canvas({
     ctx.save();
     ctx.globalAlpha = colMatchesFilter ? opacity : Math.min(opacity, 0.14);
     ctx.translate(p.x, p.y);
+    if (Math.abs(rollRad) > 1e-6) ctx.rotate(rollRad);
 
     const isSteel =
       shape === 'I-Shape' ||
@@ -1577,6 +1579,7 @@ export default function Canvas({
   // Diagrams drawer for all 3D or multiaxial elements
   const drawAnalysisDiagrams3D = (ctx: CanvasRenderingContext2D) => {
     const activeFrameForcesMap = (displayedCaseId && results.caseResults?.[displayedCaseId]?.frameForces) || results.frameForces;
+    const activeDispsMap = (displayedCaseId && results.caseResults?.[displayedCaseId]?.displacements) || results.displacements;
 
     // Auto-normalize diagram scales across all frames so diagrams stay crisp at any magnitude
     let globalMaxDef = 1e-6;
@@ -1588,8 +1591,16 @@ export default function Canvas({
       const ff = activeFrameForcesMap[f.id] || results.frameForces[f.id];
       if (!ff) return;
       globalMaxDef = Math.max(globalMaxDef, ff.maxDeflection || 0);
-      globalMaxMoment = Math.max(globalMaxMoment, ff.maxMoment || 0);
-      globalMaxShear = Math.max(globalMaxShear, ff.maxShear || 0);
+      globalMaxMoment = Math.max(
+        globalMaxMoment,
+        ff.maxMoment || 0,
+        ff.stations?.reduce((m, st) => Math.max(m, Math.abs(st.momentY || 0)), 0) || 0
+      );
+      globalMaxShear = Math.max(
+        globalMaxShear,
+        ff.maxShear || 0,
+        ff.stations?.reduce((m, st) => Math.max(m, Math.abs(st.shearZ || 0)), 0) || 0
+      );
       globalMaxAxial = Math.max(globalMaxAxial, ff.maxAxial || 0);
     });
 
@@ -1599,6 +1610,14 @@ export default function Canvas({
     const sScale = Math.min(2.5, targetAmpPx / Math.max(1, globalMaxShear));
     const { frameIds: shearWallFrameIdsDiag } = groupShearWallPanels(frames, joints, sections);
     const aScale = Math.min(2.5, targetAmpPx / Math.max(1, globalMaxAxial));
+
+    const drawDiagText = (text: string, tx: number, ty: number, flip: boolean) => {
+      ctx.save();
+      ctx.translate(tx, ty);
+      if (flip) ctx.rotate(Math.PI);
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    };
 
     frames.forEach((frame) => {
       if (shearWallFrameIdsDiag.has(frame.id)) return;
@@ -1614,6 +1633,9 @@ export default function Canvas({
       const L_px = Math.hypot(dx, dy);
       if (L_px < 2) return;
       const angle = Math.atan2(dy, dx);
+      // Prevent inverted diagrams and upside-down labels on reversed beams (|angle| > 90°)
+      const isFlipped = Math.abs(angle) > Math.PI * 0.5 + 1e-4;
+      const sgn = isFlipped ? -1 : 1;
 
       const fForces = activeFrameForcesMap[frame.id] || results.frameForces[frame.id];
       if (!fForces) return;
@@ -1622,47 +1644,83 @@ export default function Canvas({
       if (!stations || stations.length === 0) return;
 
       const opacity = getFrameOpacity(frame);
+      const useOutOfPlane = viewpoint === 'Top';
 
       ctx.save();
       ctx.globalAlpha = opacity;
-      ctx.translate(pI.x, pI.y);
-      ctx.rotate(angle);
 
       if (viewMode === 'Deflection') {
+        const dI = activeDispsMap?.[frame.nodeI];
+        const dJ = activeDispsMap?.[frame.nodeJ];
+        const pIDef = dI
+          ? toScreen3D(
+              nodeI.x + (dI.dx / 1000) * defMult / Math.max(0.1, scale),
+              nodeI.y + (dI.dy / 1000) * defMult / Math.max(0.1, scale),
+              (nodeI.z || 0) + ((dI.dz || 0) / 1000) * defMult / Math.max(0.1, scale)
+            )
+          : pI;
+        const pJDef = dJ
+          ? toScreen3D(
+              nodeJ.x + (dJ.dx / 1000) * defMult / Math.max(0.1, scale),
+              nodeJ.y + (dJ.dy / 1000) * defMult / Math.max(0.1, scale),
+              (nodeJ.z || 0) + ((dJ.dz || 0) / 1000) * defMult / Math.max(0.1, scale)
+            )
+          : pJ;
+        const chordDx = pJDef.x - pIDef.x;
+        const chordDy = pJDef.y - pIDef.y;
+        const chordLen = Math.max(1e-6, Math.hypot(chordDx, chordDy));
+        const perpX = (-chordDy / chordLen) * sgn;
+        const perpY = (chordDx / chordLen) * sgn;
         ctx.beginPath();
         ctx.setLineDash([2, 2]);
-        ctx.moveTo(0, 0);
-
         for (let s = 0; s < stations.length; s++) {
-          const normX = (s / Math.max(1, stations.length - 1)) * L_px;
-          const dy_px = -stations[s].deflection * defMult;
-          ctx.lineTo(normX, dy_px);
+          const t = s / Math.max(1, stations.length - 1);
+          const baseDef = useOutOfPlane ? (stations[s].deflectionZ || 0) : stations[s].deflection;
+          const relEnd =
+            s === 0 || s === stations.length - 1
+              ? 0
+              : baseDef - ((1 - t) * (useOutOfPlane ? (stations[0].deflectionZ || 0) : stations[0].deflection) + t * (useOutOfPlane ? (stations[stations.length - 1].deflectionZ || 0) : stations[stations.length - 1].deflection));
+          const sx = pIDef.x + chordDx * t + perpX * (-relEnd * defMult);
+          const sy = pIDef.y + chordDy * t + perpY * (-relEnd * defMult);
+          if (s === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
         }
-
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2.5;
         ctx.stroke();
         ctx.setLineDash([]);
 
         ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(L_px, 0);
+        ctx.moveTo(pI.x, pI.y);
+        ctx.lineTo(pJ.x, pJ.y);
         ctx.strokeStyle = 'rgba(71, 85, 105, 0.25)';
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        const maxD = stations.reduce((max, st) => Math.max(max, Math.abs(st.deflection)), 0);
+        const maxD = stations.reduce(
+          (max, st) => Math.max(max, Math.hypot(st.deflection, st.deflectionZ || 0)),
+          0
+        );
         if (maxD > 0.005) {
           ctx.fillStyle = '#38bdf8';
           ctx.font = '8px monospace';
-          ctx.fillText(`Max δ: ${maxD.toFixed(2)}mm`, L_px / 2 - 25, 12);
+          ctx.fillText(`Max δ: ${maxD.toFixed(2)}mm`, (pIDef.x + pJDef.x) * 0.5 - 25, (pIDef.y + pJDef.y) * 0.5 + 12);
         }
-      } else if (viewMode === 'Moment') {
+        ctx.restore();
+        return;
+      }
+
+      ctx.translate(pI.x, pI.y);
+      ctx.rotate(angle);
+
+      if (viewMode === 'Moment') {
+        const getM = (st: typeof stations[number]) =>
+          useOutOfPlane && Math.abs(st.momentY || 0) > Math.abs(st.moment) * 0.25 ? (st.momentY || 0) : st.moment;
         ctx.beginPath();
         ctx.moveTo(0, 0);
         stations.forEach((st, s) => {
           const normX = (s / Math.max(1, stations.length - 1)) * L_px;
-          ctx.lineTo(normX, -st.moment * mScale);
+          ctx.lineTo(normX, -sgn * getM(st) * mScale);
         });
         ctx.lineTo(L_px, 0);
         ctx.closePath();
@@ -1673,16 +1731,37 @@ export default function Canvas({
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
+        // Also overlay secondary out-of-plane M2 in 3D when significant
+        const hasM2 = viewpoint === '3D' && stations.some((st) => Math.abs(st.momentY || 0) > 0.05);
+        if (hasM2) {
+          ctx.beginPath();
+          stations.forEach((st, s) => {
+            const normX = (s / Math.max(1, stations.length - 1)) * L_px;
+            const py = -sgn * (st.momentY || 0) * mScale;
+            if (s === 0) ctx.moveTo(normX, py);
+            else ctx.lineTo(normX, py);
+          });
+          ctx.strokeStyle = '#0ea5e9';
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([3, 2]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
         ctx.fillStyle = '#c084fc';
         ctx.font = '8px monospace';
-        ctx.fillText(`${stations[0].moment.toFixed(1)}`, 5, -stations[0].moment * mScale - 4);
-        ctx.fillText(`${stations[stations.length - 1].moment.toFixed(1)}`, L_px - 25, -stations[stations.length - 1].moment * mScale - 4);
+        const m0 = getM(stations[0]);
+        const m1 = getM(stations[stations.length - 1]);
+        drawDiagText(`${m0.toFixed(1)}`, 5, -sgn * m0 * mScale - 4 * sgn, isFlipped);
+        drawDiagText(`${m1.toFixed(1)}`, L_px - 25, -sgn * m1 * mScale - 4 * sgn, isFlipped);
       } else if (viewMode === 'Shear') {
+        const getV = (st: typeof stations[number]) =>
+          useOutOfPlane && Math.abs(st.shearZ || 0) > Math.abs(st.shear) * 0.25 ? (st.shearZ || 0) : st.shear;
         ctx.beginPath();
         ctx.moveTo(0, 0);
         stations.forEach((st, s) => {
           const normX = (s / Math.max(1, stations.length - 1)) * L_px;
-          ctx.lineTo(normX, -st.shear * sScale);
+          ctx.lineTo(normX, -sgn * getV(st) * sScale);
         });
         ctx.lineTo(L_px, 0);
         ctx.closePath();
@@ -1693,16 +1772,34 @@ export default function Canvas({
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
+        const hasV3 = viewpoint === '3D' && stations.some((st) => Math.abs(st.shearZ || 0) > 0.05);
+        if (hasV3) {
+          ctx.beginPath();
+          stations.forEach((st, s) => {
+            const normX = (s / Math.max(1, stations.length - 1)) * L_px;
+            const py = -sgn * (st.shearZ || 0) * sScale;
+            if (s === 0) ctx.moveTo(normX, py);
+            else ctx.lineTo(normX, py);
+          });
+          ctx.strokeStyle = '#14b8a6';
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([3, 2]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
         ctx.fillStyle = '#f472b6';
         ctx.font = '8px monospace';
-        ctx.fillText(`${stations[0].shear.toFixed(1)}`, 5, -stations[0].shear * sScale - 4);
-        ctx.fillText(`${stations[stations.length - 1].shear.toFixed(1)}`, L_px - 25, -stations[stations.length - 1].shear * sScale - 4);
+        const v0 = getV(stations[0]);
+        const v1 = getV(stations[stations.length - 1]);
+        drawDiagText(`${v0.toFixed(1)}`, 5, -sgn * v0 * sScale - 4 * sgn, isFlipped);
+        drawDiagText(`${v1.toFixed(1)}`, L_px - 25, -sgn * v1 * sScale - 4 * sgn, isFlipped);
       } else if (viewMode === 'Axial') {
         ctx.beginPath();
         ctx.moveTo(0, 0);
         stations.forEach((st, s) => {
           const normX = (s / Math.max(1, stations.length - 1)) * L_px;
-          ctx.lineTo(normX, -st.axial * aScale);
+          ctx.lineTo(normX, -sgn * st.axial * aScale);
         });
         ctx.lineTo(L_px, 0);
         ctx.closePath();
@@ -1716,8 +1813,8 @@ export default function Canvas({
 
         ctx.fillStyle = avgAxial < 0 ? '#f87171' : '#60a5fa';
         ctx.font = '8px monospace';
-        ctx.fillText(`${stations[0].axial.toFixed(1)}`, 5, -stations[0].axial * aScale - 4);
-        ctx.fillText(`${stations[stations.length - 1].axial.toFixed(1)}`, L_px - 25, -stations[stations.length - 1].axial * aScale - 4);
+        drawDiagText(`${stations[0].axial.toFixed(1)}`, 5, -sgn * stations[0].axial * aScale - 4 * sgn, isFlipped);
+        drawDiagText(`${stations[stations.length - 1].axial.toFixed(1)}`, L_px - 25, -sgn * stations[stations.length - 1].axial * aScale - 4 * sgn, isFlipped);
       } else if (viewMode === 'Design') {
         // Governing envelope design ratio always lives on results.frameForces[frame.id]?.design
         const dResult = results.frameForces[frame.id]?.design || fForces.design;
@@ -2022,9 +2119,9 @@ export default function Canvas({
         for (const s of slabs) {
           const points = s.nodeIds.map((id: string) => joints.find((j) => j.id === id)).filter((j): j is Joint => Boolean(j));
           if (points.length >= 3) {
-            if (viewpoint === 'Top' && Math.abs(points[0].y - activeYLevel) > 0.05) continue;
-            if (viewpoint === 'Front' && Math.abs((points[0].z || 0) - activeZLevel) > 0.05) continue;
-            if (viewpoint === 'Side' && Math.abs(points[0].x - activeXLevel) > 0.05) continue;
+            if (viewpoint === 'Top' && !points.every((p) => Math.abs(p.y - activeYLevel) <= 0.05)) continue;
+            if (viewpoint === 'Front' && !points.every((p) => Math.abs((p.z || 0) - activeZLevel) <= 0.05)) continue;
+            if (viewpoint === 'Side' && !points.every((p) => Math.abs(p.x - activeXLevel) <= 0.05)) continue;
 
             const screenPts = points.map((pt) => toScreen3D(pt.x, pt.y, pt.z || 0));
             if (isPointInPolygon({ x: clickX, y: clickY }, screenPts)) {
@@ -2067,9 +2164,9 @@ export default function Canvas({
         for (const s of slabs) {
           const points = s.nodeIds.map((id: string) => joints.find((j) => j.id === id)).filter((j): j is Joint => Boolean(j));
           if (points.length >= 3) {
-            if (viewpoint === 'Top' && Math.abs(points[0].y - activeYLevel) > 0.05) continue;
-            if (viewpoint === 'Front' && Math.abs((points[0].z || 0) - activeZLevel) > 0.05) continue;
-            if (viewpoint === 'Side' && Math.abs(points[0].x - activeXLevel) > 0.05) continue;
+            if (viewpoint === 'Top' && !points.every((p) => Math.abs(p.y - activeYLevel) <= 0.05)) continue;
+            if (viewpoint === 'Front' && !points.every((p) => Math.abs((p.z || 0) - activeZLevel) <= 0.05)) continue;
+            if (viewpoint === 'Side' && !points.every((p) => Math.abs(p.x - activeXLevel) <= 0.05)) continue;
             const screenPts = points.map((pt) => toScreen3D(pt.x, pt.y, pt.z || 0));
             if (isPointInPolygon({ x: clickX, y: clickY }, screenPts)) {
               onDeleteSlab(s.id);

@@ -364,8 +364,17 @@ export default function PropertyPanel({
   // Handlers
   const handleGridChange = (field: keyof GridSettings, val: number) => {
     const minVal = (field === 'xLines' || field === 'yLines' || field === 'zLines') ? 2 : 0.5;
+    const clearPatch: Partial<GridSettings> =
+      field === 'xSpacing' || field === 'xLines'
+        ? { customXCoords: undefined }
+        : field === 'ySpacing' || field === 'yLines'
+          ? { customYCoords: undefined }
+          : field === 'zSpacing' || field === 'zLines'
+            ? { customZCoords: undefined }
+            : {};
     setGridSettings({
       ...gridSettings,
+      ...clearPatch,
       [field]: Math.max(minVal, val),
     });
   };
@@ -559,7 +568,7 @@ export default function PropertyPanel({
                 </div>
                 <div className="flex gap-1.5">
                   <select
-                    value={batchSectionId || sections[0]?.id || ''}
+                    value={sections.some((s) => s.id === batchSectionId) ? batchSectionId : (sections[0]?.id || '')}
                     onChange={(e) => setBatchSectionId(e.target.value)}
                     className="flex-1 bg-white border border-sky-300 rounded px-1.5 py-1 text-[10px] font-semibold"
                   >
@@ -569,7 +578,11 @@ export default function PropertyPanel({
                   </select>
                   <button
                     type="button"
-                    onClick={() => onBatchAssignFrames(selectedFrameIds, { sectionId: batchSectionId || sections[0]?.id })}
+                    onClick={() =>
+                      onBatchAssignFrames(selectedFrameIds, {
+                        sectionId: sections.some((s) => s.id === batchSectionId) ? batchSectionId : sections[0]?.id,
+                      })
+                    }
                     className="px-2 py-1 bg-[#004A99] text-white text-[10px] font-bold rounded cursor-pointer hover:bg-[#003366]"
                   >
                     Assign
@@ -629,7 +642,9 @@ export default function PropertyPanel({
                     value={selectedSlab.sectionId}
                     onChange={(e) => {
                       if (onUpdateSlab) {
-                        onUpdateSlab({ ...selectedSlab, sectionId: e.target.value });
+                        const nextOverrides = selectedSlab.overrides ? { ...selectedSlab.overrides } : undefined;
+                        if (nextOverrides) delete nextOverrides.thicknessMm;
+                        onUpdateSlab({ ...selectedSlab, sectionId: e.target.value, overrides: nextOverrides });
                       }
                     }}
                     className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1.5 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 transition-colors"
@@ -2159,13 +2174,25 @@ export default function PropertyPanel({
                   type="number"
                   step="1"
                   value={gridSettings.zSpacing ?? gridSettings.xSpacing}
-                  onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(0.5, parseFloat(e.target.value) || 0.5) })}
+                  onChange={(e) =>
+                    setGridSettings({
+                      ...gridSettings,
+                      customZCoords: undefined,
+                      zSpacing: Math.max(0.5, parseFloat(e.target.value) || 0.5),
+                    })
+                  }
                   className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                 />
                 <input
                   type="number"
                   value={gridSettings.zLines ?? gridSettings.xLines}
-                  onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(2, parseInt(e.target.value) || 2) })}
+                  onChange={(e) =>
+                    setGridSettings({
+                      ...gridSettings,
+                      customZCoords: undefined,
+                      zLines: Math.max(2, parseInt(e.target.value) || 2),
+                    })
+                  }
                   className="w-full bg-white border border-[#C5C5C5] rounded-sm p-1 text-xs text-slate-800 font-mono"
                 />
               </div>
@@ -2408,7 +2435,12 @@ export default function PropertyPanel({
                           };
                           onUpdateFrame({
                             ...selectedFrame,
-                            loads: [...selectedFrame.loads, newLoad],
+                            loads: [
+                              ...selectedFrame.loads.filter(
+                                (l) => !(l.id.startsWith('WallUDL_') && l.loadCaseId === targetCaseId)
+                              ),
+                              newLoad,
+                            ],
                           });
                           alert(`Applied downward wall UDL of ${calculatedLoad} kN/m (${targetCaseId}) to beam ${selectedFrame.id}.`);
                         }}
