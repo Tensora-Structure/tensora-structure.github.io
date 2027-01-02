@@ -2685,7 +2685,7 @@ function designShearStirrups(
   }
 
   const Vus_kN = Math.max(0, Vu_kN - (tauC_MPa * b * d) / 1000);
-  const fyStir = Math.min(500, Math.max(250, fy_MPa));
+  const fyStir = Math.min(415, Math.max(250, fy_MPa));
   const legs = isSlab ? Math.max(4, Math.min(10, Math.ceil(b / 350) * 2)) : Math.max(2, b >= 450 ? 4 : 2);
   const maxSp = Math.max(75, Math.min(300, roundDown(0.75 * d, 25)));
 
@@ -2706,6 +2706,9 @@ function designShearStirrups(
       };
     }
   }
+  const fbLegs = legs + 2;
+  const fbAsv = fbLegs * barArea_mm2(16);
+  const fbSv = (0.87 * fyStir * fbAsv * d) / Math.max(1, Vus_kN * 1000);
   return {
     required: true,
     tauV_MPa,
@@ -2713,9 +2716,9 @@ function designShearStirrups(
     tauCMax_MPa,
     Vus_kN,
     diaMm: 16,
-    legs: legs + 2,
-    spacingMm: 100,
-    status: 'PASS',
+    legs: fbLegs,
+    spacingMm: Math.max(75, Math.min(maxSp, roundDown(fbSv, 15))),
+    status: fbSv >= 75 ? 'PASS' : 'FAIL',
   };
 }
 
@@ -2773,7 +2776,11 @@ export function designCombinedFootingIS456(input: CombinedFootingInput): Combine
 
   const loadCogFromCol1_m =
     pTotSls > 1e-6
-      ? (c2.P_kN * spacing + (c1.Mx_kNm ?? 0) + (c2.Mx_kNm ?? 0)) / pTotSls
+      ? (c2.P_kN * spacing +
+          (c1.Mx_kNm ?? 0) +
+          (c2.Mx_kNm ?? 0) +
+          ((c1.Hx_kN ?? 0) + (c2.Hx_kN ?? 0)) * D_m) /
+        pTotSls
       : spacing / 2;
   const footingCentroidFromCol1_m = L / 2 - leftOH;
 
@@ -3885,12 +3892,21 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
       'kPa'
     ),
     makeCheck(
+      'strap-r1-pos',
+      'Stability',
+      'Pad 1 net reaction positive (no uplift)',
+      'IS 1904:1986',
+      R1_sls_kN < 0 ? Math.abs(R1_sls_kN) : 0,
+      R1_sls_kN < 0 ? 0.01 : Math.max(1, c1.P_kN),
+      'kN'
+    ),
+    makeCheck(
       'strap-r2-pos',
       'Stability',
       'Pad 2 net reaction positive (no uplift)',
       'IS 1904:1986',
       R2_sls_kN < 0 ? Math.abs(R2_sls_kN) : 0,
-      Math.max(1, c2.P_kN),
+      R2_sls_kN < 0 ? 0.01 : Math.max(1, c2.P_kN),
       'kN'
     ),
     makeCheck(
@@ -3910,12 +3926,17 @@ export function designStrapFootingIS456(input: StrapFootingInput): StrapFootingR
       MuHogMax_kNm,
       flexStrapHog.isSinglyOk
         ? flexStrapHog.MuLim_kNm
-        : flexStrapHog.MuLim_kNm +
-          (Math.min(botBars.count * barArea_mm2(botBars.dia), 0.04 * bw_mm * Ds_mm) *
-            0.87 *
-            fy *
-            Math.max(50, dStrap_mm - (cover_mm + 20))) /
-            1e6,
+        : (() => {
+            const dPrime = cover_mm + 20;
+            const xuMax = getIS456XuMaxRatio(fy) * dStrap_mm;
+            const epsSc = 0.0035 * Math.max(0, 1 - dPrime / Math.max(1, xuMax));
+            const fsc = Math.min(0.87 * fy, epsSc * 200000);
+            const ascCap = Math.min(botBars.count * barArea_mm2(botBars.dia), 0.04 * bw_mm * Ds_mm);
+            return (
+              flexStrapHog.MuLim_kNm +
+              (ascCap * Math.max(0, fsc - 0.45 * fck) * Math.max(50, dStrap_mm - dPrime)) / 1e6
+            );
+          })(),
       'kNm',
       false,
       !flexStrapHog.isSinglyOk ? 'Designed as doubly reinforced strap beam' : undefined

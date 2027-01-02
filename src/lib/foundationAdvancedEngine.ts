@@ -1893,7 +1893,7 @@ export function solvePiledRaftWinklerFEM(input: PiledRaftInput): PiledRaftResult
     },
     designStrips,
     checks,
-    overallStatus: checks.every((c) => c.status !== 'FAIL') && !slsSol.unstable ? 'PASS' : 'FAIL',
+    overallStatus: checks.every((c) => c.status !== 'FAIL') && !slsSol.unstable && !ulsSol.unstable ? 'PASS' : 'FAIL',
     concreteVol,
     pileConcreteVol,
     rebarWeightKg,
@@ -2380,7 +2380,6 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
   const D_mm = Math.max(250, input.D_mm);
   const dX_mm = Math.max(100, D_mm - cover_mm - 10);
   const dZ_mm = Math.max(100, D_mm - cover_mm - 26);
-  const dAvg_mm = 0.5 * (dX_mm + dZ_mm);
   const minAstPm = getIS456MinSteelRatio(fy) * 1000 * D_mm;
 
   if (!input.combos || input.combos.length === 0) {
@@ -2645,32 +2644,26 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
   if (!Number.isFinite(wMaxEnv)) wMaxEnv = 0;
   if (!Number.isFinite(wMinEnv)) wMinEnv = 0;
 
-  const suggestedBotX = selectBarSpacing(
-    Math.max(minAstPm, solveIS456Flexure(peakMxBot, 1000, dX_mm, fck, fy).AstReq_mm2),
-    dX_mm,
-    16
-  );
-  const suggestedTopX = selectBarSpacing(
-    Math.max(minAstPm, solveIS456Flexure(peakMxTop, 1000, dX_mm, fck, fy).AstReq_mm2),
-    dX_mm,
-    16
-  );
-  const suggestedBotZ = selectBarSpacing(
-    Math.max(minAstPm, solveIS456Flexure(peakMzBot, 1000, dZ_mm, fck, fy).AstReq_mm2),
-    dZ_mm,
-    16
-  );
-  const suggestedTopZ = selectBarSpacing(
-    Math.max(minAstPm, solveIS456Flexure(peakMzTop, 1000, dZ_mm, fck, fy).AstReq_mm2),
-    dZ_mm,
-    16
-  );
+  const astReqBotX = Math.max(minAstPm, solveIS456Flexure(peakMxBot, 1000, dX_mm, fck, fy).AstReq_mm2);
+  const astReqTopX = Math.max(minAstPm, solveIS456Flexure(peakMxTop, 1000, dX_mm, fck, fy).AstReq_mm2);
+  const astReqBotZ = Math.max(minAstPm, solveIS456Flexure(peakMzBot, 1000, dZ_mm, fck, fy).AstReq_mm2);
+  const astReqTopZ = Math.max(minAstPm, solveIS456Flexure(peakMzTop, 1000, dZ_mm, fck, fy).AstReq_mm2);
+  const suggestedBotX = selectBarSpacing(astReqBotX, dX_mm, 16);
+  const suggestedTopX = selectBarSpacing(astReqTopX, dX_mm, 16);
+  const suggestedBotZ = selectBarSpacing(astReqBotZ, dZ_mm, 16);
+  const suggestedTopZ = selectBarSpacing(astReqTopZ, dZ_mm, 16);
 
   const worstPunchingByColumn = Array.from(punchMap.values());
   const worstPileById = Array.from(pileMap.values());
 
-  const muLimAvg = solveIS456Flexure(0, 1000, dAvg_mm, fck, fy).MuLim_kNm;
-  const peakM = Math.max(peakMxBot, peakMxTop, peakMzBot, peakMzTop);
+  const muLimX = solveIS456Flexure(0, 1000, dX_mm, fck, fy).MuLim_kNm;
+  const muLimZ = solveIS456Flexure(0, 1000, dZ_mm, fck, fy).MuLim_kNm;
+  const peakMx = Math.max(peakMxBot, peakMxTop);
+  const peakMz = Math.max(peakMzBot, peakMzTop);
+  const flexXRatio = peakMx / Math.max(1e-6, muLimX);
+  const flexZRatio = peakMz / Math.max(1e-6, muLimZ);
+  const govFlexDemand = flexZRatio > flexXRatio ? peakMz : peakMx;
+  const govFlexCap = flexZRatio > flexXRatio ? muLimZ : muLimX;
   const checks: FoundationCheckItem[] = [
     makeCheck(
       'env-sbc',
@@ -2693,10 +2686,10 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
     makeCheck(
       'env-flex',
       'Flexure',
-      'Envelope peak Wood-Armer moment vs Mu,lim',
+      `Envelope peak Wood-Armer moment (${flexZRatio > flexXRatio ? 'Z-dir' : 'X-dir'}) vs Mu,lim`,
       'IS 456:2000 Cl. 38.1',
-      peakM,
-      muLimAvg,
+      govFlexDemand,
+      govFlexCap,
       'kNm/m'
     ),
     makeCheck(
@@ -2709,6 +2702,31 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
       '%'
     ),
   ];
+  const maxEnvAstReq = Math.max(astReqBotX, astReqTopX, astReqBotZ, astReqTopZ);
+  const minEnvAstDeficit =
+    suggestedBotX.astProvided_mm2pm + 1e-3 < astReqBotX ||
+    suggestedTopX.astProvided_mm2pm + 1e-3 < astReqTopX ||
+    suggestedBotZ.astProvided_mm2pm + 1e-3 < astReqBotZ ||
+    suggestedTopZ.astProvided_mm2pm + 1e-3 < astReqTopZ;
+  if (minEnvAstDeficit) {
+    const worstAstProv = Math.min(
+      suggestedBotX.astProvided_mm2pm,
+      suggestedTopX.astProvided_mm2pm,
+      suggestedBotZ.astProvided_mm2pm,
+      suggestedTopZ.astProvided_mm2pm
+    );
+    checks.push(
+      makeCheck(
+        'env-rebar-cap',
+        'Flexure',
+        'Provided raft reinforcement >= required Ast (max Ø32 @ 75)',
+        'IS 456:2000 Cl. 26.3.3 / 38.1',
+        maxEnvAstReq,
+        worstAstProv,
+        'mm²/m'
+      )
+    );
+  }
 
   const worstPunch = worstPunchingByColumn.reduce<(typeof worstPunchingByColumn)[0] | null>(
     (b, x) => (!b || x.check.ratio > b.check.ratio ? x : b),
@@ -2772,7 +2790,10 @@ export function solveRaftEnvelopeFEM(input: RaftEnvelopeInput): RaftEnvelopeResu
     governingCombos,
     comboSummaries,
     checks,
-    overallStatus: checks.every((c) => c.status !== 'FAIL') ? 'PASS' : 'FAIL',
+    overallStatus:
+      checks.every((c) => c.status !== 'FAIL') && comboSummaries.every((s) => s.overallStatus !== 'FAIL')
+        ? 'PASS'
+        : 'FAIL',
     concreteVol,
     pileConcreteVol,
     rebarWeightKg: maxRebarWeightKg,
@@ -3230,7 +3251,8 @@ export function designSlopedFootingIS456(input: SlopedFootingInput): SlopedFooti
   const cutZ_mm = B * 1000 - 2 * cover_mm + (availZ_mm < ldZ_mm ? 2 * hookBendZ_mm : 0);
   const ldCompDowel_mm = 0.8 * getIS456DevelopmentLength(colBarDia, colFy, fck);
   const dowelCut_mm = totalDepthUsed_mm - cover_mm + Math.max(300, ldCompDowel_mm) + Math.max(300, 12 * colBarDia);
-  const tieLen_mm = 2 * (colB_mm - 80 + colH_mm - 80) + 160;
+  const colCover = Math.min(40, cover_mm);
+  const tieLen_mm = 2 * (colB_mm - 2 * colCover + colH_mm - 2 * colCover) + 160;
   const bbsRows: BbsRow[] = [
     makeBbsRow('SF-X', 'Bottom Main Bars (X-dir)', barsX.diaMm, availX_mm < ldX_mm ? 'U-Bar' : 'Straight', totalBarsX, cutX_mm, barsX.spacingMm),
     makeBbsRow('SF-Z', 'Bottom Main Bars (Z-dir)', barsZ.diaMm, availZ_mm < ldZ_mm ? 'U-Bar' : 'Straight', totalBarsZ, cutZ_mm, barsZ.spacingMm),
@@ -3353,6 +3375,32 @@ export function designSlopedFootingIS456(input: SlopedFootingInput): SlopedFooti
       cwLimit,
       'mm'
     ),
+    ...(astProvX + 1e-3 < astReqXTotal
+      ? [
+          makeCheck(
+            'sf-ast-x',
+            'Flexure',
+            'Provided X steel >= required Ast (max Ø32 @ 85)',
+            'IS 456:2000 Cl. 26.3.3 / 38.1',
+            astReqXTotal,
+            astProvX,
+            'mm²'
+          ),
+        ]
+      : []),
+    ...(astProvZ + 1e-3 < astReqZTotal
+      ? [
+          makeCheck(
+            'sf-ast-z',
+            'Flexure',
+            'Provided Z steel >= required Ast (max Ø32 @ 85)',
+            'IS 456:2000 Cl. 26.3.3 / 38.1',
+            astReqZTotal,
+            astProvZ,
+            'mm²'
+          ),
+        ]
+      : []),
     makeCheck(
       'sf-cw-z',
       'Serviceability',
@@ -3783,7 +3831,8 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
         y <= zWaterTop
           ? y * gammaBack
           : zWaterTop * gammaBack + (y - zWaterTop) * gammaBackSub;
-      const pa = Math.max(0, ep.Ka * sigmaV - 2 * cBack * sqrtKa);
+      // Include surcharge inside Rankine cohesive formula so tension crack depth accounts for surcharge
+      const pa = Math.max(0, ep.Ka * (sigmaV + (cBack > 0 ? qSurch : 0)) - 2 * cBack * sqrtKa);
       const df = pa * dy;
       force += df;
       moment += df * (yMax - y);
@@ -3797,7 +3846,7 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
   const PaStatic_v = PaStatic_total * Math.sin(paInclRad);
   const MaStatic_h = actFull.moment * Math.cos(paInclRad);
 
-  const PqStatic_total = ep.Ka * qSurch * H_prime;
+  const PqStatic_total = cBack > 0 ? 0 : ep.Ka * qSurch * H_prime;
   const PqStatic_h = PqStatic_total * Math.cos(paInclRad);
   const PqStatic_v = PqStatic_total * Math.sin(paInclRad);
   const MqStatic_h = PqStatic_h * (H_prime / 2);
@@ -4018,11 +4067,15 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
     Msls: number,
     prefDia: number
   ): RetainingWallMemberDesign => {
-    const d_mm = Math.max(60, D_mm - cover - prefDia / 2);
-    const flex = solveIS456Flexure(Mu, 1000, d_mm, fck, fy);
+    const dEst_mm = Math.max(60, D_mm - cover - prefDia / 2);
+    const flexEst = solveIS456Flexure(Mu, 1000, dEst_mm, fck, fy);
     const minAst = getIS456MinSteelRatio(fy) * 1000 * D_mm;
+    const astReqEst = Math.max(minAst, flexEst.AstReq_mm2);
+    const bars = selectBarSpacing(astReqEst, dEst_mm, prefDia, 85, 300);
+    // Recompute effective depth using the actual selected bar diameter
+    const d_mm = Math.max(60, D_mm - cover - bars.diaMm / 2);
+    const flex = solveIS456Flexure(Mu, 1000, d_mm, fck, fy);
     const astReq = Math.max(minAst, flex.AstReq_mm2);
-    const bars = selectBarSpacing(astReq, d_mm, prefDia, 85, 300);
     const ptPct = (100 * bars.astProvided_mm2pm) / (1000 * d_mm);
     const tauC_MPa = getIS456SlabShearFactor(D_mm) * getIS456TauC(fck, ptPct);
     const tauCMax_MPa = getIS456TauCMax(fck);
@@ -4080,6 +4133,18 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
   const govStab =
     stabSeismic && stabSeismic.qMax_kPa > stabStatic.qMax_kPa ? stabSeismic : stabStatic;
   const qAtX = (x: number): number => {
+    if (govStab.isPartialContact) {
+      if (govStab.eccentricity_m > baseW / 6 && govStab.xBar_m > 0) {
+        const contact = Math.max(0.05, 3 * govStab.xBar_m);
+        return x >= contact ? 0 : Math.max(0, govStab.qToe_kPa * (1 - x / contact));
+      }
+      if (govStab.eccentricity_m < -baseW / 6 && govStab.xBar_m < baseW) {
+        const contact = Math.max(0.05, 3 * (baseW - govStab.xBar_m));
+        const xStart = baseW - contact;
+        return x <= xStart ? 0 : Math.max(0, govStab.qHeel_kPa * ((x - xStart) / contact));
+      }
+      return 0;
+    }
     const q = govStab.qToe_kPa + ((govStab.qHeel_kPa - govStab.qToe_kPa) * x) / baseW;
     return Math.max(0, q);
   };
@@ -4202,6 +4267,18 @@ export function designRetainingWallIS14458(input: RetainingWallInput): Retaining
     makeCheck('rw-toe-shear', 'Shear', 'Toe slab one-way shear', 'IS 456:2000 Cl. 40.1', toeSlab.tauV_MPa, Math.min(toeSlab.tauC_MPa, toeSlab.tauCMax_MPa), 'MPa'),
     makeCheck('rw-heel-flex', 'Flexure', 'Heel slab flexure (top tension)', 'IS 456:2000 Cl. 38.1', heelSlab.Mu_kNmpm, heelSlab.MuLim_kNmpm, 'kNm/m'),
     makeCheck('rw-heel-shear', 'Shear', 'Heel slab one-way shear', 'IS 456:2000 Cl. 40.1', heelSlab.tauV_MPa, Math.min(heelSlab.tauC_MPa, heelSlab.tauCMax_MPa), 'MPa'),
+    ...(stemBase.bars.astProvided_mm2pm + 1e-3 < stemBase.astReq_mm2pm
+      ? [makeCheck('rw-stem-ast', 'Flexure', 'Stem base Ast provided >= required', 'IS 456:2000 Cl. 38.1', stemBase.astReq_mm2pm, stemBase.bars.astProvided_mm2pm, 'mm²/m')]
+      : []),
+    ...(stemMid.bars.astProvided_mm2pm + 1e-3 < stemMid.astReq_mm2pm
+      ? [makeCheck('rw-mid-ast', 'Flexure', 'Stem mid Ast provided >= required', 'IS 456:2000 Cl. 38.1', stemMid.astReq_mm2pm, stemMid.bars.astProvided_mm2pm, 'mm²/m')]
+      : []),
+    ...(toeSlab.bars.astProvided_mm2pm + 1e-3 < toeSlab.astReq_mm2pm
+      ? [makeCheck('rw-toe-ast', 'Flexure', 'Toe slab Ast provided >= required', 'IS 456:2000 Cl. 38.1', toeSlab.astReq_mm2pm, toeSlab.bars.astProvided_mm2pm, 'mm²/m')]
+      : []),
+    ...(heelSlab.bars.astProvided_mm2pm + 1e-3 < heelSlab.astReq_mm2pm
+      ? [makeCheck('rw-heel-ast', 'Flexure', 'Heel slab Ast provided >= required', 'IS 456:2000 Cl. 38.1', heelSlab.astReq_mm2pm, heelSlab.bars.astProvided_mm2pm, 'mm²/m')]
+      : []),
   ];
 
   if (stabSeismic) {
@@ -4355,8 +4432,7 @@ export function optimizeRetainingWallIS14458(input: RetainingWallInput): {
             bestInput = stemProbeIn;
             bestResult = stemProbe;
           }
-          // If stem Ld failed, must deepen baseThk_mm or raise fck_MPa
-          if (stemProbe.checks.some((c) => c.id === 'rw-stem-ld' && c.status === 'FAIL')) break;
+          // Thicker stem can reduce bar dia and lower Ld, so continue probing stemBotThk_mm
           continue;
         }
 

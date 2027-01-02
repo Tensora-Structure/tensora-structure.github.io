@@ -731,14 +731,21 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
       if (frame.type !== 'Beam') return frame;
       assignedCount++;
 
-      // Remove prior auto-assigned and manual wall UDLs so user re-assignment never double-counts
-      const otherLoads = frame.loads.filter(
-        (load) =>
-          !load.id.startsWith('IS875_WALL_') &&
-          !load.id.startsWith('WallUDL_') &&
-          !load.id.startsWith('L_BX') &&
-          !load.id.startsWith('L_BZ')
-      );
+      // Remove prior auto-assigned and manual wall UDLs without wiping commercial steel floor dead/live loads
+      const frameSec = sections.find((s) => s.id === frame.sectionId);
+      const frameMat = frameSec ? materials.find((m) => m.id === frameSec.materialId) : undefined;
+      const isConcreteBeam = frameMat?.type === 'Concrete';
+      const otherLoads = frame.loads.filter((load) => {
+        if (load.id.startsWith('IS875_WALL_') || load.id.startsWith('WallUDL_')) return false;
+        if (
+          isConcreteBeam &&
+          load.loadCaseId === 'LC1' &&
+          (load.id.startsWith('L_BX') || load.id.startsWith('L_BZ'))
+        ) {
+          return false;
+        }
+        return true;
+      });
       const newWallLoad = {
         id: `IS875_WALL_${frame.id}_${Date.now()}`,
         type: 'UDL' as const,
@@ -1192,6 +1199,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     setSyncedFoundationOverride(null);
     setSelectedJointId(null);
     setSelectedFrameId(null);
+    setSelectedFrameIds([]);
     setSelectedSlabId(null);
     setIsDesigned(false);
     setResults({
@@ -1207,6 +1215,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
   const handleLoadDemo = (type: 'portal' | 'multiStory' | 'bridge') => {
     setSelectedJointId(null);
     setSelectedFrameId(null);
+    setSelectedFrameIds([]);
     setSelectedSlabId(null);
     setSlabs([]);
     setSyncedFoundationOverride(null);
@@ -1379,6 +1388,9 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
     // Clear selections & results
     setSelectedJointId(null);
     setSelectedFrameId(null);
+    setSelectedFrameIds([]);
+    setSelectedSlabId(null);
+    setIsDesigned(false);
     setSyncedFoundationOverride(null);
     setResults({
       isAnalyzed: false,
@@ -3003,7 +3015,11 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   onClick={() => {
                     if (selectedJointId) handleDeleteJoint(selectedJointId);
                     else if (selectedFrameId) handleDeleteFrame(selectedFrameId);
-                    else alert('Please select a joint or member first.');
+                    else if (selectedSlabId) {
+                      setSlabs((prev) => prev.filter((s) => s.id !== selectedSlabId));
+                      setSelectedSlabId(null);
+                    }
+                    else alert('Please select a joint, member, or slab first.');
                     setActiveMenu(null);
                   }}
                   className="w-full text-left px-3 py-1.5 text-[11px] text-rose-700 hover:bg-rose-50"
@@ -4200,13 +4216,14 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           setActiveTab={setPropertyTab}
           rcConcreteGrade={rcConcreteGrade}
           setRcConcreteGrade={(newGrade: number) => {
+            const prevGrade = rcConcreteGrade;
             setRcConcreteGrade(newGrade);
             setMaterials((prev) =>
               prev.map((m) =>
-                m.type === 'Concrete' || m.id === 'M2'
+                m.id === 'M2' || (m.type === 'Concrete' && Math.abs(m.f_yield_or_c - prevGrade) < 0.5 && !m.name.toLowerCase().includes('footing'))
                   ? {
                       ...m,
-                      name: m.id === 'M2' ? `M${newGrade} Concrete (IS 456 Slab/Beam/Col)` : m.name.replace(/\bM\d{2}\b/, `M${newGrade}`),
+                      name: m.id === 'M2' ? `M${newGrade} Concrete (IS 456 Slab/Beam/Col)` : m.name.replace(/\bM\d{2,3}\b/, `M${newGrade}`),
                       f_yield_or_c: newGrade,
                       E: Number((5 * Math.sqrt(newGrade)).toFixed(2)),
                     }
@@ -4374,7 +4391,16 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
           const activeReportTab = reportTab === 'shearwall' && shearWallDesigns.length === 0 ? 'summary' : reportTab;
 
           const totalSlabSteelWeight = bbsRows
-            .filter(row => row.member.toLowerCase().includes('slab') && !row.member.toLowerCase().includes('raft'))
+            .filter(row => {
+              const ml = row.member.toLowerCase();
+              return (
+                ml.includes('slab') &&
+                !ml.includes('raft') &&
+                !ml.includes('retaining') &&
+                !ml.includes('heel') &&
+                !ml.includes('toe')
+              );
+            })
             .reduce((sum, row) => sum + row.totalWeight, 0);
 
           const totalFootingSteelWeight = bbsRows
@@ -4564,8 +4590,8 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
               ["Max Bending Moment (Mux / Muy)", `${Mux.toFixed(2)} / ${Muy.toFixed(2)}`, "kNm/m"],
               ["Required Tensile Steel (Ast,x / Ast,y)", `${astRequired.toFixed(1)} / ${astMainY.toFixed(1)}`, "mm²/m"],
               ["Minimum Code Steel (Ast,min)", parseFloat(astMin.toFixed(1)), "mm²/m (0.12% gross area per IS 456)"],
-              ["Slab Main Steel Layout (Short Span)", `T${slabRebarDia} @ ${roundedSpacingMain}mm C/C`, "Main tension face steel spacing"],
-              ["Slab Transverse / Dist. Steel (Long Span)", `T${isTwoWay ? slabRebarDia : distBarDia} @ ${roundedSpacingDist}mm C/C`, isTwoWay ? "Long-span bending steel" : "Distribution temperature steel"],
+              ["Slab Main Steel Layout (Short Span)", `T${slabDesign.rebarDia} @ ${roundedSpacingMain}mm C/C`, "Main tension face steel spacing"],
+              ["Slab Transverse / Dist. Steel (Long Span)", `T${isTwoWay ? slabDesign.rebarDia : distBarDia} @ ${roundedSpacingDist}mm C/C`, isTwoWay ? "Long-span bending steel" : "Distribution temperature steel"],
               ["L/d Deflection Safety Status", (deflectionPass ? "PASS" : "FAIL"), `Span/effective depth ratio L/d: ${actualL_d.toFixed(1)} (Limit: ${limitL_d})`],
               ...(modeledSlabDesigns.length > 0
                 ? [
@@ -4680,7 +4706,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                   parseFloat(sd.Pu_total.toFixed(1)),
                   parseFloat(sd.length.toFixed(2)),
                   parseFloat(sd.widthProvided.toFixed(2)),
-                  footingDepth,
+                  sd.D_mm,
                   parseFloat(sd.actualPressure.toFixed(1)),
                   `T${footingRebarDia} @ ${sd.spacingTransverse}mm C/C`,
                   sd.sbcStatus
@@ -5043,7 +5069,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
             [...concreteColumns, ...concreteBeams].forEach((m) => {
               const sect = sections.find((s) => s.id === m.sectionId);
               const d = results.frameForces[m.id]?.design;
-              const isCol = m.type === 'Column';
+              const isCol = m.type === 'Column' || (m.type === 'Brace' && !m.id.startsWith('SW_'));
               const tieRow = bbsRows.find((r) =>
                 r.member.startsWith(isCol ? `${m.id} Column Ties` : `${m.id} Shear Stirrups`) &&
                 !r.member.toLowerCase().includes('confin')
@@ -5543,13 +5569,13 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                           <div className="flex justify-between items-center text-xs font-bold pt-1.5 border-t border-sky-300 text-sky-950">
                             <span>Short-Span Steel:</span>
                             <span className="font-mono font-bold bg-sky-100 px-2 py-0.5 rounded">
-                              T{slabRebarDia} @ {roundedSpacingMain}mm C/C
+                              T{slabDesign.rebarDia} @ {roundedSpacingMain}mm C/C
                             </span>
                           </div>
                           <div className="flex justify-between items-center text-xs font-semibold text-slate-700">
                             <span>{isTwoWay ? 'Long-Span Steel:' : 'Distribution Steel:'}</span>
                             <span className="font-mono bg-slate-200/80 px-2 py-0.5 rounded">
-                              T{isTwoWay ? slabRebarDia : distBarDia} @ {roundedSpacingDist}mm C/C
+                              T{isTwoWay ? slabDesign.rebarDia : distBarDia} @ {roundedSpacingDist}mm C/C
                             </span>
                           </div>
                           <div className="flex justify-between pt-1 text-[10px]">
@@ -5863,7 +5889,7 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                                     <td className="p-2 border-r border-slate-200 text-right font-mono text-slate-500">{sd.Pu_total.toFixed(1)} kN</td>
                                     <td className="p-2 border-r border-slate-200 text-center font-mono text-amber-950 font-semibold bg-amber-50/55">
                                       {sd.length.toFixed(2)}m × {sd.widthProvided.toFixed(2)}m
-                                      <span className="text-[9px] text-slate-400 block mt-0.5">D={footingDepth}mm</span>
+                                      <span className="text-[9px] text-slate-400 block mt-0.5">D={sd.D_mm}mm</span>
                                     </td>
                                     <td className="p-2 border-r border-slate-200 text-right font-mono">
                                       <span className={sd.sbcStatus === 'PASS' ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-bold'}>
@@ -6597,7 +6623,10 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                       e.preventDefault();
                       if (!newMatName.trim()) return;
                       const fy = parseFloat(newMatFy) || 250;
-                      const fu = newMatType === 'Steel' ? 440 : fy;
+                      const fu =
+                        newMatType === 'Steel'
+                          ? fy >= 450 ? 590 : fy >= 410 ? 540 : fy >= 350 ? 490 : fy >= 300 ? 440 : 410
+                          : fy;
                       const E = parseFloat(newMatE) || (newMatType === 'Steel' ? 200 : 25);
                       handleAddMaterial({
                         id: `M_${Date.now().toString(36).slice(-4)}`,
@@ -6741,29 +6770,29 @@ export default function App({ user, onSignOut }: { user?: AuthUser; onSignOut?: 
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className="text-[10px] font-bold text-slate-600 block">X Spacing (m)</label>
-                    <input type="number" step="0.5" value={gridSettings.xSpacing} onChange={(e) => setGridSettings({ ...gridSettings, xSpacing: Math.max(0.5, parseFloat(e.target.value) || 3) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                    <input type="number" step="0.5" value={gridSettings.xSpacing} onChange={(e) => setGridSettings({ ...gridSettings, xSpacing: Math.max(0.5, parseFloat(e.target.value) || 3), customXCoords: undefined })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
                   </div>
                   <div>
                     <label className="text-[10px] font-bold text-slate-600 block">Z Spacing (m)</label>
-                    <input type="number" step="0.5" value={gridSettings.zSpacing ?? gridSettings.xSpacing} onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(0.5, parseFloat(e.target.value) || 3) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                    <input type="number" step="0.5" value={gridSettings.zSpacing ?? gridSettings.xSpacing} onChange={(e) => setGridSettings({ ...gridSettings, zSpacing: Math.max(0.5, parseFloat(e.target.value) || 3), customZCoords: undefined })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
                   </div>
                   <div>
                     <label className="text-[10px] font-bold text-slate-600 block">Story Ht Y (m)</label>
-                    <input type="number" step="0.2" value={gridSettings.ySpacing} onChange={(e) => setGridSettings({ ...gridSettings, ySpacing: Math.max(0.5, parseFloat(e.target.value) || 3) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                    <input type="number" step="0.2" value={gridSettings.ySpacing} onChange={(e) => setGridSettings({ ...gridSettings, ySpacing: Math.max(0.5, parseFloat(e.target.value) || 3), customYCoords: undefined })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className="text-[10px] font-bold text-slate-600 block">X Grid Lines</label>
-                    <input type="number" min="2" value={gridSettings.xLines} onChange={(e) => setGridSettings({ ...gridSettings, xLines: Math.max(2, parseInt(e.target.value) || 2) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                    <input type="number" min="2" value={gridSettings.xLines} onChange={(e) => setGridSettings({ ...gridSettings, xLines: Math.max(2, parseInt(e.target.value) || 2), customXCoords: undefined })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
                   </div>
                   <div>
                     <label className="text-[10px] font-bold text-slate-600 block">Z Grid Lines</label>
-                    <input type="number" min="2" value={gridSettings.zLines ?? gridSettings.xLines} onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(2, parseInt(e.target.value) || 2) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                    <input type="number" min="2" value={gridSettings.zLines ?? gridSettings.xLines} onChange={(e) => setGridSettings({ ...gridSettings, zLines: Math.max(2, parseInt(e.target.value) || 2), customZCoords: undefined })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
                   </div>
                   <div>
                     <label className="text-[10px] font-bold text-slate-600 block">Story Levels</label>
-                    <input type="number" min="2" value={gridSettings.yLines} onChange={(e) => setGridSettings({ ...gridSettings, yLines: Math.max(2, parseInt(e.target.value) || 2) })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
+                    <input type="number" min="2" value={gridSettings.yLines} onChange={(e) => setGridSettings({ ...gridSettings, yLines: Math.max(2, parseInt(e.target.value) || 2), customYCoords: undefined })} className="w-full border border-[#C5C5C5] rounded px-2 py-1 font-mono" />
                   </div>
                 </div>
                 <label className="flex items-start gap-2 bg-indigo-50 border border-indigo-200 rounded p-2.5 cursor-pointer">

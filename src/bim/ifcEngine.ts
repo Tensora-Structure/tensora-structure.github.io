@@ -1102,10 +1102,10 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       wallStart,
       wallEnd,
       wallHeight: isWall ? depth : undefined,
-      wallThickness: isWall ? profW : undefined,
+      wallThickness: isWall ? profD : undefined,
       polygonXZ,
       thickness: category === 'IfcSlab' ? depth : undefined,
-      openingWidth: category === 'IfcDoor' || category === 'IfcWindow' ? profD : undefined,
+      openingWidth: category === 'IfcDoor' || category === 'IfcWindow' ? profW : undefined,
       openingHeight: category === 'IfcDoor' || category === 'IfcWindow' ? depth : undefined,
       profile: isMember ? { shape: profShape, width: profW, depth: profD } : undefined,
       boxCenter: {
@@ -1128,7 +1128,7 @@ export function importFromIFC4(stepText: string): BimImportedResult {
       fireRating: psetFireRating,
       propertySets: elemPsets,
       quantities: {
-        lengthM: isMember ? depth : isWall ? profD : undefined,
+        lengthM: isMember ? depth : isWall ? profW : undefined,
         areaM2: effectiveArea,
         volumeM3: effectiveVol,
       },

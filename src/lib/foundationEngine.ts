@@ -867,19 +867,46 @@ export function calculateFoundationDesign(
   const raftSelfWeightPressure = (raftD_mm / 1000) * 25.0;
   const xCenterRaft = 0.5 * (minX + maxX);
   const zCenterRaft = 0.5 * (minZ + maxZ);
-  let mxRaftSls = 0;
-  let mzRaftSls = 0;
-  for (const j of supportJoints) {
-    const pJ = individualLoads[j.id] !== undefined ? individualLoads[j.id] : footingP;
-    const mJ = individualMoments[j.id] || { mx: 0, mz: 0 };
-    mzRaftSls += Math.abs(pJ * (j.x - xCenterRaft) + mJ.mz);
-    mxRaftSls += Math.abs(pJ * ((j.z || 0) - zCenterRaft) + mJ.mx);
-  }
-  const raftTotVertSls = P_total_raft + raftSelfWeightPressure * raftArea;
-  const raftPressure =
-    P_total_raft > 0
-      ? calcBiaxialBearingMax(raftTotVertSls, mzRaftSls, mxRaftSls, raftLength, raftWidth)
+  // Real signed resultant moments per SLS combo (symmetric rafts produce ~0 eccentricity, not |sum|!)
+  const calcRaftComboPressure = (
+    pFn: (j: Joint) => number,
+    mFn: (j: Joint) => { mx: number; mz: number }
+  ): number => {
+    let pSum = 0;
+    let mzSum = 0;
+    let mxSum = 0;
+    for (const j of supportJoints) {
+      const pJ = pFn(j);
+      const mJ = mFn(j);
+      pSum += pJ;
+      mzSum += pJ * (j.x - xCenterRaft) + mJ.mz;
+      mxSum += pJ * ((j.z || 0) - zCenterRaft) + mJ.mx;
+    }
+    const totV = pSum + raftSelfWeightPressure * raftArea;
+    return pSum > 0
+      ? calcBiaxialBearingMax(totV, Math.abs(mzSum), Math.abs(mxSum), raftLength, raftWidth)
       : Number.POSITIVE_INFINITY;
+  };
+  let raftPressure = Number.POSITIVE_INFINITY;
+  if (results.isAnalyzed && serviceCaseEntries.length > 0 && supportJoints.length > 0) {
+    let worstP = 0;
+    for (const sc of serviceCaseEntries) {
+      const q = calcRaftComboPressure(
+        (j) => (Number.isFinite(sc.reactions[j.id]?.fy) ? sc.reactions[j.id].fy : 0),
+        (j) => ({
+          mx: Number.isFinite(sc.reactions[j.id]?.mx) ? sc.reactions[j.id].mx : 0,
+          mz: Number.isFinite(sc.reactions[j.id]?.mz) ? sc.reactions[j.id].mz : 0,
+        })
+      );
+      if (q > worstP) worstP = q;
+    }
+    raftPressure = worstP;
+  } else {
+    raftPressure = calcRaftComboPressure(
+      (j) => (individualLoads[j.id] !== undefined ? individualLoads[j.id] : footingP),
+      (j) => individualMoments[j.id] || { mx: 0, mz: 0 }
+    );
+  }
   const raftOverturningFail = !Number.isFinite(raftPressure);
   const raftSbcStatus = !raftOverturningFail && P_total_raft > 0 && raftPressure <= sbc ? 'PASS' : 'FAIL';
 
@@ -911,18 +938,35 @@ export function calculateFoundationDesign(
   const astRaftProv = (1000 / spacingRaft) * raftBarArea;
   const raftRebarDeficitFail = astRaftProv + 1e-3 < astRequiredRaft;
 
-  // Raft punching shear around governing column & one-way shear (IS 456 Cl. 31.6 & 34.2.4)
+  // Raft punching shear around each column with edge/corner perimeter clipping & unbalanced moment transfer (IS 456 Cl. 31.6)
   let raftPunchFail = false;
+  const raftMinX = xCenterRaft - raftLength / 2;
+  const raftMaxX = xCenterRaft + raftLength / 2;
+  const raftMinZ = zCenterRaft - raftWidth / 2;
+  const raftMaxZ = zCenterRaft + raftWidth / 2;
   for (const j of supportJoints) {
     const colDims = getSupportColumnDims(j.id, frames, sections);
     const betaC = Math.min(colDims.b, colDims.h) / Math.max(colDims.b, colDims.h);
     const ks = Math.min(1.0, 0.5 + betaC);
     const lim = ks * 0.25 * Math.sqrt(fck);
-    const critB = colDims.b + raft_d_eff / 1000;
-    const critH = colDims.h + raft_d_eff / 1000;
-    const pJ = Math.max(0, individualUls[j.id]?.Pu ?? 1.5 * footingP);
-    const vPunch = Math.max(0, pJ - qu_raft * critB * critH);
-    const stress = (vPunch * 1000) / (2 * (critB + critH) * 1000 * raft_d_eff);
+    const halfB = (colDims.b + raft_d_eff / 1000) / 2;
+    const halfH = (colDims.h + raft_d_eff / 1000) / 2;
+    const leftAvail = Math.max(0, j.x - raftMinX);
+    const rightAvail = Math.max(0, raftMaxX - j.x);
+    const jz = j.z || 0;
+    const frontAvail = Math.max(0, jz - raftMinZ);
+    const backAvail = Math.max(0, raftMaxZ - jz);
+    const effB = Math.min(halfB, leftAvail) + Math.min(halfB, rightAvail);
+    const effH = Math.min(halfH, frontAvail) + Math.min(halfH, backAvail);
+    const nX = Math.max(1, (frontAvail >= halfH ? 1 : 0) + (backAvail >= halfH ? 1 : 0));
+    const nZ = Math.max(1, (leftAvail >= halfB ? 1 : 0) + (rightAvail >= halfB ? 1 : 0));
+    const bo = Math.max(0.2, nX * effB + nZ * effH);
+    const ulsRec = individualUls[j.id];
+    const pJ = Math.max(0, ulsRec?.Pu ?? 1.5 * footingP);
+    const vPunch = Math.max(0, pJ - qu_raft * effB * effH);
+    const muTot = Math.hypot(ulsRec?.Mux ?? 0, ulsRec?.Muz ?? 0);
+    const momAmpl = vPunch > 1e-3 ? 1 + (1.2 * muTot) / (vPunch * Math.max(0.2, 0.5 * (effB + effH))) : 1;
+    const stress = ((vPunch * 1000) / (bo * 1000 * raft_d_eff)) * momAmpl;
     if (stress > lim) raftPunchFail = true;
   }
   const raftOneWayShearStress = (qu_raft * Math.max(0, span_est / 2 - raft_d_eff / 1000) * 1000) / (1000 * raft_d_eff);

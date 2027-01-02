@@ -129,7 +129,7 @@ function mapBbsShapeCode(shape: BbsRow['shape']): string {
     case 'Stirrup':
       return 'IS-2502: 51';
     case 'Dowel':
-      return 'IS-2502: 11';
+      return 'IS-2502: 24';
     default:
       return 'IS-2502: 00';
   }
@@ -1081,14 +1081,21 @@ export function IsolatedPadView({
     };
   };
 
+  const onExportRef = useRef(onExportTakeoff);
+  onExportRef.current = onExportTakeoff;
+  const lastPadSyncSigRef = useRef<string>('');
   useEffect(() => {
-    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    if (!onExportRef.current || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const payload = buildPadTakeoffPayload(result, L_m, B_m, D_mm, fckVal, isManualEdit, true);
+    const sig = JSON.stringify({ ...payload, modelSync: payload.modelSync });
+    if (sig === lastPadSyncSigRef.current) return;
     const timer = window.setTimeout(() => {
-      onExportTakeoff(buildPadTakeoffPayload(result, L_m, B_m, D_mm, fckVal, isManualEdit, true));
+      lastPadSyncSigRef.current = sig;
+      onExportRef.current?.(payload);
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal]);
+  }, [autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal]);
 
   const handleAutoSize = () => {
     const beforeLabel = `${fmt(L_m, 2)}×${fmt(B_m, 2)}×${fmtInt(D_mm)} mm (${result.overallStatus})`;
@@ -2264,7 +2271,7 @@ export function CombinedStrapView({
     const fw =
       2 * (p1L + p1B) * (p1D / 1000) +
       2 * (p2L + p2B) * (p2D / 1000) +
-      2 * Math.max(0.5, colSpacing_m) * (sd / 1000);
+      2 * Math.max(0.5, colSpacing_m - p1L / 2 - p2L / 2) * (sd / 1000);
     const pcc = ((p1L + 0.3) * (p1B + 0.3) + (p2L + 0.3) * (p2B + 0.3)) * 0.1;
     const boqRows = buildShallowBoqRows({
       memberLabel: `Strap Footing (${col1.id}-${col2.id})`,
@@ -2323,20 +2330,29 @@ export function CombinedStrapView({
     };
   };
 
+  const onExportCombStrapRef = useRef(onExportTakeoff);
+  onExportCombStrapRef.current = onExportTakeoff;
+  const prevCombStrapModeRef = useRef(mode);
+  const lastCombStrapSyncSigRef = useRef<string>('');
   useEffect(() => {
-    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    if (prevCombStrapModeRef.current !== mode) {
+      prevCombStrapModeRef.current = mode;
+      return;
+    }
+    if (!onExportCombStrapRef.current || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const payload =
+      mode === 'combined'
+        ? buildCombinedTakeoffPayload(combRes, fckVal, isManualEdit, true)
+        : buildStrapTakeoffPayload(strapRes, pad1L, pad1B, pad1D, pad2L, pad2B, pad2D, strapW, strapD, fckVal, isManualEdit, true);
+    const sig = JSON.stringify(payload);
+    if (sig === lastCombStrapSyncSigRef.current) return;
     const timer = window.setTimeout(() => {
-      if (mode === 'combined') {
-        onExportTakeoff(buildCombinedTakeoffPayload(combRes, fckVal, isManualEdit, true));
-      } else {
-        onExportTakeoff(
-          buildStrapTakeoffPayload(strapRes, pad1L, pad1B, pad1D, pad2L, pad2B, pad2D, strapW, strapD, fckVal, isManualEdit, true)
-        );
-      }
+      lastCombStrapSyncSigRef.current = sig;
+      onExportCombStrapRef.current?.(payload);
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, mode, combRes, strapRes, fckVal]);
+  }, [autoSync, isManualEdit, hasSyncedOnce, mode, combRes, strapRes, fckVal]);
 
   const handleOptimizeCoG = () => {
     const before = `${fmt(combRes.geometry.L_m, 2)}×${fmt(combRes.geometry.B_m, 2)}×${fmtInt(combD)} (${combRes.overallStatus})`;
@@ -3478,7 +3494,9 @@ export function RaftMatView({
   const sbcGross = result.bearingCapacity.qAllowableUsed + result.bearingCapacity.overburdenQ_kPa;
 
   const handleAddColumn = () => {
-    const nextNum = columns.length + 1;
+    const usedIds = new Set(columns.map((c) => c.id));
+    let nextNum = 1;
+    while (usedIds.has(`C${nextNum}`)) nextNum++;
     setIsManualEdit(true);
     setHasSyncedOnce(true);
     setColumns([
@@ -3696,14 +3714,20 @@ export function RaftMatView({
     });
   };
 
+  const onExportRaftRef = useRef(onExportTakeoff);
+  onExportRaftRef.current = onExportTakeoff;
+  const lastRaftSyncSigRef = useRef<string>('');
   useEffect(() => {
-    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    if (!onExportRaftRef.current || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const sig = JSON.stringify({ L_m, B_m, D_mm, fckVal, isManualEdit, qMax: result.summary.qMax_kPa, wMax: result.summary.maxSettlement_mm, rebar: result.quantities.rebarWeightKg, conc: result.quantities.concreteVol_m3, status: result.overallStatus });
+    if (sig === lastRaftSyncSigRef.current) return;
     const timer = window.setTimeout(() => {
+      lastRaftSyncSigRef.current = sig;
       pushRaftToModel(result, L_m, B_m, D_mm, fckVal, isManualEdit, true);
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal]);
+  }, [autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal]);
 
   const handleOptimizeRaft = () => {
     const before = `${fmt(L_m, 1)}×${fmt(B_m, 1)}×${fmtInt(D_mm)} mm M${fckVal} (${result.overallStatus})`;
@@ -4137,6 +4161,8 @@ export function RaftMatView({
               }}
               onPointerUp={() => {
                 if (draggingId && dragPos) {
+                  setIsManualEdit(true);
+                  setHasSyncedOnce(true);
                   setColumns((prev) =>
                     prev.map((c) => (c.id === draggingId ? { ...c, x_m: dragPos.x, z_m: dragPos.z } : c))
                   );
@@ -4147,6 +4173,8 @@ export function RaftMatView({
               onPointerLeave={() => {
                 setHoverInfo(null);
                 if (draggingId && dragPos) {
+                  setIsManualEdit(true);
+                  setHasSyncedOnce(true);
                   setColumns((prev) =>
                     prev.map((c) => (c.id === draggingId ? { ...c, x_m: dragPos.x, z_m: dragPos.z } : c))
                   );

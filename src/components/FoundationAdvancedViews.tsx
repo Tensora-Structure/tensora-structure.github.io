@@ -1160,14 +1160,21 @@ export function PiledRaftView({
     };
   };
 
+  const onExportPrRef = React.useRef(onExportTakeoff);
+  onExportPrRef.current = onExportTakeoff;
+  const lastPrSyncSigRef = React.useRef<string>('');
   React.useEffect(() => {
-    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    if (!onExportPrRef.current || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const payload = buildPiledRaftTakeoffPayload(result, L_m, B_m, D_mm, fckVal, piles, isManualEdit, true);
+    const sig = JSON.stringify(payload);
+    if (sig === lastPrSyncSigRef.current) return;
     const timer = window.setTimeout(() => {
-      onExportTakeoff(buildPiledRaftTakeoffPayload(result, L_m, B_m, D_mm, fckVal, piles, isManualEdit, true));
+      lastPrSyncSigRef.current = sig;
+      onExportPrRef.current?.(payload);
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal, piles]);
+  }, [autoSync, isManualEdit, hasSyncedOnce, result, L_m, B_m, D_mm, fckVal, piles]);
 
   const handleResetPiledRaft = () => {
     const freshL = initialDims.L;
@@ -1379,7 +1386,7 @@ export function PiledRaftView({
                 disabled={autoKs}
                 min={500}
                 step={1000}
-                onChange={setKsInput}
+                onChange={(v) => { setIsManualEdit(true); setHasSyncedOnce(true); setKsInput(v); }}
               />
               <label className="flex cursor-pointer items-center gap-1.5 pb-1.5 text-[10px] text-slate-700">
                 <input
@@ -1460,9 +1467,11 @@ export function PiledRaftView({
               right={
                 <button
                   type="button"
-                  onClick={() =>
-                    setOpenings((prev) => [...prev, { x_m: 0, z_m: 0, w_m: 2.0, h_m: 1.8 }])
-                  }
+                  onClick={() => {
+                    setIsManualEdit(true);
+                    setHasSyncedOnce(true);
+                    setOpenings((prev) => [...prev, { x_m: 0, z_m: 0, w_m: 2.0, h_m: 1.8 }]);
+                  }}
                   className="inline-flex items-center gap-0.5 rounded bg-[#E8F0FE] px-1.5 py-0.5 text-[9px] font-semibold text-[#004A99] hover:bg-blue-100"
                 >
                   <Plus className="h-2.5 w-2.5" /> Add
@@ -1479,7 +1488,7 @@ export function PiledRaftView({
                       <span>Opening O{i + 1}</span>
                       <button
                         type="button"
-                        onClick={() => setOpenings((prev) => prev.filter((_, idx) => idx !== i))}
+                        onClick={() => { setIsManualEdit(true); setHasSyncedOnce(true); setOpenings((prev) => prev.filter((_, idx) => idx !== i)); }}
                         className="text-rose-500 hover:text-rose-700"
                         title="Remove opening"
                       >
@@ -1491,35 +1500,39 @@ export function PiledRaftView({
                         label="x"
                         value={op.x_m}
                         step={0.25}
-                        onChange={(v) =>
-                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, x_m: v } : o)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, x_m: v } : o)));
+                        }}
                       />
                       <NumInput
                         label="z"
                         value={op.z_m}
                         step={0.25}
-                        onChange={(v) =>
-                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, z_m: v } : o)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, z_m: v } : o)));
+                        }}
                       />
                       <NumInput
                         label="w"
                         value={op.w_m}
                         min={0.2}
                         step={0.25}
-                        onChange={(v) =>
-                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, w_m: v } : o)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, w_m: v } : o)));
+                        }}
                       />
                       <NumInput
                         label="h"
                         value={op.h_m}
                         min={0.2}
                         step={0.25}
-                        onChange={(v) =>
-                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, h_m: v } : o)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setOpenings((prev) => prev.map((o, idx) => (idx === i ? { ...o, h_m: v } : o)));
+                        }}
                       />
                     </div>
                   </div>
@@ -1540,18 +1553,23 @@ export function PiledRaftView({
                     onClick={() => {
                       setIsManualEdit(true);
                       setHasSyncedOnce(true);
-                      setPiles((prev) => [
-                        ...prev,
-                        {
-                          id: `P${prev.length + 1}`,
-                          x_m: 0,
-                          z_m: 0,
-                          diaMm: defaultDia,
-                          lengthM: defaultLen,
-                          qGeoAllowKN: defaultQAllow,
-                          qGeoUltKN: defaultQUlt,
-                        },
-                      ]);
+                      setPiles((prev) => {
+                        const used = new Set(prev.map((p) => p.id));
+                        let n = 1;
+                        while (used.has(`P${n}`)) n++;
+                        return [
+                          ...prev,
+                          {
+                            id: `P${n}`,
+                            x_m: 0,
+                            z_m: 0,
+                            diaMm: defaultDia,
+                            lengthM: defaultLen,
+                            qGeoAllowKN: defaultQAllow,
+                            qGeoUltKN: defaultQUlt,
+                          },
+                        ];
+                      });
                     }}
                     className="inline-flex items-center gap-0.5 rounded bg-[#E8F0FE] px-1.5 py-0.5 text-[9px] font-semibold text-[#004A99] hover:bg-blue-100"
                   >
@@ -1560,7 +1578,7 @@ export function PiledRaftView({
                   {piles.length > 0 ? (
                     <button
                       type="button"
-                      onClick={() => setPiles([])}
+                      onClick={() => { setIsManualEdit(true); setHasSyncedOnce(true); setPiles([]); }}
                       className="rounded border border-[#D1D1D1] px-1.5 py-0.5 text-[9px] font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700"
                     >
                       Clear
@@ -1612,7 +1630,7 @@ export function PiledRaftView({
                       <span className="font-mono text-[10px] font-bold text-[#004A99]">{p.id}</span>
                       <button
                         type="button"
-                        onClick={() => setPiles((prev) => prev.filter((_, idx) => idx !== i))}
+                        onClick={() => { setIsManualEdit(true); setHasSyncedOnce(true); setPiles((prev) => prev.filter((_, idx) => idx !== i)); }}
                         className="text-rose-500 hover:text-rose-700"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -1623,57 +1641,63 @@ export function PiledRaftView({
                         label="x(m)"
                         value={p.x_m}
                         step={0.25}
-                        onChange={(v) =>
-                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, x_m: v } : it)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, x_m: v } : it)));
+                        }}
                       />
                       <NumInput
                         label="z(m)"
                         value={p.z_m}
                         step={0.25}
-                        onChange={(v) =>
-                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, z_m: v } : it)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, z_m: v } : it)));
+                        }}
                       />
                       <NumInput
                         label="Ø(mm)"
                         value={p.diaMm}
                         min={200}
                         step={50}
-                        onChange={(v) =>
-                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, diaMm: v } : it)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, diaMm: v } : it)));
+                        }}
                       />
                       <NumInput
                         label="L(m)"
                         value={p.lengthM}
                         min={2}
                         step={1}
-                        onChange={(v) =>
-                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, lengthM: v } : it)))
-                        }
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
+                          setPiles((prev) => prev.map((it, idx) => (idx === i ? { ...it, lengthM: v } : it)));
+                        }}
                       />
                       <NumInput
                         label="Qall"
                         value={p.qGeoAllowKN}
                         min={20}
                         step={50}
-                        onChange={(v) =>
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
                           setPiles((prev) =>
                             prev.map((it, idx) => (idx === i ? { ...it, qGeoAllowKN: v } : it))
-                          )
-                        }
+                          );
+                        }}
                       />
                       <NumInput
                         label="Qult"
                         value={p.qGeoUltKN ?? Math.round(p.qGeoAllowKN * 2.5)}
                         min={50}
                         step={100}
-                        onChange={(v) =>
+                        onChange={(v) => {
+                          setIsManualEdit(true); setHasSyncedOnce(true);
                           setPiles((prev) =>
                             prev.map((it, idx) => (idx === i ? { ...it, qGeoUltKN: v } : it))
-                          )
-                        }
+                          );
+                        }}
                       />
                     </div>
                   </div>
@@ -1692,12 +1716,19 @@ export function PiledRaftView({
               right={
                 <button
                   type="button"
-                  onClick={() =>
-                    setColumns((prev) => [
-                      ...prev,
-                      { id: `C${prev.length + 1}`, x_m: 0, z_m: 0, colB_mm: 450, colH_mm: 450, P_kN: 1200 },
-                    ])
-                  }
+                  onClick={() => {
+                    setIsManualEdit(true);
+                    setHasSyncedOnce(true);
+                    setColumns((prev) => {
+                      const used = new Set(prev.map((c) => c.id));
+                      let n = 1;
+                      while (used.has(`C${n}`)) n++;
+                      return [
+                        ...prev,
+                        { id: `C${n}`, x_m: 0, z_m: 0, colB_mm: 450, colH_mm: 450, P_kN: 1200 },
+                      ];
+                    });
+                  }}
                   className="inline-flex items-center gap-0.5 rounded bg-[#E8F0FE] px-1.5 py-0.5 text-[9px] font-semibold text-[#004A99] hover:bg-blue-100"
                 >
                   <Plus className="h-2.5 w-2.5" /> Add
@@ -1712,30 +1743,38 @@ export function PiledRaftView({
                     label="x"
                     value={c.x_m}
                     step={0.25}
-                    onChange={(v) =>
-                      setColumns((prev) => prev.map((it, idx) => (idx === i ? { ...it, x_m: v } : it)))
-                    }
+                    onChange={(v) => {
+                      setIsManualEdit(true); setHasSyncedOnce(true);
+                      setColumns((prev) => prev.map((it, idx) => (idx === i ? { ...it, x_m: v } : it)));
+                    }}
                   />
                   <NumInput
                     label="z"
                     value={c.z_m}
                     step={0.25}
-                    onChange={(v) =>
-                      setColumns((prev) => prev.map((it, idx) => (idx === i ? { ...it, z_m: v } : it)))
-                    }
+                    onChange={(v) => {
+                      setIsManualEdit(true); setHasSyncedOnce(true);
+                      setColumns((prev) => prev.map((it, idx) => (idx === i ? { ...it, z_m: v } : it)));
+                    }}
                   />
                   <NumInput
                     label="P(kN)"
                     value={c.P_kN}
                     step={50}
                     min={0}
-                    onChange={(v) =>
-                      setColumns((prev) => prev.map((it, idx) => (idx === i ? { ...it, P_kN: v } : it)))
-                    }
+                    onChange={(v) => {
+                      setIsManualEdit(true); setHasSyncedOnce(true);
+                      setColumns((prev) => prev.map((it, idx) => (idx === i ? { ...it, P_kN: v } : it)));
+                    }}
                   />
                   <button
                     type="button"
-                    onClick={() => columns.length > 1 && setColumns((prev) => prev.filter((_, idx) => idx !== i))}
+                    onClick={() => {
+                      if (columns.length > 1) {
+                        setIsManualEdit(true); setHasSyncedOnce(true);
+                        setColumns((prev) => prev.filter((_, idx) => idx !== i));
+                      }
+                    }}
                     disabled={columns.length <= 1}
                     className="pb-1.5 text-rose-500 hover:text-rose-700 disabled:text-slate-300"
                   >
@@ -2741,18 +2780,29 @@ export function SlopedRetainingView({
     };
   };
 
+  const onExportSwRef = React.useRef(onExportTakeoff);
+  onExportSwRef.current = onExportTakeoff;
+  const prevSwModeRef = React.useRef(mode);
+  const lastSwSyncSigRef = React.useRef<string>('');
   React.useEffect(() => {
-    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    if (prevSwModeRef.current !== mode) {
+      prevSwModeRef.current = mode;
+      return;
+    }
+    if (!onExportSwRef.current || !autoSync || (!isManualEdit && !hasSyncedOnce)) return;
+    const payload =
+      mode === 'sloped'
+        ? buildSlopedTakeoffPayload(slopedResult, fckVal, Math.max(sfEdgeMm, sfTotalMm), sfDiaX, sfDiaZ, isManualEdit, true)
+        : buildRetainingTakeoffPayload(rwResult, fckVal, isManualEdit, true);
+    const sig = JSON.stringify(payload);
+    if (sig === lastSwSyncSigRef.current) return;
     const timer = window.setTimeout(() => {
-      if (mode === 'sloped') {
-        onExportTakeoff(buildSlopedTakeoffPayload(slopedResult, fckVal, Math.max(sfEdgeMm, sfTotalMm), sfDiaX, sfDiaZ, isManualEdit, true));
-      } else {
-        onExportTakeoff(buildRetainingTakeoffPayload(rwResult, fckVal, isManualEdit, true));
-      }
+      lastSwSyncSigRef.current = sig;
+      onExportSwRef.current?.(payload);
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, mode, slopedResult, rwResult, fckVal]);
+  }, [autoSync, isManualEdit, hasSyncedOnce, mode, slopedResult, rwResult, fckVal]);
 
   const handleResetSlopedWall = () => {
     setIsManualEdit(false);
@@ -3204,7 +3254,7 @@ export function SlopedRetainingView({
                 <input
                   type="checkbox"
                   checked={sfIsLateral}
-                  onChange={(e) => setSfIsLateral(e.target.checked)}
+                  onChange={(e) => { setIsManualEdit(true); setHasSyncedOnce(true); setSfIsLateral(e.target.checked); }}
                   className="accent-[#004A99]"
                 />
                 Lateral / Seismic combo (+25% SBC, IS 1893)
@@ -3862,17 +3912,38 @@ export function SlopedRetainingView({
                   const col = staticOk ? '#059669' : '#E11D48';
                   const yToe = yBase + qT * rwSvg.qSc * rwSvg.sc;
                   const yHeel = yBase + qH * rwSvg.qSc * rwSvg.sc;
+                  const xContactEnd =
+                    rwSvg.st.isPartialContact && rwSvg.st.eccentricity_m > rwSvg.g.baseWidth_m / 6 && rwSvg.st.xBar_m > 0
+                      ? Math.min(rwSvg.g.baseWidth_m, Math.max(0.05, 3 * rwSvg.st.xBar_m))
+                      : rwSvg.g.baseWidth_m;
+                  const xContactStart =
+                    rwSvg.st.isPartialContact && rwSvg.st.eccentricity_m < -rwSvg.g.baseWidth_m / 6 && rwSvg.st.xBar_m < rwSvg.g.baseWidth_m
+                      ? Math.max(0, Math.min(rwSvg.g.baseWidth_m - 0.05, rwSvg.g.baseWidth_m - 3 * (rwSvg.g.baseWidth_m - rwSvg.st.xBar_m)))
+                      : 0;
+                  const polyPts =
+                    rwSvg.st.isPartialContact && rwSvg.st.eccentricity_m > rwSvg.g.baseWidth_m / 6
+                      ? `${rwSvg.sx(0)},${yBase} ${rwSvg.sx(xContactEnd)},${yBase} ${rwSvg.sx(0)},${yToe}`
+                      : rwSvg.st.isPartialContact && rwSvg.st.eccentricity_m < -rwSvg.g.baseWidth_m / 6
+                        ? `${rwSvg.sx(xContactStart)},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yHeel}`
+                        : `${rwSvg.sx(0)},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yHeel} ${rwSvg.sx(0)},${yToe}`;
+                  const seisPolyPts = rwSvg.seis
+                    ? rwSvg.seis.isPartialContact && rwSvg.seis.eccentricity_m > rwSvg.g.baseWidth_m / 6 && rwSvg.seis.xBar_m > 0
+                      ? `${rwSvg.sx(0)},${yBase + Math.max(0, rwSvg.seis.qToe_kPa) * rwSvg.qSc * rwSvg.sc} ${rwSvg.sx(Math.min(rwSvg.g.baseWidth_m, Math.max(0.05, 3 * rwSvg.seis.xBar_m)))},${yBase}`
+                      : rwSvg.seis.isPartialContact && rwSvg.seis.eccentricity_m < -rwSvg.g.baseWidth_m / 6 && rwSvg.seis.xBar_m < rwSvg.g.baseWidth_m
+                        ? `${rwSvg.sx(Math.max(0, rwSvg.g.baseWidth_m - 3 * (rwSvg.g.baseWidth_m - rwSvg.seis.xBar_m)))},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yBase + Math.max(0, rwSvg.seis.qHeel_kPa) * rwSvg.qSc * rwSvg.sc}`
+                        : `${rwSvg.sx(0)},${yBase + Math.max(0, rwSvg.seis.qToe_kPa) * rwSvg.qSc * rwSvg.sc} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yBase + Math.max(0, rwSvg.seis.qHeel_kPa) * rwSvg.qSc * rwSvg.sc}`
+                    : '';
                   return (
                     <g>
                       <polygon
-                        points={`${rwSvg.sx(0)},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yBase} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yHeel} ${rwSvg.sx(0)},${yToe}`}
+                        points={polyPts}
                         fill={staticOk ? 'rgba(5,150,105,0.22)' : 'rgba(225,29,72,0.22)'}
                         stroke={col}
                         strokeWidth="1.4"
                       />
                       {rwSvg.seis ? (
                         <polyline
-                          points={`${rwSvg.sx(0)},${yBase + Math.max(0, rwSvg.seis.qToe_kPa) * rwSvg.qSc * rwSvg.sc} ${rwSvg.sx(rwSvg.g.baseWidth_m)},${yBase + Math.max(0, rwSvg.seis.qHeel_kPa) * rwSvg.qSc * rwSvg.sc}`}
+                          points={seisPolyPts}
                           fill="none"
                           stroke="#DC2626"
                           strokeWidth="1.4"

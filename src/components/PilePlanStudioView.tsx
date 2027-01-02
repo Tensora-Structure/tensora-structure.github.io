@@ -591,8 +591,8 @@ export function PilePlanStudioView({
       return;
     }
 
-    // User modification is 1st priority: keep any manual proposals locked during re-sync
-    const seedProposals = isManualEdit ? proposals.map((p) => ({ ...p, locked: true })) : [];
+    // User modification is 1st priority: keep only manually locked proposals during re-sync
+    const seedProposals = isManualEdit ? proposals.filter((p) => p.locked) : [];
     const res = optimizePilePlan(loadPoints, boreholes, settings, seedProposals);
     setOptResult(res);
     setProposals(res.proposals);
@@ -722,6 +722,190 @@ export function PilePlanStudioView({
     [evaluatedGroups, pileMarks]
   );
 
+  const buildGroupBbsRows = useCallback(
+    (g: EvaluatedPileCapGroup): { rows: FoundationBbsRow[]; capKg: number; pileKg: number } => {
+      const rows: FoundationBbsRow[] = [];
+      let capKg = 0;
+      let pileKg = 0;
+      const pCount = g.piles.length || g.proposal.pileCount;
+      const pLen = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM);
+      const cd = g.capDesign;
+      const capDepthM = cd.capDepthMm / 1000;
+
+      const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
+      const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
+      const hookLegM = Math.max(0.2, capDepthM - 0.15);
+      const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
+      const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
+      const cutX = Math.max(0.5, cd.capLengthX_m - 0.1 + 2 * hookLegM);
+      const cutZ = Math.max(0.5, cd.capWidthZ_m - 0.1 + 2 * hookLegM);
+      const wtX = cntX * cutX * unitWtX;
+      const wtZ = cntZ * cutZ * unitWtZ;
+      capKg += wtX + wtZ;
+      rows.push({
+        mark: `${g.proposal.id}-BX`,
+        member: `Cap ${g.proposal.id} Bottom X`,
+        shapeCode: 'IS-2502: 41',
+        diaMm: cd.barDiaX_mm,
+        spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
+        cutLengthM: cutX,
+        totalCount: cntX,
+        totalLengthM: cntX * cutX,
+        unitWtKgM: unitWtX,
+        totalWeightKg: wtX,
+      });
+      rows.push({
+        mark: `${g.proposal.id}-BZ`,
+        member: `Cap ${g.proposal.id} Bottom Z`,
+        shapeCode: 'IS-2502: 41',
+        diaMm: cd.barDiaZ_mm,
+        spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
+        cutLengthM: cutZ,
+        totalCount: cntZ,
+        totalLengthM: cntZ * cutZ,
+        unitWtKgM: unitWtZ,
+        totalWeightKg: wtZ,
+      });
+
+      const topDia = 12;
+      const topSpcMm = 200;
+      const topUw = ((Math.PI * topDia * topDia) / 4 / 1e6) * 7850;
+      const topCntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / topSpcMm) + 1);
+      const topCntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / topSpcMm) + 1);
+      const topCutX = Math.max(0.5, cd.capLengthX_m - 0.1 + 0.3);
+      const topCutZ = Math.max(0.5, cd.capWidthZ_m - 0.1 + 0.3);
+      const wtTopX = topCntX * topCutX * topUw;
+      const wtTopZ = topCntZ * topCutZ * topUw;
+      capKg += wtTopX + wtTopZ;
+      rows.push({
+        mark: `${g.proposal.id}-TX`,
+        member: `Cap ${g.proposal.id} Top Dist X`,
+        shapeCode: 'IS-2502: 20',
+        diaMm: topDia,
+        spacingOrCount: `@${topSpcMm} c/c`,
+        cutLengthM: topCutX,
+        totalCount: topCntX,
+        totalLengthM: topCntX * topCutX,
+        unitWtKgM: topUw,
+        totalWeightKg: wtTopX,
+      });
+      rows.push({
+        mark: `${g.proposal.id}-TZ`,
+        member: `Cap ${g.proposal.id} Top Dist Z`,
+        shapeCode: 'IS-2502: 20',
+        diaMm: topDia,
+        spacingOrCount: `@${topSpcMm} c/c`,
+        cutLengthM: topCutZ,
+        totalCount: topCntZ,
+        totalLengthM: topCntZ * topCutZ,
+        unitWtKgM: topUw,
+        totalWeightKg: wtTopZ,
+      });
+
+      if (cd.hangerSteelKg > 0) {
+        const uw12 = ((Math.PI * 12 * 12) / 4 / 1e6) * 7850;
+        const hLen = cd.hangerSteelKg / uw12;
+        const perimM = Math.max(1.0, 2 * (cd.capLengthX_m + cd.capWidthZ_m));
+        capKg += cd.hangerSteelKg;
+        rows.push({
+          mark: `${g.proposal.id}-HG`,
+          member: `Cap ${g.proposal.id} Side-Face & Hanger Ties`,
+          shapeCode: 'IS-2502: 51',
+          diaMm: 12,
+          spacingOrCount: `${Math.max(2, Math.floor(cd.capDepthMm / 250))} perimeter layers`,
+          cutLengthM: perimM,
+          totalCount: Math.max(2, Math.round(hLen / perimM)),
+          totalLengthM: hLen,
+          unitWtKgM: uw12,
+          totalWeightKg: cd.hangerSteelKg,
+        });
+      }
+
+      const pAreaMm2 =
+        g.proposal.shape === 'Square'
+          ? g.proposal.sizeMm * g.proposal.sizeMm
+          : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
+      const minPct = g.proposal.pileType === 'PrecastSquare' ? 0.008 : 0.004;
+      const mainDia = g.proposal.sizeMm >= 750 ? 20 : 16;
+      const mainBarArea = (Math.PI * mainDia * mainDia) / 4;
+      const barsPerPile = Math.max(6, Math.ceil((minPct * pAreaMm2) / mainBarArea));
+      const mainCutLen = pLen + 0.75;
+      const mainUw = ((Math.PI * mainDia * mainDia) / 4 / 1e6) * 7850;
+      const totalMainCount = barsPerPile * pCount;
+      const wtMain = totalMainCount * mainCutLen * mainUw;
+      pileKg += wtMain;
+      rows.push({
+        mark: `${g.proposal.id}-PM`,
+        member: `Cap ${g.proposal.id} Pile Main Cage`,
+        shapeCode: 'IS-2502: 24',
+        diaMm: mainDia,
+        spacingOrCount: `${barsPerPile}x${pCount} Nos`,
+        cutLengthM: mainCutLen,
+        totalCount: totalMainCount,
+        totalLengthM: totalMainCount * mainCutLen,
+        unitWtKgM: mainUw,
+        totalWeightKg: wtMain,
+      });
+
+      const tieDia = g.proposal.sizeMm >= 750 ? 10 : 8;
+      const tieUw = ((Math.PI * tieDia * tieDia) / 4 / 1e6) * 7850;
+      const tiesPerPile = Math.ceil(pLen / 0.15) + 1;
+      const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.1);
+      const tieCutLen =
+        g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
+      const totalTieCount = tiesPerPile * pCount;
+      const wtTies = totalTieCount * tieCutLen * tieUw;
+      pileKg += wtTies;
+      rows.push({
+        mark: `${g.proposal.id}-PT`,
+        member: `Cap ${g.proposal.id} Pile Spiral/Ties`,
+        shapeCode: 'IS-2502: 61',
+        diaMm: tieDia,
+        spacingOrCount: '@150 c/c',
+        cutLengthM: tieCutLen,
+        totalCount: totalTieCount,
+        totalLengthM: totalTieCount * tieCutLen,
+        unitWtKgM: tieUw,
+        totalWeightKg: wtTies,
+      });
+
+      const dowelDia = 16;
+      const dowelUw = ((Math.PI * dowelDia * dowelDia) / 4 / 1e6) * 7850;
+      const colsInCap = Math.max(1, g.members.length);
+      const dowelsPerCol = 8;
+      const totalDowels = colsInCap * dowelsPerCol;
+      const dowelCutLen = Math.max(1.2, capDepthM - 0.1 + 0.85);
+      const wtDowels = totalDowels * dowelCutLen * dowelUw;
+      capKg += wtDowels;
+      rows.push({
+        mark: `${g.proposal.id}-SD`,
+        member: `Cap ${g.proposal.id} Starter Dowels`,
+        shapeCode: 'IS-2502: 24',
+        diaMm: dowelDia,
+        spacingOrCount: `${dowelsPerCol}x${colsInCap} Nos`,
+        cutLengthM: dowelCutLen,
+        totalCount: totalDowels,
+        totalLengthM: totalDowels * dowelCutLen,
+        unitWtKgM: dowelUw,
+        totalWeightKg: wtDowels,
+      });
+
+      return { rows, capKg, pileKg };
+    },
+    [settings.cutOffLevelM]
+  );
+
+  const getCapCenterXZ = useCallback((grp: EvaluatedPileCapGroup): { x: number; z: number } => {
+    const mc = grp.proposal.manualPileCoords;
+    if (mc && mc.length > 0) {
+      return {
+        x: mc.reduce((s, p) => s + p.x_m, 0) / mc.length,
+        z: mc.reduce((s, p) => s + p.z_m, 0) / mc.length,
+      };
+    }
+    return { x: grp.centroidX, z: grp.centroidZ };
+  }, []);
+
   const buildTakeoffFromGroups = useCallback(
     (
       groups: EvaluatedPileCapGroup[],
@@ -783,148 +967,10 @@ export function PilePlanStudioView({
           minPunchLimit = Math.min(minPunchLimit, capPunchLim);
         }
 
-        const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
-        const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
-        const hookLegM = Math.max(0.2, capDepthM - 0.15);
-        const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
-        const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
-        const cutX = Math.max(0.5, cd.capLengthX_m - 0.1 + 2 * hookLegM);
-        const cutZ = Math.max(0.5, cd.capWidthZ_m - 0.1 + 2 * hookLegM);
-        const wtX = cntX * cutX * unitWtX;
-        const wtZ = cntZ * cutZ * unitWtZ;
-        capRebarBbsKg += wtX + wtZ;
-        bbsRows.push({
-          mark: `${g.proposal.id}-BX`,
-          member: `Cap ${g.proposal.id} Bottom X`,
-          shapeCode: 'IS-2502: 41',
-          diaMm: cd.barDiaX_mm,
-          spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
-          cutLengthM: cutX,
-          totalCount: cntX,
-          totalLengthM: cntX * cutX,
-          unitWtKgM: unitWtX,
-          totalWeightKg: wtX,
-        });
-        bbsRows.push({
-          mark: `${g.proposal.id}-BZ`,
-          member: `Cap ${g.proposal.id} Bottom Z`,
-          shapeCode: 'IS-2502: 41',
-          diaMm: cd.barDiaZ_mm,
-          spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
-          cutLengthM: cutZ,
-          totalCount: cntZ,
-          totalLengthM: cntZ * cutZ,
-          unitWtKgM: unitWtZ,
-          totalWeightKg: wtZ,
-        });
-
-        // Cap top distribution mesh (IS 456 Cl. 26.5.2.1 min reinforcement / tie mat)
-        const topDia = 12;
-        const topSpcMm = 200;
-        const topUw = ((Math.PI * topDia * topDia) / 4 / 1e6) * 7850;
-        const topCntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / topSpcMm) + 1);
-        const topCntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / topSpcMm) + 1);
-        const topCutX = Math.max(0.5, cd.capLengthX_m - 0.1 + 0.3);
-        const topCutZ = Math.max(0.5, cd.capWidthZ_m - 0.1 + 0.3);
-        const wtTopX = topCntX * topCutX * topUw;
-        const wtTopZ = topCntZ * topCutZ * topUw;
-        capRebarBbsKg += wtTopX + wtTopZ;
-        bbsRows.push({
-          mark: `${g.proposal.id}-TX`,
-          member: `Cap ${g.proposal.id} Top Dist X`,
-          shapeCode: 'IS-2502: 20',
-          diaMm: topDia,
-          spacingOrCount: `@${topSpcMm} c/c`,
-          cutLengthM: topCutX,
-          totalCount: topCntX,
-          totalLengthM: topCntX * topCutX,
-          unitWtKgM: topUw,
-          totalWeightKg: wtTopX,
-        });
-        bbsRows.push({
-          mark: `${g.proposal.id}-TZ`,
-          member: `Cap ${g.proposal.id} Top Dist Z`,
-          shapeCode: 'IS-2502: 20',
-          diaMm: topDia,
-          spacingOrCount: `@${topSpcMm} c/c`,
-          cutLengthM: topCutZ,
-          totalCount: topCntZ,
-          totalLengthM: topCntZ * topCutZ,
-          unitWtKgM: topUw,
-          totalWeightKg: wtTopZ,
-        });
-
-        // Pile main longitudinal reinforcement cage
-        const pAreaMm2 =
-          g.proposal.shape === 'Square'
-            ? g.proposal.sizeMm * g.proposal.sizeMm
-            : (Math.PI * g.proposal.sizeMm * g.proposal.sizeMm) / 4;
-        const minPct = g.proposal.pileType === 'PrecastSquare' ? 0.008 : 0.004;
-        const mainDia = g.proposal.sizeMm >= 750 ? 20 : 16;
-        const mainBarArea = (Math.PI * mainDia * mainDia) / 4;
-        const barsPerPile = Math.max(6, Math.ceil((minPct * pAreaMm2) / mainBarArea));
-        const mainCutLen = pLen + 0.75; // embedment + anchorage into cap
-        const mainUw = ((Math.PI * mainDia * mainDia) / 4 / 1e6) * 7850;
-        const totalMainCount = barsPerPile * pCount;
-        const wtMain = totalMainCount * mainCutLen * mainUw;
-        pileRebarBbsKg += wtMain;
-        bbsRows.push({
-          mark: `${g.proposal.id}-PM`,
-          member: `Cap ${g.proposal.id} Pile Main Cage`,
-          shapeCode: 'IS-2502: 24',
-          diaMm: mainDia,
-          spacingOrCount: `${barsPerPile}x${pCount} Nos`,
-          cutLengthM: mainCutLen,
-          totalCount: totalMainCount,
-          totalLengthM: totalMainCount * mainCutLen,
-          unitWtKgM: mainUw,
-          totalWeightKg: wtMain,
-        });
-
-        // Pile spiral / lateral links
-        const tieDia = g.proposal.sizeMm >= 750 ? 10 : 8;
-        const tieUw = ((Math.PI * tieDia * tieDia) / 4 / 1e6) * 7850;
-        const tiesPerPile = Math.ceil(pLen / 0.15) + 1;
-        const dCore = Math.max(0.15, g.proposal.sizeMm / 1000 - 0.1);
-        const tieCutLen =
-          g.proposal.shape === 'Square' ? 4 * dCore + 0.16 : Math.PI * dCore + 0.16;
-        const totalTieCount = tiesPerPile * pCount;
-        const wtTies = totalTieCount * tieCutLen * tieUw;
-        pileRebarBbsKg += wtTies;
-        bbsRows.push({
-          mark: `${g.proposal.id}-PT`,
-          member: `Cap ${g.proposal.id} Pile Spiral/Ties`,
-          shapeCode: 'IS-2502: 61',
-          diaMm: tieDia,
-          spacingOrCount: '@150 c/c',
-          cutLengthM: tieCutLen,
-          totalCount: totalTieCount,
-          totalLengthM: totalTieCount * tieCutLen,
-          unitWtKgM: tieUw,
-          totalWeightKg: wtTies,
-        });
-
-        // Column-to-cap starter dowels (prevents duplicate dowels in projectReportEngine)
-        const dowelDia = 16;
-        const dowelUw = ((Math.PI * dowelDia * dowelDia) / 4 / 1e6) * 7850;
-        const colsInCap = Math.max(1, g.members.length);
-        const dowelsPerCol = 8;
-        const totalDowels = colsInCap * dowelsPerCol;
-        const dowelCutLen = Math.max(1.2, capDepthM - 0.1 + 0.85);
-        const wtDowels = totalDowels * dowelCutLen * dowelUw;
-        capRebarBbsKg += wtDowels;
-        bbsRows.push({
-          mark: `${g.proposal.id}-SD`,
-          member: `Cap ${g.proposal.id} Starter Dowels`,
-          shapeCode: 'IS-2502: 24',
-          diaMm: dowelDia,
-          spacingOrCount: `${dowelsPerCol}x${colsInCap} Nos`,
-          cutLengthM: dowelCutLen,
-          totalCount: totalDowels,
-          totalLengthM: totalDowels * dowelCutLen,
-          unitWtKgM: dowelUw,
-          totalWeightKg: wtDowels,
-        });
+        const gBbs = buildGroupBbsRows(g);
+        capRebarBbsKg += gBbs.capKg;
+        pileRebarBbsKg += gBbs.pileKg;
+        bbsRows.push(...gBbs.rows);
 
         const maxComp = g.piles.reduce((m, p) => Math.max(m, p.compressionDemandKN), 0);
         const maxTens = g.piles.reduce((m, p) => Math.max(m, p.tensionDemandKN), 0);
@@ -1105,15 +1151,22 @@ export function PilePlanStudioView({
   );
 
   // Automatic debounced live sync to main Structural Report after any manual edit or prior sync
+  const onExportPileRef = useRef(onExportTakeoff);
+  onExportPileRef.current = onExportTakeoff;
+  const lastPileSyncSigRef = useRef<string>('');
   useEffect(() => {
-    if (!onExportTakeoff || !autoSync || (!isManualEdit && !hasSyncedOnce) || evaluatedGroups.length === 0) {
+    if (!onExportPileRef.current || !autoSync || (!isManualEdit && !hasSyncedOnce) || evaluatedGroups.length === 0) {
       return;
     }
+    const payload = buildTakeoffFromGroups(evaluatedGroups, kpis.totalCostINR, isManualEdit, true);
+    const sig = JSON.stringify(payload);
+    if (sig === lastPileSyncSigRef.current) return;
     const timer = window.setTimeout(() => {
-      onExportTakeoff(buildTakeoffFromGroups(evaluatedGroups, kpis.totalCostINR, isManualEdit, true));
+      lastPileSyncSigRef.current = sig;
+      onExportPileRef.current?.(payload);
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [onExportTakeoff, autoSync, isManualEdit, hasSyncedOnce, evaluatedGroups, kpis.totalCostINR, buildTakeoffFromGroups]);
+  }, [autoSync, isManualEdit, hasSyncedOnce, evaluatedGroups, kpis.totalCostINR, buildTakeoffFromGroups]);
 
   // Run optimizer handler
   const handleOptimize = useCallback(() => {
@@ -1210,7 +1263,9 @@ export function PilePlanStudioView({
 
   // Add custom load point
   const handleAddCustomPoint = useCallback(() => {
-    const idx = customPoints.length + 1;
+    const usedIds = new Set(customPoints.map((p) => p.id));
+    let idx = 1;
+    while (usedIds.has(`PT-C${idx}`)) idx++;
     const base = computePointsCenter(loadPoints);
     const offsetX = ((idx - 1) % 3) * 5.0 - (loadPoints.length === 0 ? 5 : 0);
     const offsetZ = Math.floor((idx - 1) / 3) * 5.0;
@@ -1442,85 +1497,7 @@ export function PilePlanStudioView({
         });
       }
 
-      const unitWtX = ((Math.PI * cd.barDiaX_mm * cd.barDiaX_mm) / 4 / 1e6) * 7850;
-      const unitWtZ = ((Math.PI * cd.barDiaZ_mm * cd.barDiaZ_mm) / 4 / 1e6) * 7850;
-      const cntX = Math.max(2, Math.ceil((cd.capWidthZ_m * 1000) / Math.max(50, cd.barSpacingX_mm)) + 1);
-      const cntZ = Math.max(2, Math.ceil((cd.capLengthX_m * 1000) / Math.max(50, cd.barSpacingZ_mm)) + 1);
-      const cutX = Math.max(0.5, cd.capLengthX_m + 0.5);
-      const cutZ = Math.max(0.5, cd.capWidthZ_m + 0.5);
-      bbsRows.push({
-        mark: `${g.proposal.id}-BX`,
-        member: `Cap ${g.proposal.id} Bottom X`,
-        shapeCode: 'IS-2502: 21',
-        diaMm: cd.barDiaX_mm,
-        spacingOrCount: `@${Math.round(cd.barSpacingX_mm)} c/c`,
-        cutLengthM: cutX,
-        totalCount: cntX,
-        totalLengthM: cntX * cutX,
-        unitWtKgM: unitWtX,
-        totalWeightKg: cntX * cutX * unitWtX,
-      });
-      bbsRows.push({
-        mark: `${g.proposal.id}-BZ`,
-        member: `Cap ${g.proposal.id} Bottom Z`,
-        shapeCode: 'IS-2502: 21',
-        diaMm: cd.barDiaZ_mm,
-        spacingOrCount: `@${Math.round(cd.barSpacingZ_mm)} c/c`,
-        cutLengthM: cutZ,
-        totalCount: cntZ,
-        totalLengthM: cntZ * cutZ,
-        unitWtKgM: unitWtZ,
-        totalWeightKg: cntZ * cutZ * unitWtZ,
-      });
-      if (cd.topDistSteelKg > 0) {
-        const uw10 = ((Math.PI * 10 * 10) / 4 / 1e6) * 7850;
-        const topLen = cd.topDistSteelKg / uw10;
-        bbsRows.push({
-          mark: `${g.proposal.id}-TD`,
-          member: `Cap ${g.proposal.id} Top Distribution Mat`,
-          shapeCode: 'IS-2502: 00',
-          diaMm: 10,
-          spacingOrCount: '@200 c/c (both ways)',
-          cutLengthM: Math.max(0.5, cd.capLengthX_m - 0.15),
-          totalCount: Math.max(2, Math.round(topLen / Math.max(0.5, cd.capLengthX_m - 0.15))),
-          totalLengthM: topLen,
-          unitWtKgM: uw10,
-          totalWeightKg: cd.topDistSteelKg,
-        });
-      }
-      if (cd.hangerSteelKg > 0) {
-        const uw12 = ((Math.PI * 12 * 12) / 4 / 1e6) * 7850;
-        const hLen = cd.hangerSteelKg / uw12;
-        bbsRows.push({
-          mark: `${g.proposal.id}-HG`,
-          member: `Cap ${g.proposal.id} Side-Face & Hanger Ties`,
-          shapeCode: 'IS-2502: 51',
-          diaMm: 12,
-          spacingOrCount: `${Math.max(2, Math.floor(cd.capDepthMm / 250))} perimeter layers`,
-          cutLengthM: Math.max(1.0, 2 * (cd.capLengthX_m + cd.capWidthZ_m)),
-          totalCount: Math.max(2, Math.round(hLen / Math.max(1.0, 2 * (cd.capLengthX_m + cd.capWidthZ_m)))),
-          totalLengthM: hLen,
-          unitWtKgM: uw12,
-          totalWeightKg: cd.hangerSteelKg,
-        });
-      }
-      if (g.cost.pileRebarKg > 0) {
-        const uw16 = ((Math.PI * 16 * 16) / 4 / 1e6) * 7850;
-        const pLen = g.cost.pileRebarKg / uw16;
-        const pileLenM = Math.max(1.0, g.proposal.tipDepthM - settings.cutOffLevelM + 0.6);
-        bbsRows.push({
-          mark: `${g.proposal.id}-PC`,
-          member: `Pile Cage & Links (${g.piles.length} piles incl. starter dowels)`,
-          shapeCode: 'IS-2502: 00',
-          diaMm: 16,
-          spacingOrCount: `${g.piles.length} cages`,
-          cutLengthM: pileLenM,
-          totalCount: Math.max(1, Math.round(pLen / pileLenM)),
-          totalLengthM: pLen,
-          unitWtKgM: uw16,
-          totalWeightKg: g.cost.pileRebarKg,
-        });
-      }
+      bbsRows.push(...buildGroupBbsRows(g).rows);
     }
 
     const schedulePreviewLimit = 60;
@@ -1587,10 +1564,12 @@ export function PilePlanStudioView({
   const pileScene3D = useMemo(
     () => ({
       type: 'piles' as const,
-      caps: evaluatedGroups.map((g) => ({
+      caps: evaluatedGroups.map((g) => {
+        const capC = getCapCenterXZ(g);
+        return {
         id: g.proposal.id,
-        x_m: g.centroidX,
-        z_m: g.centroidZ,
+        x_m: capC.x,
+        z_m: capC.z,
         L_m: g.capDesign.capLengthX_m,
         B_m: g.capDesign.capWidthZ_m,
         D_mm: g.capDesign.capDepthMm,
@@ -1615,7 +1594,8 @@ export function PilePlanStudioView({
             ratio: util,
           };
         }),
-      })),
+      };
+      }),
       boreholes: boreholes.map((bh) => ({
         id: bh.id,
         x_m: bh.x_m,
@@ -1628,12 +1608,14 @@ export function PilePlanStudioView({
         })),
       })),
     }),
-    [boreholes, direction, evaluatedGroups, pileMarks, settings.cutOffLevelM]
+    [boreholes, direction, evaluatedGroups, getCapCenterXZ, pileMarks, settings.cutOffLevelM]
   );
 
   // Borehole editing helpers
   const handleAddBorehole = useCallback(() => {
-    const num = boreholes.length + 1;
+    const usedIds = new Set(boreholes.map((b) => b.id));
+    let num = 1;
+    while (usedIds.has(`BH-${num}`)) num++;
     const center = computePointsCenter(loadPoints);
     const preset = buildPresetBoreholeProfile('alluvial', `bh${Date.now()}`);
     const angle = (num * Math.PI) / 2.3;
@@ -2368,10 +2350,11 @@ export function PilePlanStudioView({
                     const isFail = grp.status === 'FAIL';
                     const capW = grp.capDesign.capLengthX_m * view.scale;
                     const capH = grp.capDesign.capWidthZ_m * view.scale;
-                    let minX = toScreenX(grp.centroidX) - capW * 0.5;
-                    let maxX = toScreenX(grp.centroidX) + capW * 0.5;
-                    let minY = toScreenY(grp.centroidZ) - capH * 0.5;
-                    let maxY = toScreenY(grp.centroidZ) + capH * 0.5;
+                    const capC = getCapCenterXZ(grp);
+                    let minX = toScreenX(capC.x) - capW * 0.5;
+                    let maxX = toScreenX(capC.x) + capW * 0.5;
+                    let minY = toScreenY(capC.z) - capH * 0.5;
+                    let maxY = toScreenY(capC.z) + capH * 0.5;
                     for (const m of grp.members) {
                       const mx = toScreenX(m.x_m);
                       const my = toScreenY(m.z_m);
@@ -2478,8 +2461,9 @@ export function PilePlanStudioView({
                 const isSelected = grp.proposal.groupKey === selectedGroupKey;
                 const capW = grp.capDesign.capLengthX_m * view.scale;
                 const capH = grp.capDesign.capWidthZ_m * view.scale;
-                const cx = toScreenX(grp.centroidX);
-                const cy = toScreenY(grp.centroidZ);
+                const capC = getCapCenterXZ(grp);
+                const cx = toScreenX(capC.x);
+                const cy = toScreenY(capC.z);
                 const capLeft = cx - capW * 0.5;
                 const capTop = cy - capH * 0.5;
                 const sizeM = grp.proposal.sizeMm / 1000;
@@ -4323,15 +4307,17 @@ export function PilePlanStudioView({
                         min={2}
                         max={25}
                         value={settings.maxLateralDeflMm}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          setIsManualEdit(true);
+                          setHasSyncedOnce(true);
                           setSettings((s) => ({
                             ...s,
                             maxLateralDeflMm: Math.max(
                               2,
                               numOrFallback(e.target.value, s.maxLateralDeflMm)
                             ),
-                          }))
-                        }
+                          }));
+                        }}
                         className="bg-white border border-[#D1D1D1] rounded px-1.5 py-1 font-mono"
                       />
                     </label>

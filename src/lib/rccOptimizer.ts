@@ -512,6 +512,7 @@ export function optimizeRccStructure(params: {
         ? (Math.PI * curSect.depth * curSect.depth) / 4
         : curSect.width * curSect.depth;
 
+      const isColLike = f.type === 'Column' || (f.type === 'Brace' && !f.id.startsWith('SW_'));
       const fySteel = designSpecs?.steelGrade || 500;
       const baseBarDia = f.rcOverrides?.mainBarDia || (f.type === 'Beam' ? designSpecs?.mainBarDiaBeam || 16 : designSpecs?.mainBarDiaColumn || 20);
       const baseStirrupDia = f.rcOverrides?.stirrupDia || designSpecs?.stirrupDia || 8;
@@ -599,7 +600,7 @@ export function optimizeRccStructure(params: {
 
       // Compute max compression demand once for fast analytical Puz pre-filtering
       let maxPuCompKN = 0;
-      if (f.type === 'Column') {
+      if (isColLike) {
         for (const cr of checkCases) {
           const ff = cr.frameForces[f.id];
           if (!ff) continue;
@@ -638,15 +639,15 @@ export function optimizeRccStructure(params: {
         const curOv: Frame['rcOverrides'] = {
           ...(f.rcOverrides || {}),
           mainBarDia: pickPracticalBarDia(curMinDimMm, f.type, baseBarDia),
-          stirrupDia: Math.max(baseStirrupDia, f.type === 'Column' && curMinDimMm >= 600 ? 12 : baseStirrupDia),
+          stirrupDia: Math.max(baseStirrupDia, isColLike && curMinDimMm >= 600 ? 12 : baseStirrupDia),
           stirrupLegs: Math.max(baseStirrupLegs, curMinDimMm >= 600 ? 6 : curMinDimMm >= 300 ? 4 : baseStirrupLegs),
           maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : maxColAllowedPct,
-          useCouplersIS16172: f.type === 'Column' && userAllowedCouplers ? true : undefined,
+          useCouplersIS16172: isColLike && userAllowedCouplers ? true : undefined,
         };
         for (let gIdx = 1; gIdx < gradeCandidates.length; gIdx++) {
           const fck = gradeCandidates[gIdx];
           if (fck > stage2GradeCap) break;
-          if (f.type === 'Column' && maxPuCompKN > 0) {
+          if (isColLike && maxPuCompKN > 0) {
             const agMm2 = curArea * 1e6;
             const pMaxCapKN = isConcreteWSD
               ? (getWsdSigmaCc(fck) * (1 - maxColSteelFrac) + wsdSigmaSc * maxColSteelFrac) * agMm2 * 1e-3
@@ -749,7 +750,7 @@ export function optimizeRccStructure(params: {
 
           for (let cIdx = 0; cIdx < areaCandidates.length; cIdx++) {
             const cand = areaCandidates[cIdx];
-            if (f.type === 'Column' && maxPuCompKN > 0) {
+            if (isColLike && maxPuCompKN > 0) {
               const agMm2 = cand.area * 1e6;
               const pMaxCapKN = isConcreteWSD
                 ? (getWsdSigmaCc(fck) * (1 - maxColSteelFrac) + wsdSigmaSc * maxColSteelFrac) * agMm2 * 1e-3
@@ -763,10 +764,10 @@ export function optimizeRccStructure(params: {
             const candOv: Frame['rcOverrides'] = {
               ...(f.rcOverrides || {}),
               mainBarDia: pickPracticalBarDia(candMinDimMm, f.type, baseBarDia),
-              stirrupDia: Math.max(baseStirrupDia, f.type === 'Column' && candMinDimMm >= 900 ? 16 : candMinDimMm >= 600 ? 12 : baseStirrupDia),
+              stirrupDia: Math.max(baseStirrupDia, isColLike && candMinDimMm >= 900 ? 16 : isColLike && candMinDimMm >= 600 ? 12 : baseStirrupDia),
               stirrupLegs: Math.max(baseStirrupLegs, candMinDimMm >= 900 ? 8 : candMinDimMm >= 600 ? 6 : candMinDimMm >= 400 ? 4 : baseStirrupLegs),
               maxSteelPct: f.type === 'Beam' ? (isDuctile ? 2.5 : 4.0) : maxColAllowedPct,
-              useCouplersIS16172: f.type === 'Column' && userAllowedCouplers ? true : undefined,
+              useCouplersIS16172: isColLike && userAllowedCouplers ? true : undefined,
             };
             const testSect: Section = {
               id: curSect.id,

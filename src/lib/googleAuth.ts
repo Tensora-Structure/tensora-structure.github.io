@@ -95,9 +95,10 @@ export function useAuth() {
   const signIn = useCallback((credential: string) => {
     const payload = decodeJwt(credential);
     if (!payload) throw new Error('Invalid credential token');
+    if (!googleClientId) throw new Error('Google Sign-In is not configured for this build');
     if (payload.aud !== googleClientId) throw new Error('Token audience does not match this app');
     if (payload.email_verified !== true) throw new Error('Email is not verified by Google');
-    if (typeof payload.exp !== 'number' || payload.exp * 1000 < Date.now()) {
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp * 1000 < Date.now()) {
       throw new Error('Credential has expired');
     }
     if (typeof payload.email !== 'string' || payload.email.length === 0) {

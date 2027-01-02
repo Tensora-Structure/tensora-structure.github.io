@@ -601,11 +601,25 @@ export default function BimWorkspace({
     };
   }, [measurePoints]);
 
-  // Invalidate stale clash detections whenever model geometry or clash tolerances change
+  // Invalidate stale clash detections whenever model geometry, LOD, or clash tolerances change
   useEffect(() => {
     setClashes([]);
     setClashesRan(false);
-  }, [model.elements.length, model.bbox.min.x, model.bbox.max.x, model.bbox.max.y, model.bbox.max.z, clashTolMm, clashClearanceMm, includeStructJoints]);
+  }, [
+    model.elements.length,
+    model.bbox.min.x,
+    model.bbox.min.y,
+    model.bbox.min.z,
+    model.bbox.max.x,
+    model.bbox.max.y,
+    model.bbox.max.z,
+    targetLod,
+    archElements,
+    importedElements,
+    clashTolMm,
+    clashClearanceMm,
+    includeStructJoints,
+  ]);
 
   // Actions
   const handleRunClashes = async () => {
@@ -1042,8 +1056,16 @@ export default function BimWorkspace({
       const idMap = new Map<string, string>();
       const suffix = `_${Date.now().toString(36).slice(-4).toUpperCase()}`;
       const remapped = applied.archElements.map((a) => {
-        if (!existingIds.has(a.id)) return a;
-        const nextId = `${a.id}${suffix}`;
+        if (!existingIds.has(a.id)) {
+          existingIds.add(a.id);
+          return a;
+        }
+        let nextId = `${a.id}${suffix}`;
+        let bump = 1;
+        while (existingIds.has(nextId)) {
+          nextId = `${a.id}${suffix}_${bump++}`;
+        }
+        existingIds.add(nextId);
         idMap.set(a.id, nextId);
         return { ...a, id: nextId };
       });
@@ -1135,6 +1157,8 @@ export default function BimWorkspace({
 
   // Schedules aggregation + element-level schedule
   const scheduleRows = useMemo(() => {
+    const concRate = rates?.concreteRate ?? 6500;
+    const stlRate = rates?.structuralSteelRate ?? 95;
     if (scheduleGroupBy === 'elements') {
       const q = scheduleSearch.trim().toLowerCase();
       return model.elements
@@ -1155,9 +1179,9 @@ export default function BimWorkspace({
           cost:
             el.estimatedCostINR ??
             (el.materialType === 'Concrete'
-              ? (el.quantities.volumeM3 || 0) * 6500
+              ? (el.quantities.volumeM3 || 0) * concRate
               : el.materialType === 'Steel'
-                ? (el.quantities.weightKg || 0) * 95
+                ? (el.quantities.weightKg || 0) * stlRate
                 : 0),
         }));
     }
@@ -1167,11 +1191,11 @@ export default function BimWorkspace({
       const b = buckets.get(key) || { label: key, count: 0, area: 0, volume: 0, weight: 0, carbon: 0, cost: 0 };
       b.count++; b.area += el.quantities.areaM2 || 0; b.volume += el.quantities.volumeM3 || 0; b.weight += el.quantities.weightKg || 0;
       b.carbon += el.embodiedCarbonKgCO2e ?? (el.materialType === 'Concrete' ? (el.quantities.volumeM3 || 0) * 325 : el.materialType === 'Steel' ? (el.quantities.weightKg || 0) * 1.85 : 0);
-      b.cost += el.estimatedCostINR ?? (el.materialType === 'Concrete' ? (el.quantities.volumeM3 || 0) * 6500 : el.materialType === 'Steel' ? (el.quantities.weightKg || 0) * 95 : 0);
+      b.cost += el.estimatedCostINR ?? (el.materialType === 'Concrete' ? (el.quantities.volumeM3 || 0) * concRate : el.materialType === 'Steel' ? (el.quantities.weightKg || 0) * stlRate : 0);
       buckets.set(key, b);
     }
     return Array.from(buckets.values()).sort((a, b) => b.cost - a.cost);
-  }, [model, scheduleGroupBy, scheduleSearch]);
+  }, [model, scheduleGroupBy, scheduleSearch, rates?.concreteRate, rates?.structuralSteelRate]);
 
   const handlePrintSheetPack = () => {
     const html = generateSheetPackHtml(model);
@@ -1990,7 +2014,7 @@ export default function BimWorkspace({
               </div>
               <div className="flex gap-1.5">
                 <button type="button" onClick={() => downloadTextFile(exportBimBoqCsv(bimBoq), `${projectName.replace(/\s+/g, '_')}_BIM_BOQ_BBS.csv`, 'text/csv')} className="px-2 py-0.5 bg-amber-700 text-white rounded-sm text-[9.5px] font-bold cursor-pointer">BIM BOQ CSV</button>
-                <button type="button" onClick={() => downloadTextFile([`Group,Count,Area_m2,Volume_m3,Weight_kg,Carbon_kgCO2e,Cost_INR`, ...scheduleRows.map((r) => `"${r.label.replace(/"/g, '""')}",${r.count},${r.area.toFixed(2)},${r.volume.toFixed(3)},${r.weight.toFixed(1)},${r.carbon.toFixed(1)},${Math.round(r.cost)}`)].join('\n'), `Tensora_Schedule_${scheduleGroupBy}.csv`, 'text/csv')} className="px-2 py-0.5 bg-emerald-700 text-white rounded-sm text-[9.5px] font-bold cursor-pointer">CSV</button>
+                <button type="button" onClick={() => downloadTextFile([`Group,Count,Area_m2,Volume_m3,Weight_kg,Carbon_kgCO2e,Cost_INR`, ...scheduleRows.map((r) => `"${(/^[=+\-@\t\r]/.test(r.label) ? `'${r.label}` : r.label).replace(/"/g, '""')}",${r.count},${r.area.toFixed(2)},${r.volume.toFixed(3)},${r.weight.toFixed(1)},${r.carbon.toFixed(1)},${Math.round(r.cost)}`)].join('\n'), `Tensora_Schedule_${scheduleGroupBy}.csv`, 'text/csv')} className="px-2 py-0.5 bg-emerald-700 text-white rounded-sm text-[9.5px] font-bold cursor-pointer">CSV</button>
                 <button type="button" onClick={() => downloadTextFile(exportToCobieCsv(model), `${projectName.replace(/\s+/g, '_')}_COBie_LOD${targetLod}.csv`, 'text/csv')} className="px-2 py-0.5 bg-[#004A99] text-white rounded-sm text-[9.5px] font-bold cursor-pointer">COBie CSV</button>
                 <button type="button" onClick={() => downloadTextFile(JSON.stringify(scheduleRows, null, 2), `Tensora_Schedule_${scheduleGroupBy}.json`, 'application/json')} className="px-2 py-0.5 bg-white border border-[#D1D1D1] rounded-sm text-[9.5px] font-bold cursor-pointer">JSON</button>
               </div>

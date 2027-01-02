@@ -841,7 +841,7 @@ export function designShearWallsIS13920(input: ShearWallDesignInput): ShearWallD
         remedies.push('Reduce horizontal bar spacing or increase horizontal bar diameter / wall thickness.');
       }
       if (flexureRatio > 1.0) {
-        failReasons.push(`Flexure D/C=${flexureRatio.toFixed(2)} > 1.00 (Mu=${demand.Mu_kNm.toFixed(0)} vs ${muCapKNm.toFixed(0)} kNm)`);
+        failReasons.push(`Flexure D/C=${flexureRatio.toFixed(2)} > 1.00 (Mu=${worstFlexDemand.Mu_kNm.toFixed(0)} vs ${muCapKNm.toFixed(0)} kNm)`);
         remedies.push('Add/enlarge Special Boundary Elements, increase longitudinal boundary steel, lengthen Lw, or add coupled shear walls.');
       }
       if (axialStressRatio > 1.0) {

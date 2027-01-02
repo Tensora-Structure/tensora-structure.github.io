@@ -274,23 +274,37 @@ export function getOrderedCandidateCatalog(
       return c.shape === 'HollowRect' || c.shape === 'HollowCirc' || c.shape === 'I-Shape';
     }
     if (memberType === 'Column' && steelCode.includes('Jindal')) {
-      return c.series === 'Jindal WPB' || c.series === 'ISHB' || c.series === 'Jindal NPB' || c.series === 'ISMB';
+      return (
+        c.series === 'Jindal WPB' ||
+        c.series === 'ISHB' ||
+        c.series === 'Jindal NPB' ||
+        c.series === 'ISMB' ||
+        c.catalogSource === 'IS 800 Welded' ||
+        c.shape === 'HollowRect' ||
+        c.shape === 'HollowCirc'
+      );
     }
     if (memberType === 'Brace') {
-      return c.shape === 'Angle' || c.shape === 'HollowRect' || c.shape === 'HollowCirc' || c.shape === 'I-Shape';
+      return (
+        c.shape === 'Angle' ||
+        c.shape === 'HollowRect' ||
+        c.shape === 'HollowCirc' ||
+        c.shape === 'I-Shape' ||
+        c.catalogSource === 'IS 800 Welded'
+      );
     }
     return c.shape === 'I-Shape';
   });
 
   if (pool.length === 0) pool = ordered;
-  // Prefer active brand first, then sort by massKgPerM ascending
+  // Prefer active brand first, then sort by massKgPerM ascending, keeping welded/other brands available as fallback
   const preferredBrand = steelCode.includes('Tata')
     ? 'Tata Steel'
     : steelCode.includes('Jindal')
       ? 'Jindal Steel'
       : 'IS 808';
 
-  const brandPool = pool.filter((c) => c.catalogSource === preferredBrand);
-  const effectivePool = brandPool.length >= 4 ? brandPool : pool;
-  return [...effectivePool].sort((a, b) => a.massKgPerM - b.massKgPerM);
+  const brandPool = pool.filter((c) => c.catalogSource === preferredBrand).sort((a, b) => a.massKgPerM - b.massKgPerM);
+  const fallbackPool = pool.filter((c) => c.catalogSource !== preferredBrand).sort((a, b) => a.massKgPerM - b.massKgPerM);
+  return brandPool.length >= 4 ? [...brandPool, ...fallbackPool] : [...pool].sort((a, b) => a.massKgPerM - b.massKgPerM);
 }

@@ -162,7 +162,7 @@ export function optimizeSteelStructure(params: {
       const curProps = isOutrigger ? getSectionProperties3D(curSect) : null;
 
       // Skip already well-utilized members if not downsizing or if in optimal [0.55, 0.95] band (never skip deflection fails!)
-      const deflFail = currentDesign.steelDetail?.deflectionPass === false;
+      const deflFail = f.type === 'Beam' && currentDesign.steelDetail?.deflectionPass === false;
       if (!deflFail && currentDesign.ratio <= 0.98 && (!memberAllowDownsize || currentDesign.ratio >= 0.55)) {
         return f;
       }

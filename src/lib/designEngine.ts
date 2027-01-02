@@ -1233,10 +1233,13 @@ function designSteelMember(
     }
 
     const strengthRatio = Math.max(shearRatio, axialRatio, bendZRatio, bendYRatio, combRatio);
-    const ratio = P_comp > 1e-3 && klrGov > slendernessLimit ? Math.max(strengthRatio, slendernessRatio) : strengthRatio;
+    const baseRatio = P_comp > 1e-3 && klrGov > slendernessLimit ? Math.max(strengthRatio, slendernessRatio) : strengthRatio;
+    const ratio = frame.type === 'Beam' && !deflectionPass ? Math.max(baseRatio, deflectionRatio) : baseRatio;
 
     let governingForce: FrameDesignResult['governingForce'] = 'Bending';
-    if (P_comp > 1e-3 && klrGov > slendernessLimit && slendernessRatio >= strengthRatio) {
+    if (frame.type === 'Beam' && !deflectionPass && deflectionRatio >= baseRatio) {
+      governingForce = 'Deflection';
+    } else if (P_comp > 1e-3 && klrGov > slendernessLimit && slendernessRatio >= strengthRatio) {
       governingForce = 'Slenderness';
     } else if (shearRatio >= Math.max(combRatio, axialRatio)) {
       governingForce = 'Shear';
@@ -2509,7 +2512,7 @@ export function checkFrameCapacity(
     };
 
     let { svReq, svMax } = evalStirrupSpacing(chosenStirrupDia, chosenStirrupLegs);
-    if (tau_v > tau_c && tau_v <= tau_c_max && svReq < 75) {
+    if (tau_v <= tau_c_max && svReq < 75) {
       // Prefer stepping stirrup diameter first (T8 -> T10 -> T12 -> T16) at current legs BEFORE stepping legs
       const candidates: [number, number][] = [
         [10, chosenStirrupLegs],
@@ -3910,9 +3913,9 @@ export function autoDesignSlabIS456(params: {
     search(stdThicknesses.filter((t) => t <= 250), primaryBarDias) ??
     search(stdThicknesses, [...primaryBarDias, ...heavyBarDias]) ??
     fallback ?? {
-      thicknessMm: 300,
-      rebarDia: 12,
-      result: designSlabIS456({ ...params, thicknessMm: 300, rebarDia: 12 }),
+      thicknessMm: 400,
+      rebarDia: heavyBarDias[0] ?? 16,
+      result: designSlabIS456({ ...params, thicknessMm: 400, rebarDia: heavyBarDias[0] ?? 16 }),
     }
   );
 }

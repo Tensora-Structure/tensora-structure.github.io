@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Anchor,
   ArrowLeft,
@@ -452,8 +452,23 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
     });
   }, [supportJoints, results, serviceCaseEntries, serviceReactionScale, colDimsById, footingP]);
 
-  const handleShallowTakeoff = (p: ShallowTakeoffPayload) => {
-    if (!onSyncFoundationTakeoff) return;
+  const onSyncFdnTakeoffRef = useRef(onSyncFoundationTakeoff);
+  onSyncFdnTakeoffRef.current = onSyncFoundationTakeoff;
+  const onSyncToAppRef = useRef(onSyncToApp);
+  onSyncToAppRef.current = onSyncToApp;
+  const lastEmittedSigRef = useRef<string>('');
+  const emitTakeoffDedup = useCallback((payload: Omit<Parameters<NonNullable<FoundationWorkspaceProps['onSyncFoundationTakeoff']>>[0], 'updatedAtIso'>) => {
+    const fn = onSyncFdnTakeoffRef.current;
+    if (!fn) return false;
+    const sig = JSON.stringify(payload);
+    if (sig === lastEmittedSigRef.current) return false;
+    lastEmittedSigRef.current = sig;
+    fn({ ...payload, updatedAtIso: new Date().toISOString() });
+    return true;
+  }, []);
+
+  const handleShallowTakeoff = useCallback((p: ShallowTakeoffPayload) => {
+    if (!onSyncFdnTakeoffRef.current) return;
     const bbsRows = p.bbsRows && p.bbsRows.length > 0
       ? convertExporterBbsRows(p.bbsRows, p.module)
       : [
@@ -480,8 +495,7 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
         ? 'Strip'
         : 'Isolated';
     const modelSyncPayload = { foundationType: mappedType, ...(p.modelSync || {}) };
-    onSyncToApp?.(modelSyncPayload);
-    onSyncFoundationTakeoff({
+    const emitted = emitTakeoffDedup({
       bbsRows,
       concreteVolM3: p.concreteVol_m3,
       excavationVolM3: p.excavationVol_m3,
@@ -498,21 +512,23 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       foundationTypeLabel: p.foundationTypeLabel || p.module,
       designStatus: p.designStatus,
       isManualEdit: p.isManualEdit,
-      updatedAtIso: new Date().toISOString(),
       keyDimensions: p.keyDimensions,
       checksSummary: p.checksSummary,
       designMetrics: p.designMetrics,
       modelSync: modelSyncPayload,
     });
+    if (emitted || !p.silent) {
+      onSyncToAppRef.current?.(modelSyncPayload);
+    }
     if (!p.silent) {
       triggerSyncFlash(
         `Synced ${p.module}${p.isManualEdit ? ' (Manual)' : ''} to Report & BIM`
       );
     }
-  };
+  }, [emitTakeoffDedup, footingRebarDia]);
 
-  const handleAdvancedTakeoff = (p: AdvancedTakeoffPayload) => {
-    if (!onSyncFoundationTakeoff) return;
+  const handleAdvancedTakeoff = useCallback((p: AdvancedTakeoffPayload) => {
+    if (!onSyncFdnTakeoffRef.current) return;
     const totalConc = p.concreteVolM3 + (p.pileConcreteVolM3 ?? 0);
     const bbsRows = p.bbsRows && p.bbsRows.length > 0
       ? convertStudioBbsRows(p.bbsRows, p.source)
@@ -543,13 +559,10 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       mappedType || p.modelSync
         ? { ...(mappedType ? { foundationType: mappedType } : {}), ...(p.modelSync || {}) }
         : undefined;
-    if (modelSyncPayload) {
-      onSyncToApp?.(modelSyncPayload);
-    }
     const excVol = p.excavationVolM3 ?? totalConc * 1.35;
     const fwArea = p.formworkAreaM2 ?? p.concreteVolM3 * 1.8;
     const pccVol = p.pccVolM3 ?? p.concreteVolM3 * 0.14;
-    onSyncFoundationTakeoff({
+    const emitted = emitTakeoffDedup({
       bbsRows,
       concreteVolM3: totalConc,
       excavationVolM3: excVol,
@@ -568,28 +581,29 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       foundationTypeLabel: p.foundationTypeLabel || p.source,
       designStatus: p.designStatus,
       isManualEdit: p.isManualEdit,
-      updatedAtIso: new Date().toISOString(),
       keyDimensions: p.keyDimensions,
       checksSummary: p.checksSummary,
       pileSchedule: p.pileSchedule,
       designMetrics: p.designMetrics,
       modelSync: modelSyncPayload,
     });
+    if (modelSyncPayload && (emitted || !p.silent)) {
+      onSyncToAppRef.current?.(modelSyncPayload);
+    }
     if (!p.silent) {
       triggerSyncFlash(
         `Synced ${p.source}${p.isManualEdit ? ' (Manual)' : ''} to Master Report`
       );
     }
-  };
+  }, [emitTakeoffDedup]);
 
-  const handlePileTakeoff = (p: PilePlanTakeoffPayload) => {
-    if (!onSyncFoundationTakeoff) return;
+  const handlePileTakeoff = useCallback((p: PilePlanTakeoffPayload) => {
+    if (!onSyncFdnTakeoffRef.current) return;
     const bbsRows = p.bbsRows && p.bbsRows.length > 0
       ? convertExporterBbsRows(p.bbsRows, 'Pile Plan')
       : [];
     const modelSyncPayload = { foundationType: 'Pile', ...(p.modelSync || {}) };
-    onSyncToApp?.(modelSyncPayload);
-    onSyncFoundationTakeoff({
+    const emitted = emitTakeoffDedup({
       bbsRows,
       concreteVolM3: p.concreteVol_m3,
       excavationVolM3: p.excavationVol_m3,
@@ -606,19 +620,21 @@ export const FoundationWorkspace: React.FC<FoundationWorkspaceProps> = ({
       foundationTypeLabel: p.foundationTypeLabel || 'IS 2911 Pile Foundation',
       designStatus: p.designStatus,
       isManualEdit: p.isManualEdit,
-      updatedAtIso: new Date().toISOString(),
       keyDimensions: p.keyDimensions,
       checksSummary: p.checksSummary,
       pileSchedule: p.pileSchedule,
       designMetrics: p.designMetrics,
       modelSync: modelSyncPayload,
     });
+    if (emitted || !p.silent) {
+      onSyncToAppRef.current?.(modelSyncPayload);
+    }
     if (!p.silent) {
       triggerSyncFlash(
         `Synced Pile Plan (${p.totalPiles} piles${p.isManualEdit ? ', Manual' : ''})`
       );
     }
-  };
+  }, [emitTakeoffDedup]);
 
   const tabs: Array<{ id: StudioTab; label: string; code: string; icon: React.ReactNode }> = [
     { id: 'Isolated', label: 'Isolated Pad', code: 'IS 456', icon: <Square className="w-3.5 h-3.5" /> },

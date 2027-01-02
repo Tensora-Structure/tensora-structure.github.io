@@ -330,7 +330,7 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     .filter((r) => isPileCageBbsRow(r.member))
     .reduce((s, r) => s + r.totalWeight, 0);
   const pileCapAndDowelBbsWeightKg = Math.max(0, fdnBbsTotalWeightKg - pileCageBbsWeightKg);
-  const slabMainBbsRow = bbsRows.find((r) => r.member.startsWith('Slab Panels'));
+  const slabMainBbsRow = bbsRows.find((r) => r.member.startsWith('Slab Panels') || r.member.startsWith('Slab '));
   const fdnMainBbsRow = bbsRows.find((r) => isFdnBbsRow(r.member) && !isPileCageBbsRow(r.member)) ?? bbsRows.find((r) => isFdnBbsRow(r.member));
   const swBbsByStory = new Map<string, { weightKg: number; spec?: string }>();
   for (const r of bbsRows) {
@@ -1893,7 +1893,8 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     else if (el.source === 'mep') mepCount++;
     else if (el.source === 'imported') importedCount++;
 
-    if (el.materialType === 'Concrete') totalConcreteM3 += el.quantities.volumeM3 || 0;
+    const skipDupRoof = el.category === 'IfcRoof' && Boolean(el.propertySets?.some((ps) => ps.properties.OverlapsModeledSlab === true));
+    if (el.materialType === 'Concrete' && !skipDupRoof) totalConcreteM3 += el.quantities.volumeM3 || 0;
     if (el.materialType === 'Steel' && el.category !== 'IfcRoof') totalSteelKg += el.quantities.weightKg || 0;
     if (el.category === 'IfcSlab') totalGrossFloorAreaM2 += el.quantities.areaM2 || 0;
 
@@ -1901,9 +1902,9 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     const vol = el.quantities.volumeM3 || 0;
     const wt = el.quantities.weightKg || 0;
     if (el.embodiedCarbonKgCO2e !== undefined) {
-      totalEmbodiedCarbonKgCO2e += el.embodiedCarbonKgCO2e;
+      if (!skipDupRoof) totalEmbodiedCarbonKgCO2e += el.embodiedCarbonKgCO2e;
     } else if (el.materialType === 'Concrete') {
-      totalEmbodiedCarbonKgCO2e += vol * 2500 * 0.13;
+      if (!skipDupRoof) totalEmbodiedCarbonKgCO2e += vol * 2500 * 0.13;
     } else if (el.materialType === 'Steel') {
       totalEmbodiedCarbonKgCO2e += wt * 1.85;
     } else if (el.materialType === 'Masonry') {
@@ -1913,22 +1914,23 @@ export function buildBimModel(input: BuildBimModelInput): BimModel {
     }
 
     if (el.estimatedCostINR !== undefined) {
-      totalEstimatedCostINR += el.estimatedCostINR;
+      if (!skipDupRoof) totalEstimatedCostINR += el.estimatedCostINR;
     } else if (el.materialType === 'Concrete') {
-      const skipDupRoof = el.category === 'IfcRoof' && Boolean(el.propertySets?.some((ps) => ps.properties.OverlapsModeledSlab === true));
       if (!skipDupRoof) {
         totalEstimatedCostINR += vol * concreteRate + (el.fabrication?.rebarKg ?? 0) * rebarRate;
       }
+    } else if (el.materialType === 'Steel' && el.category === 'IfcRoof') {
+      totalEstimatedCostINR += (el.quantities.areaM2 || 0) * 1800;
     } else if (el.materialType === 'Steel') {
       totalEstimatedCostINR += wt * steelRate;
     } else if (el.materialType === 'Masonry') {
       totalEstimatedCostINR += vol * 4200;
-    } else if (el.materialType === 'Glass') {
-      totalEstimatedCostINR += (el.quantities.areaM2 || 0) * 3800;
     } else if (el.category === 'IfcDoor') {
       totalEstimatedCostINR += (el.quantities.areaM2 || 2.1) * 6500;
     } else if (el.category === 'IfcWindow') {
       totalEstimatedCostINR += (el.quantities.areaM2 || 1.8) * 4800;
+    } else if (el.materialType === 'Glass') {
+      totalEstimatedCostINR += (el.quantities.areaM2 || 0) * 3800;
     }
   }
 

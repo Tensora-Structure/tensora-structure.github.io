@@ -1401,9 +1401,10 @@ export function computeIS2911SinglePileCapacity(
   const geoAllowableLateralKN =
     shortPileFactor * safeDiv(headFactor * eiKNm2 * maxDeflM, Math.pow(effectiveLf, 3), 0);
 
-  // Structural flexural moment check of pile shaft (working equivalent)
-  const leverArmM = Math.max(0.1, D - 2 * ((opt.coverMm || 50) / 1000) - 0.016);
-  const muShaftKNm = 0.87 * fy * (ascMm2 * 0.5) * leverArmM * 1e-3;
+  // Structural flexural moment check of circular pile shaft (effective tension steel ~0.4*Asc & lever arm ~0.6*coreD)
+  const coreD = Math.max(0.1, D - 2 * ((opt.coverMm || 50) / 1000) - 0.016);
+  const leverArmM = 0.6 * coreD;
+  const muShaftKNm = 0.87 * fy * (ascMm2 * 0.4) * leverArmM * 1e-3;
   const mAllowShaftKNm = Math.max(15, muShaftKNm / 1.5);
   const momentCoef = settings.lateralHeadCondition === 'Fixed' ? 0.5 : 1.0;
   const structAllowableLateralKN = safeDiv(mAllowShaftKNm, momentCoef * effectiveLf, 0);
@@ -1954,8 +1955,7 @@ function estimateConverseLabarreEta(pileCount: number, diameterM: number, spacin
 
 function pickCapBarAndSpacing(astReqMm2PerM: number, preferredDiaMm = 16): { diaMm: number; spacingMm: number } {
   const dias = Array.from(new Set([preferredDiaMm, 12, 16, 20, 25, 28, 32])).sort((a, b) => a - b);
-  const candidates = dias.filter((d) => d >= preferredDiaMm).concat(dias.filter((d) => d < preferredDiaMm));
-  const ordered = Array.from(new Set([...candidates.filter((d) => d >= preferredDiaMm), ...dias])).sort((a, b) => a - b);
+  const ordered = Array.from(new Set([preferredDiaMm, ...dias.filter((d) => d >= preferredDiaMm), ...dias]));
   for (const d of ordered) {
     if (d < Math.min(preferredDiaMm, 12)) continue;
     const barArea = (Math.PI * d * d) / 4;
@@ -3073,7 +3073,13 @@ export function optimizePilePlan(
           drillingCostPerM: getDefaultDrillingRateINR('BoredCastInSitu', d),
           steelRatePerKg: 72,
         }));
-        const escCatalog = [...createDefaultPileCatalog(escSettings), ...extraLarge];
+        const basePool = catalog.length > 0 ? catalog : createDefaultPileCatalog(escSettings);
+        const escalatedPool = basePool.map((o) => ({
+          ...o,
+          fckMPa: Math.max(o.fckMPa, escGrade),
+          costPerM3Concrete: getDefaultConcreteRateINR(Math.max(o.fckMPa, escGrade)),
+        }));
+        const escCatalog = [...escalatedPool, ...extraLarge.filter((xl) => !escalatedPool.some((p) => p.sizeMm === xl.sizeMm && p.pileType === xl.pileType))];
 
         for (const sf of spacingTiers) {
           for (const baseOpt of escCatalog) {
@@ -3773,23 +3779,32 @@ export function exportPilePlanDXF(
   // Pile caps, piles, marks & dimension callouts
   for (const grp of evaluatedGroups) {
     const cap = grp.capDesign;
-    entities.push(dxfRect('PILE_CAPS', grp.centroidX, grp.centroidZ, cap.capLengthX_m, cap.capWidthZ_m, 0));
+    const manualCoords = grp.proposal.manualPileCoords;
+    const capCx =
+      manualCoords && manualCoords.length > 0
+        ? manualCoords.reduce((s, p) => s + p.x_m, 0) / manualCoords.length
+        : grp.centroidX;
+    const capCz =
+      manualCoords && manualCoords.length > 0
+        ? manualCoords.reduce((s, p) => s + p.z_m, 0) / manualCoords.length
+        : grp.centroidZ;
+    entities.push(dxfRect('PILE_CAPS', capCx, capCz, cap.capLengthX_m, cap.capWidthZ_m, 0));
 
     // Dimension lines & labels outside cap
-    const dimY = grp.centroidZ - cap.capWidthZ_m * 0.5 - 0.45;
+    const dimY = capCz - cap.capWidthZ_m * 0.5 - 0.45;
     entities.push(
-      dxfLine('DIMENSIONS', grp.centroidX - cap.capLengthX_m * 0.5, dimY, grp.centroidX + cap.capLengthX_m * 0.5, dimY)
+      dxfLine('DIMENSIONS', capCx - cap.capLengthX_m * 0.5, dimY, capCx + cap.capLengthX_m * 0.5, dimY)
     );
     entities.push(
-      dxfText('DIMENSIONS', grp.centroidX - 0.4, dimY - 0.28, 0.2, `${cap.capLengthX_m.toFixed(2)} m`)
+      dxfText('DIMENSIONS', capCx - 0.4, dimY - 0.28, 0.2, `${cap.capLengthX_m.toFixed(2)} m`)
     );
 
-    const dimX = grp.centroidX + cap.capLengthX_m * 0.5 + 0.45;
+    const dimX = capCx + cap.capLengthX_m * 0.5 + 0.45;
     entities.push(
-      dxfLine('DIMENSIONS', dimX, grp.centroidZ - cap.capWidthZ_m * 0.5, dimX, grp.centroidZ + cap.capWidthZ_m * 0.5)
+      dxfLine('DIMENSIONS', dimX, capCz - cap.capWidthZ_m * 0.5, dimX, capCz + cap.capWidthZ_m * 0.5)
     );
     entities.push(
-      dxfText('DIMENSIONS', dimX + 0.12, grp.centroidZ - 0.1, 0.2, `${cap.capWidthZ_m.toFixed(2)} m`)
+      dxfText('DIMENSIONS', dimX + 0.12, capCz - 0.1, 0.2, `${cap.capWidthZ_m.toFixed(2)} m`)
     );
 
     entities.push(

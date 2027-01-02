@@ -1387,17 +1387,24 @@ export default function Canvas({
 
       // Moment Mz
       if (Math.abs(l.mz) > 1e-3) {
+        const isCCW = l.mz > 0;
         ctx.beginPath();
         ctx.lineWidth = 1.5;
         ctx.strokeStyle = `rgba(236, 72, 153, ${opacity})`;
-        ctx.arc(p.x, p.y, 14, 0.2, Math.PI * 1.5);
+        ctx.arc(p.x, p.y, 14, isCCW ? 0.2 : Math.PI * 0.5, isCCW ? Math.PI * 1.5 : Math.PI * 1.8);
         ctx.stroke();
 
         ctx.beginPath();
         ctx.fillStyle = `rgba(236, 72, 153, ${opacity})`;
-        ctx.moveTo(p.x, p.y - 14);
-        ctx.lineTo(p.x - 4, p.y - 18);
-        ctx.lineTo(p.x - 2, p.y - 10);
+        if (isCCW) {
+          ctx.moveTo(p.x, p.y - 14);
+          ctx.lineTo(p.x - 4, p.y - 18);
+          ctx.lineTo(p.x - 2, p.y - 10);
+        } else {
+          ctx.moveTo(p.x + 14 * Math.cos(Math.PI * 1.8), p.y + 14 * Math.sin(Math.PI * 1.8));
+          ctx.lineTo(p.x + 14 * Math.cos(Math.PI * 1.8) - 6, p.y + 14 * Math.sin(Math.PI * 1.8) - 2);
+          ctx.lineTo(p.x + 14 * Math.cos(Math.PI * 1.8) + 1, p.y + 14 * Math.sin(Math.PI * 1.8) - 6);
+        }
         ctx.fill();
 
         ctx.fillStyle = `rgba(244, 114, 182, ${opacity})`;
@@ -1654,16 +1661,16 @@ export default function Canvas({
         const dJ = activeDispsMap?.[frame.nodeJ];
         const pIDef = dI
           ? toScreen3D(
-              nodeI.x + (dI.dx / 1000) * defMult / Math.max(0.1, scale),
-              nodeI.y + (dI.dy / 1000) * defMult / Math.max(0.1, scale),
-              (nodeI.z || 0) + ((dI.dz || 0) / 1000) * defMult / Math.max(0.1, scale)
+              nodeI.x + (dI.dx * defMult) / Math.max(0.1, scale),
+              nodeI.y + (dI.dy * defMult) / Math.max(0.1, scale),
+              (nodeI.z || 0) + ((dI.dz || 0) * defMult) / Math.max(0.1, scale)
             )
           : pI;
         const pJDef = dJ
           ? toScreen3D(
-              nodeJ.x + (dJ.dx / 1000) * defMult / Math.max(0.1, scale),
-              nodeJ.y + (dJ.dy / 1000) * defMult / Math.max(0.1, scale),
-              (nodeJ.z || 0) + ((dJ.dz || 0) / 1000) * defMult / Math.max(0.1, scale)
+              nodeJ.x + (dJ.dx * defMult) / Math.max(0.1, scale),
+              nodeJ.y + (dJ.dy * defMult) / Math.max(0.1, scale),
+              (nodeJ.z || 0) + ((dJ.dz || 0) * defMult) / Math.max(0.1, scale)
             )
           : pJ;
         const chordDx = pJDef.x - pIDef.x;
@@ -2508,11 +2515,16 @@ export default function Canvas({
                 {!existingZLevels.includes(Number(activeZLevel.toFixed(3))) && (
                   <option value={Number(activeZLevel.toFixed(3))}>Custom ({activeZLevel.toFixed(2)}m)</option>
                 )}
-                {(existingZLevels.length > 0 ? existingZLevels : [0]).map((z, idx) => (
-                  <option key={idx} value={z}>
-                    Grid Line {String.fromCharCode(65 + idx)} ({z.toFixed(2)}m)
-                  </option>
-                ))}
+                {(existingZLevels.length > 0 ? existingZLevels : [0]).map((z, idx) => {
+                  let n = idx;
+                  let lbl = '';
+                  do { lbl = String.fromCharCode(65 + (n % 26)) + lbl; n = Math.floor(n / 26) - 1; } while (n >= 0);
+                  return (
+                    <option key={idx} value={z}>
+                      Grid Line {lbl} ({z.toFixed(2)}m)
+                    </option>
+                  );
+                })}
               </select>
               <button
                 type="button"

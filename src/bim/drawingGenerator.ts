@@ -121,8 +121,17 @@ export function generateBimSheet(
   if (isPlan) {
     const xGrid = Array.from(new Set(model.elements.filter((e) => e.category === 'IfcColumn').map((e) => Number(e.centroid.x.toFixed(2))))).sort((a, b) => a - b);
     const zGrid = Array.from(new Set(model.elements.filter((e) => e.category === 'IfcColumn').map((e) => Number(e.centroid.z.toFixed(2))))).sort((a, b) => a - b);
+    const gridLabel = (idx: number): string => {
+      let n = idx;
+      let out = '';
+      do {
+        out = String.fromCharCode(65 + (n % 26)) + out;
+        n = Math.floor(n / 26) - 1;
+      } while (n >= 0);
+      return out;
+    };
     xGrid.forEach((xg, i) => {
-      const bubbleLbl = String.fromCharCode(65 + i);
+      const bubbleLbl = gridLabel(i);
       drawLine(xg, vMin + 0.2, xg, vMax - 0.2, '#cbd5e1', 'GRID', 0.8, '5,4');
       svgParts.push(`<circle cx="${sx(xg).toFixed(1)}" cy="${(sy(vMin) - 14).toFixed(1)}" r="9" fill="#ffffff" stroke="#004A99" stroke-width="1.2" />`);
       svgParts.push(`<text x="${sx(xg).toFixed(1)}" y="${(sy(vMin) - 11).toFixed(1)}" font-size="9" fill="#004A99" text-anchor="middle" font-weight="bold">${bubbleLbl}</text>`);
@@ -141,7 +150,7 @@ export function generateBimSheet(
     // Elevation storey level markers
     for (const st of model.storeys) {
       drawLine(uMin + 0.3, st.elevation, uMax - 0.3, st.elevation, '#94a3b8', 'GRID', 0.8, '6,4');
-      drawText(uMin + 0.25, st.elevation + 0.14, `${st.elevation >= 0 ? '+' : ''}${st.elevation.toFixed(2)}m`, 8.5, '#004A99', 'start', true);
+      drawText(uMin + 0.25, st.elevation + 0.14, `${st.elevation >= 0 ? '+' : ''}${st.elevation.toFixed(2)}m`, 8.5, '#004A99', isNorth || isWest ? 'end' : 'start', true);
     }
     // Ground line
     drawLine(uMin, 0, uMax, 0, '#0f172a', 'STRUCTURE', 2.0);
@@ -221,12 +230,12 @@ export function generateBimSheet(
         const hx = sx(el.centroid.x - ux * rWorld * 0.5);
         const hy = sy(el.centroid.z - uz * rWorld * 0.5);
         const exClosed = hx + ux * rPx;
-        const eyClosed = hy - uz * rPx;
+        const eyClosed = hy + uz * rPx;
         const exOpen = hx + nx * rPx;
-        const eyOpen = hy - nz * rPx;
+        const eyOpen = hy + nz * rPx;
         svgParts.push(
           `<line x1="${hx.toFixed(1)}" y1="${hy.toFixed(1)}" x2="${exOpen.toFixed(1)}" y2="${eyOpen.toFixed(1)}" stroke="#92400e" stroke-width="1.0" />` +
-            `<path d="M ${exClosed.toFixed(1)} ${eyClosed.toFixed(1)} A ${rPx.toFixed(1)} ${rPx.toFixed(1)} 0 0 0 ${exOpen.toFixed(1)} ${eyOpen.toFixed(1)}" fill="none" stroke="#92400e" stroke-width="0.7" stroke-dasharray="2,2" />`
+            `<path d="M ${exClosed.toFixed(1)} ${eyClosed.toFixed(1)} A ${rPx.toFixed(1)} ${rPx.toFixed(1)} 0 0 1 ${exOpen.toFixed(1)} ${eyOpen.toFixed(1)}" fill="none" stroke="#92400e" stroke-width="0.7" stroke-dasharray="2,2" />`
         );
       } else if (el.category === 'IfcWindow') {
         drawRect(el.bbox.min.x, el.bbox.min.z, el.bbox.max.x, el.bbox.max.z, '#bae6fd', '#0369a1', 'OPENINGS', 1.3);

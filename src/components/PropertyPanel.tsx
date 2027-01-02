@@ -1018,6 +1018,8 @@ export default function PropertyPanel({
                                 <span>Fx: {l.fx}kN</span>
                                 <span>Fy: {l.fy}kN</span>
                                 {Math.abs(l.fz || 0) > 1e-3 && <span>Fz: {l.fz}kN</span>}
+                                {Math.abs(l.mx || 0) > 1e-3 && <span>Mx: {l.mx}kNm</span>}
+                                {Math.abs(l.my || 0) > 1e-3 && <span>My: {l.my}kNm</span>}
                                 <span>Mz: {l.mz}kNm</span>
                               </div>
                             </div>
@@ -1159,7 +1161,8 @@ export default function PropertyPanel({
                 </div>
                 )}
 
-                {/* ETABS End Moment Releases & Local Axis Orientation */}
+                {/* ETABS End Moment Releases & Local Axis Orientation (hidden on SW_ shear-wall equivalent struts) */}
+                {!selectedFrame.id.startsWith('SW_') && (
                 <div className="space-y-1.5 pt-1 border-t border-[#EAEAEA]">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-bold text-[#004A99] uppercase tracking-wider">
@@ -1231,6 +1234,7 @@ export default function PropertyPanel({
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* Design Overwrites (IS 800 Steel / IS 456 Concrete Effective Length & Sway/Braced) */}
                 {(() => {
@@ -1755,7 +1759,7 @@ export default function PropertyPanel({
                   onChange={(e) => setNewSectMatId(e.target.value)}
                   className="bg-white border border-sky-300 rounded px-1.5 py-1 text-[10px]"
                 >
-                  {materials.map((m) => (
+                  {(materials.some((m) => m.type === 'Steel') ? materials.filter((m) => m.type === 'Steel') : materials).map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name} ({m.f_yield_or_c}MPa)
                     </option>
@@ -2710,7 +2714,7 @@ export default function PropertyPanel({
                     <div className="flex justify-between items-center text-xs font-bold pt-1 border-t border-sky-100">
                       <span>Short Bot / Top:</span>
                       <span className="text-sky-700 font-mono">
-                        {sd.designFail ? 'FAIL' : `T${slabRebarDia}@${sd.spacingMainX} / @${sd.spacingTopX}`}
+                        {sd.designFail ? 'FAIL' : `T${sd.rebarDia}@${sd.spacingMainX} / @${sd.spacingTopX}`}
                       </span>
                     </div>
                     <div className="flex justify-between items-center text-[10px] text-slate-700">
@@ -3182,9 +3186,9 @@ export default function PropertyPanel({
                             Raft Foundation Calculation
                           </div>
                           <div className="flex justify-between font-medium">
-                            <span>SBC Status:</span>
-                            <span className={cd.sbcStatus === 'PASS' ? 'text-indigo-700 font-bold' : 'text-red-700 font-bold'}>
-                              {cd.sbcStatus}
+                            <span>Overall Status:</span>
+                            <span className={cd.overallStatus === 'PASS' ? 'text-indigo-700 font-bold' : 'text-red-700 font-bold'}>
+                              {cd.overallStatus} (SBC: {cd.sbcStatus})
                             </span>
                           </div>
                           <div className="flex justify-between">

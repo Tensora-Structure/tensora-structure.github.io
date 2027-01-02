@@ -126,11 +126,6 @@ export function detectClashes(
       // Skip hosted opening <-> host wall
       if (a.hostedInWallId === b.id || b.hostedInWallId === a.id) continue;
 
-      // Skip two openings hosted in the same wall unless overlapping heavily
-      if (a.category === b.category && (a.category === 'IfcFooting' || a.category === 'IfcSlab')) {
-        // Adjacent slabs sharing an edge shouldn't trigger clashes
-      }
-
       // Skip connected structural joints by default, while still catching disconnected mid-span intersections
       if (
         !includeStruct &&
@@ -186,7 +181,11 @@ export function detectClashes(
           (a.category === 'IfcDuctSegment' && b.category === 'IfcAirTerminal') ||
           (b.category === 'IfcDuctSegment' && a.category === 'IfcAirTerminal');
         if (isDuctTerm) continue;
-        if (a.category === b.category && a.start && a.end && b.start && b.end) {
+        if (
+          a.category === b.category &&
+          (!a.mepSystem || !b.mepSystem || a.mepSystem === b.mepSystem) &&
+          a.start && a.end && b.start && b.end
+        ) {
           const aVert = Math.abs(a.end.y - a.start.y) > Math.hypot(a.end.x - a.start.x, a.end.z - a.start.z);
           const bVert = Math.abs(b.end.y - b.start.y) > Math.hypot(b.end.x - b.start.x, b.end.z - b.start.z);
           if (aVert !== bVert) continue;
@@ -505,7 +504,7 @@ export function runIdsValidation(
             const halfW = (el.openingWidth ?? 1) * 0.5;
             const v0 = el.openingVBottom ?? 0;
             const hOp = el.openingHeight ?? 1;
-            ok = u - halfW >= -0.01 && u + halfW <= wLen + 0.01 && v0 + hOp <= (wall.wallHeight ?? 3.2) + 0.01;
+            ok = u - halfW >= -0.01 && u + halfW <= wLen + 0.01 && v0 >= -0.01 && v0 + hOp <= (wall.wallHeight ?? 3.2) + 0.01;
           }
           break;
         }

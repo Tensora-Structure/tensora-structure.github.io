@@ -491,6 +491,15 @@ export function generateLateralCoreAndOutriggers(params: {
       outriggerStories.push(s + 1);
       const releases = { m2I: true, m3I: true, m2J: true, m3J: true };
       bays.forEach((bay, bi) => {
+        const hasWallStrut = addedFrames.some(
+          (af) =>
+            af.id.startsWith('SW_') &&
+            ((af.nodeI === bay.bI.id && af.nodeJ === bay.tJ.id) ||
+              (af.nodeI === bay.bJ.id && af.nodeJ === bay.tI.id) ||
+              (af.nodeI === bay.tJ.id && af.nodeJ === bay.bI.id) ||
+              (af.nodeI === bay.tI.id && af.nodeJ === bay.bJ.id))
+        );
+        if (hasWallStrut) return;
         addedFrames.push({
           id: `OUT_${s + 1}_${bay.dir}_${bi}_A`,
           nodeI: bay.bI.id,

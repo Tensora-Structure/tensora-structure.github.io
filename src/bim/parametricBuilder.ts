@@ -1243,7 +1243,13 @@ export function applyTypologyToExistingModel(
     }
 
     if (includeMep && targetLod >= 350) {
-      const midZ = (sMinZ + sMaxZ) * 0.5;
+      let midZ = (sMinZ + sMaxZ) * 0.5;
+      // Avoid running HVAC main directly along a middle column grid line (e.g. even baysZ)
+      if (st.zLines.length >= 3 && st.zLines.some((zl) => Math.abs(zl - midZ) < 0.45)) {
+        const midIdx = Math.floor(st.zLines.length / 2);
+        const bayMid = 0.5 * (st.zLines[midIdx - 1] + st.zLines[midIdx]);
+        midZ = Number(Math.min(sMaxZ - 0.9, Math.max(sMinZ + 0.9, bayMid)).toFixed(3));
+      }
       const runY = Number((elev + Math.min(st.height - 0.5, Math.max(1.85, st.height - 0.6))).toFixed(3));
       const xMinRun = sMinX + 0.5;
       const xMaxRun = Math.max(xMinRun + 0.8, sMaxX - 0.5);
@@ -1714,7 +1720,7 @@ export function generateParametricBuilding(
       const isWideDoor = isSteelPreset || preset === 'rural_shop_g1' || preset === 'showroom_g3' || preset === 'mall_retail_g4';
       const doorOffX =
         d.braced && baysX >= 2
-          ? (baysX >= 3 ? 1.5 : 1.5) * bayW
+          ? (baysX >= 3 ? 1.5 : 0.5) * bayW
           : baysX % 2 === 0
             ? totalX / (2 * Math.max(1, baysX))
             : totalX * 0.5;

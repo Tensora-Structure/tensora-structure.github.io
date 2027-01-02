@@ -1,6 +1,6 @@
 import type { BBSRecord } from '../lib/projectReportEngine';
 import { getIS1786UnitWeightKgM } from '../lib/projectReportEngine';
-import type { BimCategory, BimElement, BimModel } from './types';
+import type { BimCategory, BimModel } from './types';
 
 export interface BimBoqRates {
   concreteRate: number;        // INR / m³
@@ -160,7 +160,12 @@ export function buildBimBoqReport(
         }
         concreteBuckets.set(el.category, bucket);
         bimEstRebarKg += el.fabrication?.rebarKg ?? 0;
-        if (!(el as BimElement & { isExactRebar?: boolean }).isExactRebar && (el.fabrication?.rebarKg ?? 0) > 0) {
+        const isExactRebar = Boolean(
+          el.propertySets?.some(
+            (ps) => ps.name === 'Pset_FabricationDetail' && ps.properties.RebarSource === 'IS2502-BBS-Exact'
+          )
+        );
+        if (!isExactRebar && (el.fabrication?.rebarKg ?? 0) > 0) {
           nonBbsConcreteRebarKg += el.fabrication?.rebarKg ?? 0;
         }
       }
@@ -172,14 +177,14 @@ export function buildBimBoqReport(
       structuralSteelPaintM2 += area;
     } else if (el.materialType === 'Masonry') {
       masonryVolM3 += vol;
-    } else if (el.materialType === 'Glass' || el.category === 'IfcCurtainWall') {
-      glassAreaM2 += area;
     } else if (el.category === 'IfcDoor') {
       doorCount++;
       archExtraCostINR += el.estimatedCostINR ?? area * 6500;
     } else if (el.category === 'IfcWindow') {
       windowCount++;
       archExtraCostINR += el.estimatedCostINR ?? area * 4800;
+    } else if (el.materialType === 'Glass' || el.category === 'IfcCurtainWall') {
+      glassAreaM2 += area;
     }
 
     if (el.category === 'IfcSlab') totalGrossFloorAreaM2 += area;
@@ -451,11 +456,15 @@ export function buildBimBoqReport(
 }
 
 export function exportBimBoqCsv(report: BimBoqReport): string {
+  const escCsv = (s: string) => {
+    const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return safe.replace(/"/g, '""');
+  };
   const lines = [
     'Code,Discipline,Description,Unit,NetQty,WastagePct,GrossQty,RateINR,AmountINR,Source',
     ...report.items.map(
       (it) =>
-        `${it.code},${it.discipline},"${it.description.replace(/"/g, '""')}",${it.unit},${it.netQty.toFixed(3)},${it.wastagePct.toFixed(1)},${it.grossQty.toFixed(3)},${it.rateINR},${it.amountINR},${it.source}`
+        `${escCsv(it.code)},${escCsv(it.discipline)},"${escCsv(it.description)}",${escCsv(it.unit)},${it.netQty.toFixed(3)},${it.wastagePct.toFixed(1)},${it.grossQty.toFixed(3)},${it.rateINR},${it.amountINR},${escCsv(it.source)}`
     ),
     `TOTAL,,Grand Total (All BIM Disciplines),INR,,,,,${report.grandTotalCostINR},BIM-BOQ`,
   ];

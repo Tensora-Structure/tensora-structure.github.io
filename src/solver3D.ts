@@ -440,7 +440,8 @@ function distributeSlabLoadsToFrames(
     const slabSection = sections.find((s) => s.id === slab.sectionId);
     const slabMat = slabSection ? materials.find((m) => m.id === slabSection.materialId) : undefined;
     if (slabSection && slabMat) {
-      const slabWeightPerM2 = (slabSection.depth || 0.15) * slabMat.unitWeight;
+      const slabThkM = slab.overrides?.thicknessMm ? slab.overrides.thicknessMm / 1000 : (slabSection.depth || 0.15);
+      const slabWeightPerM2 = slabThkM * slabMat.unitWeight;
       for (const lc of loadCases) {
         if (Math.abs(lc.selfWeightMultiplier) > 1e-6) {
           effectiveAreaLoads.push({
@@ -1243,7 +1244,14 @@ function evaluateMemberStations(
     U[6 * idxJ], U[6 * idxJ + 1], U[6 * idxJ + 2], U[6 * idxJ + 3], U[6 * idxJ + 4], U[6 * idxJ + 5],
   ];
   const uLocalKept = transformVec12ToLocal(uGlobal, axes.R);
-  const uLocal = recoverDisplacements(uLocalKept, fLocalFefRaw);
+  const relIndices = kgLocalRaw ? getReleasedDofIndices(frame) : [];
+  const uLocal =
+    kgLocalRaw && relIndices.length > 0
+      ? condenseLocalReleases(
+          kLocalRaw.map((row, r) => row.map((v, c) => v + kgLocalRaw[r][c])),
+          relIndices
+        ).recoverDisplacements(uLocalKept, fLocalFefRaw)
+      : recoverDisplacements(uLocalKept, fLocalFefRaw);
 
   const fLocal = Array(12).fill(0);
   for (let r = 0; r < 12; r++) {
@@ -1703,18 +1711,23 @@ function computeFrameEffectiveLengths(
     const hYx = hYLen > 1e-4 ? ez[0] / hYLen : 0;
     const hYz = hYLen > 1e-4 ? ez[2] / hYLen : 1;
 
-    // IS 456 Cl. 25.1.3 Clear unsupported column height in each plane (subtract deepest framing beam at top joint)
+    // IS 456 Cl. 25.1.3 Clear unsupported column height in each plane (subtract half deepest framing beam at top & bottom joints)
     const getClearHeightInPlane = (hx: number, hz: number): number => {
-      let topBeamDepth = 0;
-      const topAttached = nodeMembers.get(topJoint.id) || [];
-      for (const { mem: bMem } of topAttached) {
-        if (bMem.frame.type !== 'Beam') continue;
-        const cosB = Math.abs(bMem.axes.R[0][0] * hx + bMem.axes.R[0][2] * hz);
-        if (cosB > 0.30) {
-          topBeamDepth = Math.max(topBeamDepth, bMem.section.depth || 0);
+      const maxBeamDepthAt = (jointId: string): number => {
+        let dMax = 0;
+        const attached = nodeMembers.get(jointId) || [];
+        for (const { mem: bMem } of attached) {
+          if (bMem.frame.type !== 'Beam') continue;
+          const cosB = Math.abs(bMem.axes.R[0][0] * hx + bMem.axes.R[0][2] * hz);
+          if (cosB > 0.30) {
+            dMax = Math.max(dMax, bMem.section.depth || 0);
+          }
         }
-      }
-      return Math.max(0.45 * L, L - topBeamDepth);
+        return dMax;
+      };
+      const topBeamDepth = maxBeamDepthAt(topJoint.id);
+      const botBeamDepth = maxBeamDepthAt(botJoint.id);
+      return Math.max(0.45 * L, L - 0.5 * topBeamDepth - 0.5 * botBeamDepth);
     };
     const clearLengthZ = getClearHeightInPlane(hZx, hZz);
     const clearLengthY = getClearHeightInPlane(hYx, hYz);
@@ -1825,7 +1838,8 @@ function runModalAnalysis(
     area = Math.abs(area / 2);
     const sec = sections.find((s) => s.id === slab.sectionId);
     const mat = sec ? materials.find((m) => m.id === sec.materialId) : undefined;
-    const slabSw = (sec?.depth ?? 0.15) * (mat?.unitWeight ?? 25.0) * swMultSum;
+    const slabThkM = slab.overrides?.thicknessMm ? slab.overrides.thicknessMm / 1000 : (sec?.depth ?? 0.15);
+    const slabSw = slabThkM * (mat?.unitWeight ?? 25.0) * swMultSum;
     const sDL = slab.loads.filter((l) => deadCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
     const sLL = slab.loads.filter((l) => liveCaseIds.has(l.loadCaseId)).reduce((s, l) => s + Math.max(0, l.value), 0);
     const llFactor = sLL > 3.0 ? 0.50 : 0.25;
@@ -1976,14 +1990,14 @@ function runModalAnalysis(
   const totalMassX = Math.max(1e-6, effMasses.reduce((s, m, k) => s + (masterDir[k] === 'x' ? m : 0), 0));
   const totalMassZ = Math.max(1e-6, effMasses.reduce((s, m, k) => s + (masterDir[k] === 'z' ? m : 0), 0));
 
-  // Total mass polar moment of inertia about Center of Mass (for 3D torsional participation)
+  // Total mass polar moment of inertia about Center of Mass (computed from full candidateNodes before downsampling)
   let totalIp = 0;
   if (!isPlanarXY && !isPlanarZY) {
-    selectedNodes.forEach((cn, k) => {
+    candidateNodes.forEach((cn) => {
       const j = joints[cn.jIdx];
       const dx = j.x - centerOfMass.x;
       const dz = (j.z || 0) - centerOfMass.z;
-      totalIp += cn.massT * massScaleByNode[k] * (dx * dx + dz * dz);
+      totalIp += cn.massT * (dx * dx + dz * dz);
     });
   }
 
@@ -2849,7 +2863,7 @@ export function solveStructure3D(
       id: selectedCombo.id,
       label: selectedCombo.name,
       factors: selectedCombo.factors,
-      isServiceability: selectedCombo.isServiceability || selectedCombo.name.toLowerCase().includes('service'),
+      isServiceability: selectedCombo.isServiceability ?? selectedCombo.name.toLowerCase().includes('service'),
     });
   } else {
     combinations.forEach((c) => {
@@ -2857,7 +2871,7 @@ export function solveStructure3D(
         id: c.id,
         label: c.name,
         factors: c.factors,
-        isServiceability: c.isServiceability || c.name.toLowerCase().includes('service'),
+        isServiceability: c.isServiceability ?? c.name.toLowerCase().includes('service'),
       });
     });
     if (!combosToSolve.some((c) => c.id === selectedCombo.id)) {
@@ -2865,7 +2879,7 @@ export function solveStructure3D(
         id: selectedCombo.id,
         label: selectedCombo.name,
         factors: selectedCombo.factors,
-        isServiceability: selectedCombo.isServiceability || selectedCombo.name.toLowerCase().includes('service'),
+        isServiceability: selectedCombo.isServiceability ?? selectedCombo.name.toLowerCase().includes('service'),
       });
     }
     // Also solve each pure load case (unit factor) so ETABS users can inspect DL, LL, WL, EQ individually

@@ -1264,7 +1264,7 @@ export function buildFoundationCalcReportHtml(data: FoundationCalcSheetInput): s
                     <td class="text-right mono">${formatNumber(sumDiaLen, 3)}</td>
                     <td class="text-right mono">${formatNumber(sumDiaWtKg, 2)} kg</td>
                     <td class="text-right mono">${formatNumber(sumDiaWtKg / 1000, 3)} t</td>
-                    <td class="text-right mono">100.0%</td>
+                    <td class="text-right mono">${sumDiaWtKg > 0 ? '100.0%' : '0.0%'}</td>
                   </tr>
                 </tfoot>
               </table>
@@ -2380,7 +2380,7 @@ export function exportFoundationBbsCsv(bbsRows: FoundationBbsRow[], filename?: s
         sumDiaLen.toFixed(3),
         sumDiaWtKg.toFixed(2),
         (sumDiaWtKg / 1000).toFixed(3),
-        '100.0',
+        sumDiaWtKg > 0 ? '100.0' : '0.0',
       ].join(',')
     );
   }

@@ -907,6 +907,9 @@ export default function BimViewport3D({
           const bx = el.start.y <= el.end.y ? el.start.x : el.end.x;
           const bz = el.start.y <= el.end.y ? el.start.z : el.end.z;
           bp.position.set(bx, 0.0125 + explodeY, bz);
+          if (Math.abs(el.rollAngleDeg || 0) > 1e-6) {
+            bp.rotation.y = THREE.MathUtils.degToRad(el.rollAngleDeg || 0);
+          }
           const boltGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.055, 8);
           const boltMat = new THREE.MeshStandardMaterial({ color: '#e11d48', metalness: 0.5, roughness: 0.4, clippingPlanes: planes });
           [

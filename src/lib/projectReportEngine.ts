@@ -420,7 +420,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
   const beams = frames.filter((f) => f.type === 'Beam');
   const columns = frames.filter((f) => f.type === 'Column');
   const concreteBeams = beams.filter(isConcreteFrame);
-  const concreteColumns = columns.filter(isConcreteFrame);
+  const concreteColumns = frames.filter((f) => (f.type === 'Column' || (f.type === 'Brace' && !f.id.startsWith('SW_'))) && isConcreteFrame(f));
 
   // Slab Design (IS 456 Annex D): derive each modeled panel's real geometry, loads, & Table 26 edge condition!
   const modeledSlabDesigns = slabs.map((sl) => {
@@ -641,13 +641,14 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         acc.memberEntries.push({ id: frame.id, vol: swVol });
         sizeLabel = `RC Wall t=${Math.round(twM * 1000)} mm`;
       } else {
+        const isColOrBrace = frame.type === 'Column' || (frame.type === 'Brace' && !frame.id.startsWith('SW_'));
         concreteByGrade[grade] = (concreteByGrade[grade] || 0) + vol;
-        if (frame.type === 'Column') rccColumnVol += vol;
+        if (isColOrBrace) rccColumnVol += vol;
         else rccBeamVol += vol;
 
         const design = results.isAnalyzed ? results.frameForces[frame.id]?.design : undefined;
 
-        if (frame.type === 'Column') {
+        if (isColOrBrace) {
           if (isDuctile) ductileMemberCount++;
           const covM = (design?.clearCoverMm ?? rcDesignSpecs.clearCoverColumn) / 1000;
           const barDia = design?.mainBarDia ?? rcDesignSpecs.mainBarDiaColumn;
@@ -1114,7 +1115,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
 
       bbsRows.push({
         member: `Shear Wall Story ${rep.storyTag} Vertical Mesh (${curtainLabel})`,
-        shapeCode: 'Shape Code 24',
+        shapeCode: 'Shape Code 11',
         shapeName: `IS 13920 Cl. 10.1 Vertical Wall Mesh (${rep.rhoVertPct.toFixed(2)}%)`,
         dia: rep.vertBarDia,
         spacingOrCount: `@ ${rep.vertBarSpacingMm} mm C/C (${curtains}×face)`,
@@ -1132,7 +1133,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       const hUnitWt = getIS1786UnitWeightKgM(rep.horizBarDia);
       const dHorizM = rep.horizBarDia / 1000;
       const hHookLegM = Math.max(0.12, 10 * dHorizM);
-      const hCutLen = Math.max(0.5, avgLw - 2 * 0.04 + 2 * Math.max(0, hHookLegM - 2 * dHorizM));
+      const hCutLen = Math.max(0.5, avgLw - 2 * (rep.clearCoverMm / 1000) + 2 * Math.max(0, hHookLegM - 2 * dHorizM));
       const hBarsPerPanel = curtains * (Math.ceil((avgHw * 1000) / Math.max(75, rep.horizBarSpacingMm)) + 1);
       const hTotalLen = hCutLen * hBarsPerPanel * panelCount;
       const hWeight = hTotalLen * hUnitWt;
@@ -1267,7 +1268,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
 
       bbsRows.push({
         member: `Shear Wall Story ${sw.storyKey} Vertical Mesh (2 Curtains)`,
-        shapeCode: 'Shape Code 24',
+        shapeCode: 'Shape Code 11',
         shapeName: 'IS 13920 Cl. 10.2 Vertical Wall Mesh (0.25%)',
         dia: meshDia,
         spacingOrCount: `@ ${meshSpMm} mm C/C (2×face)`,
@@ -1299,7 +1300,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
         totalLength: hTotalLen,
         unitWeight: meshUnitWt,
         totalWeight: hWeight,
-        is2502ShapeCode: 37,
+        is2502ShapeCode: 41,
         bendingFormula: `L = Lw + 2*(${ldMeshMult.toFixed(1)}d - 2d) (IS 13920 Cl.10.2 boundary anchorage)`,
       });
 
@@ -1509,14 +1510,58 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       }
     }
 
-    // Restrained Corner Torsion Mesh (IS 456:2000 Annex D-1.8) — exact discontinuous corner count per modeled panel!
-    const totalDiscCorners =
-      modeledSlabDesigns.length > 0
-        ? modeledSlabDesigns.reduce((s, p) => s + (p.des.torsionCornersCount ?? 0), 0)
-        : slabDesign.isTwoWay
-          ? (slabDesign.torsionCornersCount ?? 1) * numSlabPanels
-          : 0;
-    if (slabDesign.isTwoWay && totalDiscCorners > 0) {
+    // Restrained Corner Torsion Mesh (IS 456:2000 Annex D-1.8) — per two-way modeled panel!
+    const twoWayModeled = modeledSlabDesigns.filter((p) => p.des.isTwoWay && (p.des.torsionCornersCount ?? 0) > 0);
+    if (twoWayModeled.length > 0) {
+      let totalDiscCorners = 0;
+      const bySpec = new Map<string, { dia: number; lTors: number; torsSpacing: number; barsPerCorner: number; corners: number; totLen: number; totWt: number }>();
+      for (const p of twoWayModeled) {
+        const d = p.des;
+        const corners = d.torsionCornersCount ?? 0;
+        totalDiscCorners += corners;
+        const lTors = Number(Math.max(0.3, 0.2 * d.shortSpan).toFixed(3));
+        const torsDia = d.rebarDia;
+        const torsBarArea = (Math.PI * torsDia * torsDia) / 4;
+        const astTors = Math.max(1, 0.75 * d.astMainX);
+        const maxTorsSpacing = Math.min(300, Math.floor((3 * d.dEffMm) / 25) * 25 || 300);
+        const torsSpacing = Math.max(
+          75,
+          Math.min(maxTorsSpacing, Math.floor(((torsBarArea * 1000) / astTors) / 25) * 25)
+        );
+        const barsPerDirLayer = Math.ceil((lTors * 1000) / torsSpacing) + 1;
+        const barsPerCorner = 2 * 2 * barsPerDirLayer; // top & bot × X & Y
+        const totLenTors = lTors * barsPerCorner * corners;
+        const torsUnitWt = getIS1786UnitWeightKgM(torsDia);
+        const key = `${torsDia}_${torsSpacing}_${Math.round(lTors * 1000)}`;
+        const prev = bySpec.get(key) || { dia: torsDia, lTors, torsSpacing, barsPerCorner, corners: 0, totLen: 0, totWt: 0 };
+        prev.corners += corners;
+        prev.totLen += totLenTors;
+        prev.totWt += totLenTors * torsUnitWt;
+        bySpec.set(key, prev);
+      }
+      for (const spec of bySpec.values()) {
+        const torsUnitWt = getIS1786UnitWeightKgM(spec.dia);
+        slabRowsToInsert.push({
+          member: bySpec.size === 1 ? 'Slab Corner Torsion Mesh (IS 456 Annex D-1.8)' : `Slab Corner Torsion Mesh T${spec.dia}@${spec.torsSpacing} (IS 456 Annex D-1.8)`,
+          shapeCode: 'Shape Code 20',
+          shapeName: `Corner Torsion Mesh (0.75·Ast_x, ${spec.corners} Disc. Corner(s))`,
+          dia: spec.dia,
+          spacingOrCount: `@ ${spec.torsSpacing} mm C/C (${(spec.lTors * 1000).toFixed(0)}×${(spec.lTors * 1000).toFixed(0)} mm)`,
+          cutLength: spec.lTors,
+          membersCount: spec.corners,
+          barsPerMember: spec.barsPerCorner,
+          totalLength: spec.totLen,
+          unitWeight: torsUnitWt,
+          totalWeight: spec.totWt,
+          is2502ShapeCode: 20,
+          bendingFormula: 'L = 0.2*Lx (discontinuous corners × 2 layers × 2 dirs, 0.75*Ast_x)',
+        });
+      }
+      isComplianceNotes.push(
+        `IS 456:2000 Annex D-1.8 / SP 34: Cranked alternate slab bars (Shape Code 37) and restrained corner torsion mesh included per two-way panel for ${totalDiscCorners} actual discontinuous corner(s).`
+      );
+    } else if (modeledSlabDesigns.length === 0 && slabDesign.isTwoWay && (slabDesign.torsionCornersCount ?? 1) > 0) {
+      const totalDiscCorners = (slabDesign.torsionCornersCount ?? 1) * numSlabPanels;
       const lTors = Math.max(0.3, 0.2 * slabDesign.shortSpan);
       const torsDia = slabDesign.rebarDia;
       const torsBarArea = (Math.PI * torsDia * torsDia) / 4;
@@ -1690,7 +1735,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
       );
       const keptStrips = shouldReplaceStrips
         ? fdnReport.strip.designs.filter((sd) => {
-            if (overriddenJointIds.size === 0) return false;
+            if (overriddenJointIds.size === 0) return true;
             const overlaps = sd.joints.some((jid) => overriddenJointIds.has(jid));
             if (overlaps) {
               sd.joints.forEach((jid) => {
@@ -1990,7 +2035,7 @@ export function generateProjectTakeoff(input: ProjectTakeoffInput): ProjectTakeo
     .filter((m) => m.type === 'Beam' && m.isConcrete)
     .reduce((acc, m) => acc + (m.widthM + 2 * m.depthM) * m.length, 0);
   const columnFormworkArea = memberDetails
-    .filter((m) => m.type === 'Column' && m.isConcrete)
+    .filter((m) => (m.type === 'Column' || (m.type === 'Brace' && !m.id.startsWith('SW_'))) && m.isConcrete)
     .reduce((acc, m) => acc + m.perimeterM * m.length, 0);
   const totalFormworkArea =
     slabFormworkArea + footingFormworkArea + beamFormworkArea + columnFormworkArea + shearWallFormworkArea;

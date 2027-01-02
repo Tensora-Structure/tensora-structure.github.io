@@ -745,7 +745,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
   const fdnStarterCount = supportedColData?.mainCount || 4;
   const fdnStarterLdMult = supportedColData
     ? supportedColData.lapMult
-    : (getIS456LdM(fdnStarterDia, getConcreteGrade(), 500, true) * 1000) / Math.max(1, fdnStarterDia);
+    : (getIS456LdM(fdnStarterDia, getConcreteGrade(), steelGrade, true) * 1000) / Math.max(1, fdnStarterDia);
   const fdnStarterLdMm = Math.round(fdnStarterLdMult * fdnStarterDia);
   const fdnCoverMm = 50; // IS 456:2000 Cl. 26.4.2.2
   const fdnDepthMm = Math.round(footingDepthM * 1000);
@@ -1207,7 +1207,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     dxf.setActiveLayer('TEXT');
     drawLabel(fW / 2, yOffset - fD - 0.4, 'ELEVATION (CROSS SECTION)', 0.15, 'center');
     drawLabel(fW + 0.3, yOffset - fD / 2 + 0.35, `STARTER DOWELS: ${fdnStarterCount}-T${fdnStarterDia} (Ld=${fdnStarterLdMm}mm LAP, L-BEND=300mm, IS 456 Cl. 34.4)`, 0.1);
-    drawLabel(fW + 0.3, yOffset - fD / 2 + 0.12, `BOTTOM MESH: ${fdnBarsAlongB}-T${footingRebarDia}@${footingSpacingMm} c/c (X) / ${fdnBarsAlongL}-T${footingRebarDia}@${footingSpacingMm} c/c (Y), COVER=50mm`, 0.1);
+    drawLabel(fW + 0.3, yOffset - fD / 2 + 0.12, `BOTTOM MESH: ${fdnBarsAlongL}-T${footingRebarDia}@${footingSpacingMm} c/c (X) / ${fdnBarsAlongB}-T${footingRebarDia}@${footingSpacingMm} c/c (Y), COVER=50mm`, 0.1);
     drawLabel(fW + 0.3, yOffset - fD - 0.08, 'PCC BLINDING: 100mm THK M10 (1:4:8), +150mm EACH SIDE', 0.1);
     if (activeFdnSummary) {
       const modeTag = syncedFoundationOverride
@@ -1336,7 +1336,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
     // SHEAR WALLS (IS 13920:2016 Cl. 10)
     if (shearWallDesigns.length > 0) {
       dxf.addLayer('SW_BOUNDARY', 5, 'CONTINUOUS');
-      yOffset -= fW + 3.0;
+      yOffset -= 2.2;
       drawLabel(0, yOffset, 'SHEAR WALL DETAILING SCHEDULE (IS 13920:2016 Cl. 10)', 0.3);
       yOffset -= 0.9;
 
@@ -1813,7 +1813,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                       </text>
 
                       <text x="130" y="226" fontSize="8" fill="#1e293b" fontWeight="bold" textAnchor="middle">
-                        SECTION ({c.B}×{c.D} mm) · Clear Cover {c.cover} mm
+                        {c.isCircular ? `SECTION (Ø${c.D} mm)` : `SECTION (${c.B}×${c.D} mm)`} · Clear Cover {c.cover} mm
                       </text>
                     </svg>
 
@@ -1825,7 +1825,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
                         <span className="font-semibold">Min Ecc. (Cl. 25.4):</span> {Math.max(20, c.L / 500 + c.D / 30).toFixed(1)} mm (D) / {Math.max(20, c.L / 500 + c.B / 30).toFixed(1)} mm (B)
                       </div>
                       <div>
-                        <span className="font-semibold">Steel % (SP 16):</span> {((c.mainCount * Math.PI * c.mainDia * c.mainDia * 0.25) / Math.max(1, c.B * c.D) * 100).toFixed(2)}% (limit 0.8%–{ductileIS13920 ? '4.0% IS 13920' : '4.0% lap / 6.0% coupler'})
+                        <span className="font-semibold">Steel % (SP 16):</span> {((c.mainCount * Math.PI * c.mainDia * c.mainDia * 0.25) / Math.max(1, c.isCircular ? (Math.PI / 4) * c.D * c.D : c.B * c.D) * 100).toFixed(2)}% (limit 0.8%–{ductileIS13920 ? '4.0% IS 13920' : '4.0% lap / 6.0% coupler'})
                       </div>
                       <div>
                         <span className="font-semibold">Max Tie Pitch (Cl. 26.5.3.2):</span> ≤ {Math.min(Math.min(c.B, c.D), 16 * c.mainDia, 300)} mm · Dia ≥ {Math.max(6, Math.ceil(c.mainDia / 4))} mm
@@ -2287,7 +2287,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
             const effSlabD = slabDesign ? slabDesign.thicknessMm : slabThickness;
             const isTwoWay = slabDesign ? slabDesign.isTwoWay : longS / Math.max(0.5, shortS) <= 2;
             const slabCoverMm = slabDesign ? slabDesign.clearCoverMm : 20;
-            const slabBarRow = bbsRows.find((r) => r.member.startsWith('Slab Panels'));
+            const slabBarRow = bbsRows.find((r) => r.member.startsWith('Slab Panels') || r.member.startsWith('Slab '));
             const torsRow = bbsRows.find((r) => r.member.toLowerCase().includes('torsion'));
             const slabBarDia = slabDesign ? slabDesign.rebarDia : (slabBarRow?.dia || 10);
             const crankHeightMm = Math.max(40, effSlabD - 2 * slabCoverMm - slabBarDia);
@@ -2722,7 +2722,7 @@ export const StructuralDetailing: React.FC<DetailingProps> = ({
 
                       {/* Bottom mesh exact bar count callouts */}
                       <text x="235" y="244" fontSize="8.5" fill="#1e3a8a" fontWeight="bold" textAnchor="middle">
-                        X: {fdnBarsAlongB}-T{footingRebarDia} @ {footingSpacingMm} c/c · Y: {fdnBarsAlongL}-T{footingRebarDia} @ {footingSpacingMm} c/c
+                        X: {fdnBarsAlongL}-T{footingRebarDia} @ {footingSpacingMm} c/c · Y: {fdnBarsAlongB}-T{footingRebarDia} @ {footingSpacingMm} c/c
                       </text>
                       <text x="235" y="256" fontSize="7.2" fill="#475569" textAnchor="middle">
                         Clear Cover = 50 mm (IS 456 Cl. 26.4.2.2) · Col {Math.round(fdnColDepM * 1000)}×{Math.round(fdnColWidM * 1000)} mm
